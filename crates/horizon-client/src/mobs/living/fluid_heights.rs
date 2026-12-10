@@ -46,9 +46,9 @@ impl MobWorld<'_> {
                 (lo.z.floor_i32()).min(ez),
             ],
             [
-                (hi.x.ceil() as i32 - 1).max(ex),
-                hi.y.ceil() as i32 - 1,
-                (hi.z.ceil() as i32 - 1).max(ez),
+                (hi.x.ceil_i32() - 1).max(ex),
+                hi.y.ceil_i32() - 1,
+                (hi.z.ceil_i32() - 1).max(ez),
             ],
         );
         if !self
@@ -57,9 +57,9 @@ impl MobWorld<'_> {
         {
             return out;
         }
-        for x in lo.x.floor_i32()..=(hi.x.ceil() as i32 - 1) {
-            for y in lo.y.floor_i32()..=(hi.y.ceil() as i32 - 1) {
-                for z in lo.z.floor_i32()..=(hi.z.ceil() as i32 - 1) {
+        for x in lo.x.floor_i32()..=(hi.x.ceil_i32() - 1) {
+            for y in lo.y.floor_i32()..=(hi.y.ceil_i32() - 1) {
+                for z in lo.z.floor_i32()..=(hi.z.ceil_i32() - 1) {
                     let (fluid, h) = self.fluid_height(x, y, z);
                     if fluid == Fluid::None {
                         continue;
@@ -86,7 +86,7 @@ impl MobWorld<'_> {
         // EntityFluidInteraction.update: the eyes are in a fluid block of
         // the box in the entity's column, between its bottom and its height
         // for the camera, for water and for lava.
-        for y in lo.y.floor_i32()..=(hi.y.ceil() as i32 - 1) {
+        for y in lo.y.floor_i32()..=(hi.y.ceil_i32() - 1) {
             let (fluid, h) = self.fluid_height(ex, y, ez);
             // `updateFluidOnEyes` tracks every fluid tag: water and lava.
             let eyes = match fluid {

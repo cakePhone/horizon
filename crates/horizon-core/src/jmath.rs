@@ -65,6 +65,10 @@ pub fn floor_i32(value: f64) -> i32 {
 pub trait Floor {
     /// `Mth.floor` of this value: see [`floor_i32`].
     fn floor_i32(self) -> i32;
+    /// `Math.floor` of this value as an `i64` (`x.floor() as i64`): see [`floor_i64`].
+    fn floor_i64(self) -> i64;
+    /// `Mth.ceil` of this value (`x.ceil() as i32`): see [`ceil_i32`].
+    fn ceil_i32(self) -> i32;
 }
 
 impl Floor for f64 {
@@ -72,6 +76,31 @@ impl Floor for f64 {
     fn floor_i32(self) -> i32 {
         floor_i32(self)
     }
+
+    #[inline]
+    fn floor_i64(self) -> i64 {
+        floor_i64(self)
+    }
+
+    #[inline]
+    fn ceil_i32(self) -> i32 {
+        ceil_i32(self)
+    }
+}
+
+/// `Math.floor` as an `i64` (`x.floor() as i64`), without the libm call: see [`floor_i32`].
+#[inline]
+pub fn floor_i64(value: f64) -> i64 {
+    let truncated = value as i64;
+    truncated.saturating_sub(i64::from(value < truncated as f64))
+}
+
+/// `Mth.ceil` (`(int) Math.ceil`), without the libm call: truncate, then step up when the value
+/// was above the truncation, saturating as the Java cast does with `NaN` at 0.
+#[inline]
+pub fn ceil_i32(value: f64) -> i32 {
+    let truncated = value as i32;
+    truncated.saturating_add(i32::from(value > f64::from(truncated)))
 }
 
 /// Which platform's `Math` behaviour this build follows: AArch64 first, then
@@ -1045,6 +1074,8 @@ mod floor_tests {
         ];
         for &v in &samples {
             assert_eq!(v.floor_i32(), v.floor() as i32, "floor_i32 {v}");
+            assert_eq!(v.floor_i64(), v.floor() as i64, "floor_i64 {v}");
+            assert_eq!(v.ceil_i32(), v.ceil() as i32, "ceil_i32 {v}");
         }
         // A deterministic sweep of bit patterns, NaN payloads excluded (they are not
         // `Math.floor`'s business and the two may quiet them differently).
@@ -1058,6 +1089,8 @@ mod floor_tests {
                 continue;
             }
             assert_eq!(v.floor_i32(), v.floor() as i32, "floor_i32 {v:?}");
+            assert_eq!(v.floor_i64(), v.floor() as i64, "floor_i64 {v:?}");
+            assert_eq!(v.ceil_i32(), v.ceil() as i32, "ceil_i32 {v:?}");
         }
     }
 }
