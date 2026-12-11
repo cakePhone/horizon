@@ -773,13 +773,15 @@ impl Game<'_> {
         } else {
             candidates
         };
-        // Scores, teams, tags, NBT and predicates are the only options that need the extra
-        // filter. A type/distance selector skips its set: every candidate already passes.
+        // Scores, teams, tags, NBT, predicates and advancements are the only options that
+        // need the extra filter. A type/distance selector skips its set: every candidate
+        // already passes.
         let needs_extra = !s.scores.is_empty()
             || !s.teams.is_empty()
             || !s.tags.is_empty()
             || !s.nbt.is_empty()
-            || !s.predicates.is_empty();
+            || !s.predicates.is_empty()
+            || !s.advancements.is_empty();
         let passing = needs_extra.then(|| self.selector_extra_filter(&candidates, s));
         candidates
             .into_iter()
