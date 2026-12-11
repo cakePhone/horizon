@@ -751,6 +751,15 @@ impl Game<'_> {
         origin: [f64; 3],
     ) -> Vec<(Target, f64)> {
         let level = self.experience.level;
+        // A selector asks a candidate's type repeatedly; fill the mob id cache once for this
+        // selection so `target_type` does not scan every mob for every candidate.
+        if candidates.len() >= 4
+            && candidates
+                .iter()
+                .any(|t| matches!(t, Target::Mob(_)))
+        {
+            self.mob_index.rebuild(&self.mobs);
+        }
         // EntitySelector tests the type before any predicate. With no scores=
         // or team= (whose holders may be made as they are read), the rest of
         // the extra filter is a pure test of each candidate, so the ones of
@@ -764,7 +773,14 @@ impl Game<'_> {
         } else {
             candidates
         };
-        let passing = self.selector_extra_filter(&candidates, s);
+        // Scores, teams, tags, NBT and predicates are the only options that need the extra
+        // filter. A type/distance selector skips its set: every candidate already passes.
+        let needs_extra = !s.scores.is_empty()
+            || !s.teams.is_empty()
+            || !s.tags.is_empty()
+            || !s.nbt.is_empty()
+            || !s.predicates.is_empty();
+        let passing = needs_extra.then(|| self.selector_extra_filter(&candidates, s));
         candidates
             .into_iter()
             .filter_map(|t| {
@@ -787,7 +803,9 @@ impl Game<'_> {
                         return None;
                     }
                 }
-                if !passing.contains(&t) {
+                if let Some(passing) = &passing
+                    && !passing.contains(&t)
+                {
                     return None;
                 }
                 let player = match t {

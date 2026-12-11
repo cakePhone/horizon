@@ -1,6 +1,7 @@
 //! Target dispatch: the level, position and type a command's target names,
 //! by family. Moved out of `mod.rs` unchanged (arismoko/horizon#2791's discipline).
 use super::*;
+use horizon_client::mobs::Mob;
 
 impl Game<'_> {
     /// The level `t` is in (`Entity.level`): a server's players have their
@@ -34,6 +35,15 @@ impl Game<'_> {
         self.resident_target_dimension(t)
             .unwrap_or_else(|| self.target_level(t))
     }
+    /// The mob with this id, from the mob index when its slot still holds it,
+    /// else by a scan of the list. A selection fills the index once so the
+    /// per-candidate lookups do not scan every mob each time.
+    pub(in crate::game) fn mob_by_id(&self, id: u32) -> Option<&Mob> {
+        self.mob_index
+            .cached(&self.mobs, id)
+            .map(|i| &self.mobs[i])
+            .or_else(|| self.mobs.iter().find(|m| m.id == id))
+    }
     pub(in crate::game) fn target_position(&self, t: Target) -> Option<[f64; 3]> {
         match t {
             Target::Player => self
@@ -42,9 +52,7 @@ impl Game<'_> {
                 .map(|p| [p.position.x, p.position.y, p.position.z]),
             Target::Guest(conn) => self.command_guest(conn).map(|g| g.position),
             Target::Mob(id) => self
-                .mobs
-                .iter()
-                .find(|m| m.id == id)
+                .mob_by_id(id)
                 .map(|m| [m.position.x, m.position.y, m.position.z]),
             Target::Item(id) => self
                 .dropped
@@ -165,13 +173,9 @@ impl Game<'_> {
     pub(in crate::game) fn target_type(&self, t: Target) -> String {
         match t {
             Target::Player | Target::Guest(_) => "minecraft:player".into(),
-            Target::Mob(id) => self
-                .mobs
-                .iter()
-                .find(|m| m.id == id)
-                .map_or_else(String::new, |m| {
-                    horizon_client::command::args::normalize(&m.kind.id)
-                }),
+            Target::Mob(id) => self.mob_by_id(id).map_or_else(String::new, |m| {
+                horizon_client::command::args::normalize(&m.kind.id)
+            }),
             Target::Item(_) => "minecraft:item".into(),
             Target::Orb(_) => "minecraft:experience_orb".into(),
             Target::Projectile(id) => self

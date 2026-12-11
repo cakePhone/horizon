@@ -26,6 +26,24 @@ impl MobIndex {
         self.position(mobs, |m| m.id, id)
     }
 
+    /// Fills the cache from `mobs`, replacing the old slots.
+    pub fn rebuild(&mut self, mobs: &[Mob]) {
+        self.slots.clear();
+        self.slots.reserve(mobs.len());
+        for (i, m) in mobs.iter().enumerate() {
+            self.slots.entry(m.id).or_insert(i as u32);
+        }
+    }
+
+    /// The position of the mob with this id from the cache alone, when the slot
+    /// still holds that id. A caller that cannot take `&mut self` uses this,
+    /// then falls back to a linear search on `None`.
+    pub fn cached(&self, mobs: &[Mob], id: u32) -> Option<usize> {
+        let &i = self.slots.get(&id)?;
+        let i = i as usize;
+        mobs.get(i).is_some_and(|m| m.id == id).then_some(i)
+    }
+
     fn position<T>(&mut self, items: &[T], id_of: impl Fn(&T) -> u32, id: u32) -> Option<usize> {
         if let Some(&i) = self.slots.get(&id)
             && items.get(i as usize).is_some_and(|m| id_of(m) == id)

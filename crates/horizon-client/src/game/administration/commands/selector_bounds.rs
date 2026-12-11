@@ -32,7 +32,7 @@ impl Game<'_> {
             Target::DragonPart(id) => self
                 .resident_dragon_part(id)
                 .map(|(d, i)| d.part_geometry(i).1),
-            Target::Mob(id) => self.mobs.iter().find(|e| e.id == id).map(Entity::bounds),
+            Target::Mob(id) => self.mob_by_id(id).map(Entity::bounds),
             Target::Item(id) => self.dropped.iter().find(|e| e.id == id).map(Entity::bounds),
             Target::Orb(id) => self.orbs.iter().find(|e| e.id == id).map(Entity::bounds),
             Target::Projectile(id) => self
