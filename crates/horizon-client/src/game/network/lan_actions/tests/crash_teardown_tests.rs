@@ -239,6 +239,54 @@ fn a_panic_for_one_leaving_player_still_saves_the_others_before_the_world() {
     });
 }
 
+/// The inventory's 2x2 grid is not part of the player compound: leaving with items in it gives
+/// them back to the inventory before the player file is written (`InventoryMenu.removed`).
+#[test]
+#[ignore = "daily"]
+fn leaving_returns_the_inventory_crafting_grid_before_saving() {
+    fn logs_in(tag: &Tag) -> u32 {
+        let id = |tag: &Tag| match tag.get("id") {
+            Some(Tag::String(id)) => id.to_string_lossy(),
+            _ => String::new(),
+        };
+        match (tag, tag.get("count")) {
+            (Tag::Compound(_), Some(Tag::Int(n))) if id(tag) == "minecraft:oak_log" => *n as u32,
+            (Tag::Compound(c), _) => c.values().map(logs_in).sum(),
+            (Tag::List(list), _) => list.iter().map(logs_in).sum(),
+            _ => 0,
+        }
+    }
+    with_guests(|game| {
+        world(game);
+        let log = ItemStack::new("minecraft:oak_log", 1);
+        game.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+            guest.inventory.fill(None);
+            guest.craft_grid[0] = Some(log);
+        });
+        game.save_leaving_guests();
+        let guest = game.lan.as_ref().unwrap().hub.guest(GUEST).unwrap();
+        assert!(
+            guest.craft_grid.iter().all(Option::is_none),
+            "the grid is empty"
+        );
+        let held: u32 = guest
+            .inventory
+            .iter()
+            .flatten()
+            .filter(|stack| &*stack.item == "minecraft:oak_log")
+            .map(|stack| stack.count)
+            .sum();
+        assert_eq!(held, 1, "the grid's log is back in the live inventory");
+        let file = horizon_client::lan::playerdata::path(&game.world_root, u128::from(GUEST));
+        let player = horizon_client::save::read_dat(&file).expect("the player file is written");
+        assert_eq!(
+            logs_in(&player),
+            1,
+            "the saved player keeps the grid's log"
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn a_crash_in_a_players_turn_neither_duplicates_nor_loses_what_they_deposited() {

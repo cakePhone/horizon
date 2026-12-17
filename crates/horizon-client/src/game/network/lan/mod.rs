@@ -1719,6 +1719,11 @@ impl Game<'_> {
             let closed = catch_unwind(AssertUnwindSafe(|| {
                 if self.enter_level(dim).is_ok() {
                     self.guest_close_all(conn);
+                    // The inventory's own 2x2 grid too (`InventoryMenu.removed`):
+                    // `guest_close_all` empties it only with a real `ContainerClose(0)`,
+                    // which the stop may not have handled yet. Its items are not in the
+                    // player compound, so they would be lost with the player.
+                    self.lan_crafting_closed(conn, Some(0));
                 }
             }));
             if let Err(payload) = closed {
