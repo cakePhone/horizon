@@ -13,7 +13,7 @@
           "tls_keystore_password": "",
           "token": "(set)"
         },
-        "backups": {"every": "6h", "keep": 12},
+        "backups": {"every": "6h", "keep": 12, "path": "backups", "replaced_keep": 0},
         "discord": {
           "enabled": true,
           "events": ["chat", "join", "leave", "death"],

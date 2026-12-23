@@ -202,7 +202,7 @@ const PAGES = {
   overview: ["Overview", "How the server is doing right now."],
   players: ["Players", "Who is online, who may join and who is banned."],
   console: ["Console", "The server's log as it happens. Commands run as if typed in the server's console."],
-  backups: ["Backups", "Zips of the world and the settings in backups/. Restoring keeps the current world as a backup."],
+  backups: ["Backups", "Zips of the world and the settings in the backups folder. Restoring keeps the current world as a backup."],
   reports: ["Crash reports", "The game writes one each time it stops unexpectedly."],
 };
 let page = "overview";
@@ -516,7 +516,7 @@ function renderBackups() {
 async function restore(name) {
   const answer = await ask({
     title: "Restore this backup?",
-    text: "The server restarts with it; players are disconnected for a moment. The current world is kept in backups/.",
+    text: "The server restarts with it; players are disconnected for a moment. The current world is kept in the backups folder.",
     ok: "Restore",
     danger: true,
   });
@@ -710,7 +710,8 @@ function setUp() {
     toast("Backing up…");
     const made = await act("POST", "/api/v1/backups", name ? { name } : {}, "Backed up.");
     if (made) {
-      toast(`Backed up to backups/${made.name}`);
+      const path = (state.config && state.config.backups && state.config.backups.path) || "backups";
+      toast(`Backed up to ${path}/${made.name}`);
       $("backup-name").value = "";
       refreshLists();
     }

@@ -245,12 +245,12 @@ fn back_up_and_restore() {
     let t = SystemTime::now();
     let name = file_name(t, None).unwrap();
     create(&dir, &config, &name).unwrap();
-    assert_eq!(list(&dir).len(), 1);
+    assert_eq!(list(&dir, &config).len(), 1);
     let mut archive = ZipArchive::new(File::open(dir.join(DIR).join(&name)).unwrap()).unwrap();
     assert!(archive.by_name("world/session.lock").is_err());
     // The world changes, then the backup comes back.
     std::fs::write(world.join("level.dat"), b"after").unwrap();
-    let moved = restore(&dir, &config, &find(&dir, &name[..10]).unwrap())
+    let moved = restore(&dir, &config, &find(&dir, &config, &name[..10]).unwrap())
         .unwrap()
         .unwrap();
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
@@ -267,20 +267,279 @@ fn back_up_and_restore() {
         let later = t + std::time::Duration::from_secs(10 + i);
         create(&dir, &config, &auto_name(later)).unwrap();
     }
-    assert_eq!(prune(&dir, 1).len(), 2);
-    let left: Vec<String> = list(&dir).into_iter().map(|b| b.name).collect();
+    assert_eq!(prune(&dir, &config, 1).len(), 2);
+    let left: Vec<String> = list(&dir, &config).into_iter().map(|b| b.name).collect();
     assert_eq!(left.len(), 2);
     assert!(left.iter().any(|n| n.ends_with("-manual.zip")));
     // A backup is found by its name, or the newest with a label.
-    assert_eq!(find(&dir, "manual").unwrap(), name);
-    assert_eq!(find(&dir, &left[0]).unwrap(), left[0]);
+    assert_eq!(find(&dir, &config, "manual").unwrap(), name);
+    assert_eq!(find(&dir, &config, &left[0]).unwrap(), left[0]);
     assert_eq!(
-        find(&dir, left[0].trim_end_matches(".zip")).unwrap(),
+        find(&dir, &config, left[0].trim_end_matches(".zip")).unwrap(),
         left[0]
     );
-    assert_eq!(find(&dir, "auto").unwrap(), left[0]);
-    assert!(find(&dir, "nothing").is_err());
+    assert_eq!(find(&dir, &config, "auto").unwrap(), left[0]);
+    assert!(find(&dir, &config, "nothing").is_err());
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_custom_backup_folder_is_used_for_backups_restores_and_rollbacks() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-server-custom-backup-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let server = root.join("server");
+    let archive = root.join("archive");
+    let world = server.join("world");
+    let nether = world.join("dimensions/minecraft/the_nether/region/r.0.0.mca");
+    for (file, bytes) in [
+        (world.join("level.dat"), b"backup-level".as_slice()),
+        (world.join("region/r.0.0.mca"), b"backup-region".as_slice()),
+        (nether.clone(), b"backup-nether".as_slice()),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let mut config = Config::default();
+    config.backups.path = archive.to_string_lossy().into_owned();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_500);
+    let name = file_name(t, Some("archive")).unwrap();
+    let made = create(&server, &config, &name).unwrap();
+    assert_eq!(made, archive.join(&name));
+    assert!(!server.join(DIR).exists());
+    assert_eq!(list(&server, &config).len(), 1);
+    assert_eq!(find(&server, &config, "archive").unwrap(), name);
+
+    std::fs::write(world.join("level.dat"), b"changed-level").unwrap();
+    std::fs::write(&nether, b"changed-nether").unwrap();
+    let moved = restore_at(&server, &config, &name, t).unwrap().unwrap();
+    assert!(moved.starts_with(archive.join(format!("replaced-{}", stamp(t)))));
+    assert_eq!(
+        std::fs::read(world.join("level.dat")).unwrap(),
+        b"backup-level"
+    );
+    assert!(
+        archive
+            .join(format!("replaced-{}", stamp(t)))
+            .join("world/level.dat")
+            .is_file()
+    );
+
+    std::fs::write(&nether, b"changed-again").unwrap();
+    let moved = restore_dimension(&server, &config, &name, "the_nether")
+        .unwrap()
+        .unwrap();
+    assert!(moved.starts_with(&archive));
+    assert_eq!(std::fs::read(&nether).unwrap(), b"backup-nether");
+    assert_eq!(
+        std::fs::read(world.join("level.dat")).unwrap(),
+        b"backup-level"
+    );
+
+    for i in 0..3 {
+        let later = t + std::time::Duration::from_secs(10 + i);
+        create(&server, &config, &auto_name(later)).unwrap();
+    }
+    assert_eq!(prune(&server, &config, 1).len(), 2);
+    assert!(!server.join(DIR).exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn old_replaced_worlds_are_pruned_by_replaced_keep() {
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-server-replaced-keep-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut config = Config::default();
+    let world = dir.join("world");
+    let nether = world.join("dimensions/minecraft/the_nether/region/r.0.0.mca");
+    std::fs::create_dir_all(nether.parent().unwrap()).unwrap();
+    std::fs::write(world.join("level.dat"), b"level").unwrap();
+    std::fs::write(&nether, b"nether-before").unwrap();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let name = file_name(t, Some("base")).unwrap();
+    create(&dir, &config, &name).unwrap();
+
+    // `replaced_keep = 0` keeps every replaced world.
+    let first = restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert!(first.exists());
+    config.backups.replaced_keep = 2;
+    let second = restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(2))
+        .unwrap()
+        .unwrap();
+    assert!(first.exists() && second.exists());
+    // A folder with another name is not ours to delete.
+    let notes = dir.join(DIR).join("replaced-notes");
+    std::fs::create_dir_all(notes.join("keep")).unwrap();
+    let third = restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    assert!(!first.exists(), "the oldest is pruned");
+    assert!(second.exists() && third.exists());
+    assert!(notes.join("keep").exists());
+
+    // Dimension restores prune the same way.
+    std::fs::write(&nether, b"nether-after").unwrap();
+    for old in [
+        "replaced-2000-01-01_00-00-00",
+        "replaced-2000-01-02_00-00-00",
+    ] {
+        std::fs::create_dir_all(dir.join(DIR).join(old).join("world")).unwrap();
+    }
+    config.backups.replaced_keep = 1;
+    let moved = restore_dimension(&dir, &config, &name, "the_nether")
+        .unwrap()
+        .unwrap();
+    assert!(moved.exists());
+    assert!(!dir.join(DIR).join("replaced-2000-01-01_00-00-00").exists());
+    assert!(!dir.join(DIR).join("replaced-2000-01-02_00-00-00").exists());
+    assert!(!second.exists() && !third.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn backup_path_override_prefers_the_flag_then_the_environment() {
+    assert_eq!(
+        choose_override(Some("flag"), Some("env")).as_deref(),
+        Some("flag")
+    );
+    assert_eq!(choose_override(None, Some("env")).as_deref(), Some("env"));
+    assert_eq!(
+        choose_override(Some(" "), Some("env")).as_deref(),
+        Some("env")
+    );
+    assert_eq!(choose_override(None, Some("")), None);
+    let mut config = Config::default();
+    config.backups.path = "/mnt/hdd/backups".into();
+    assert_eq!(
+        effective_path_for(&config, None),
+        "/mnt/hdd/backups",
+        "the configured path is used without an override"
+    );
+    assert_eq!(
+        effective_path_for(&config, Some("override")),
+        "override",
+        "the flag or environment wins over server.toml"
+    );
+}
+
+#[test]
+fn moving_entries_by_copy_keeps_the_tree_and_cleans_up_failures() {
+    let root =
+        std::env::temp_dir().join(format!("horizon-server-move-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let from = root.join("from");
+    let to = root.join("to");
+    std::fs::create_dir_all(from.join("region")).unwrap();
+    std::fs::write(from.join("level.dat"), b"level").unwrap();
+    std::fs::write(from.join("region/r.0.0.mca"), b"region").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("../level.dat", from.join("region/link")).unwrap();
+    move_entry_by_copy(&from, &to).unwrap();
+    assert!(!from.exists());
+    assert_eq!(std::fs::read(to.join("level.dat")).unwrap(), b"level");
+    assert_eq!(
+        std::fs::read(to.join("region/r.0.0.mca")).unwrap(),
+        b"region"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::read_link(to.join("region/link")).unwrap(),
+        Path::new("../level.dat")
+    );
+    // A failed copy leaves the source alone and no partial destination.
+    let missing = root.join("missing-parent/destination");
+    assert!(move_entry_by_copy(&to, &missing).is_err());
+    assert!(to.join("level.dat").is_file());
+    assert!(!missing.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn restore_and_rollback_work_when_backups_are_on_another_filesystem() {
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() {
+        return;
+    }
+    let server =
+        std::env::temp_dir().join(format!("horizon-server-xdev-server-{}", std::process::id()));
+    let archive = shm.join(format!("horizon-server-xdev-backup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&server);
+    let _ = std::fs::remove_dir_all(&archive);
+    let world = server.join("world");
+    let nether = world.join("dimensions/minecraft/the_nether/region/r.0.0.mca");
+    for (file, bytes) in [
+        (world.join("level.dat"), b"backup-level".as_slice()),
+        (world.join("extra.txt"), b"from-backup".as_slice()),
+        (nether.clone(), b"backup-nether".as_slice()),
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, bytes).unwrap();
+    }
+    let mut config = Config::default();
+    config.backups.path = archive.to_string_lossy().into_owned();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_600);
+    let name = file_name(t, Some("xdev")).unwrap();
+    create(&server, &config, &name).unwrap();
+    assert!(archive.join(&name).is_file());
+
+    // Full restore moves the current world to the other filesystem and installs the backup.
+    std::fs::write(world.join("level.dat"), b"changed-level").unwrap();
+    let moved = restore_at(&server, &config, &name, t).unwrap().unwrap();
+    assert!(moved.starts_with(&archive));
+    assert_eq!(
+        std::fs::read(world.join("level.dat")).unwrap(),
+        b"backup-level"
+    );
+    assert_eq!(
+        std::fs::read(moved.join("level.dat")).unwrap(),
+        b"changed-level"
+    );
+
+    // A dimension restore moves the old dimension across filesystems too.
+    std::fs::write(&nether, b"changed-nether").unwrap();
+    let moved = restore_dimension(&server, &config, &name, "the_nether")
+        .unwrap()
+        .unwrap();
+    assert!(moved.starts_with(&archive));
+    assert_eq!(std::fs::read(&nether).unwrap(), b"backup-nether");
+    assert_eq!(
+        std::fs::read(moved.join("region/r.0.0.mca")).unwrap(),
+        b"changed-nether"
+    );
+
+    // A failed install rolls the displaced world back across filesystems.
+    let _ = std::fs::remove_file(world.join("extra.txt"));
+    std::fs::write(world.join("level.dat"), b"current-kept").unwrap();
+    let blocker = world.join("extra.txt");
+    let err = restore_at_with_hook(
+        &server,
+        &config,
+        &name,
+        t + std::time::Duration::from_secs(1),
+        |phase| {
+            if matches!(phase, RestorePhase::AfterMoveAside) {
+                std::fs::create_dir_all(blocker.join("keep")).unwrap();
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("putting the backup in place"), "{err}");
+    assert_eq!(
+        std::fs::read(world.join("level.dat")).unwrap(),
+        b"current-kept"
+    );
+    assert!(!server.join(".horizon/restore").exists());
+
+    let _ = std::fs::remove_dir_all(&server);
+    let _ = std::fs::remove_dir_all(&archive);
 }
 
 #[test]
@@ -293,7 +552,7 @@ fn a_same_second_restore_is_refused_and_leaves_the_world_and_scratch_alone() {
     std::fs::write(world.join("level.dat"), b"kept").unwrap();
     let name = file_name(SystemTime::now(), None).unwrap();
     create(&dir, &config, &name).unwrap();
-    let backup = find(&dir, &name[..10]).unwrap();
+    let backup = find(&dir, &config, &name[..10]).unwrap();
     // A restore in the same second already moved a world aside.
     let now = SystemTime::now();
     let taken = dir
@@ -377,6 +636,7 @@ fn restore_one_dimension_only() {
 fn prune_keeps_backups_labelled_by_hand_whatever_their_label() {
     let dir = std::env::temp_dir().join(format!("horizon-server-prune-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let config = Config::default();
     std::fs::create_dir_all(dir.join(DIR)).unwrap();
     let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
     let names = [
@@ -387,7 +647,7 @@ fn prune_keeps_backups_labelled_by_hand_whatever_their_label() {
     for name in &names {
         std::fs::write(dir.join(DIR).join(name), b"zip").unwrap();
     }
-    assert_eq!(prune(&dir, 0).len(), 2);
+    assert_eq!(prune(&dir, &config, 0).len(), 2);
     assert!(dir.join(DIR).join(&names[2]).exists(), "kept: made by hand");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -415,6 +675,7 @@ fn a_label_matches_only_the_whole_label() {
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    let config = Config::default();
     std::fs::create_dir_all(dir.join(DIR)).unwrap();
     let test = "2026-11-01_00-00-00-test.zip";
     let my_test = "2026-11-02_00-00-00-my-test.zip";
@@ -424,16 +685,16 @@ fn a_label_matches_only_the_whole_label() {
         std::fs::write(dir.join(DIR).join(name), b"x").unwrap();
     }
     // The label `test` is the older file, not the newer one whose label ends with it.
-    assert_eq!(find(&dir, "test").unwrap(), test);
-    assert_eq!(find(&dir, "my-test").unwrap(), my_test);
-    assert_eq!(find(&dir, "before-update").unwrap(), update);
-    assert_eq!(find(&dir, "nightly-auto").unwrap(), nightly);
+    assert_eq!(find(&dir, &config, "test").unwrap(), test);
+    assert_eq!(find(&dir, &config, "my-test").unwrap(), my_test);
+    assert_eq!(find(&dir, &config, "before-update").unwrap(), update);
+    assert_eq!(find(&dir, &config, "nightly-auto").unwrap(), nightly);
     // A label that only ends another one names no backup.
-    assert!(find(&dir, "update").is_err());
-    assert!(find(&dir, "auto").is_err());
+    assert!(find(&dir, &config, "update").is_err());
+    assert!(find(&dir, &config, "auto").is_err());
     // The other ways in are as before: the file name, and a unique start of it.
-    assert_eq!(find(&dir, my_test).unwrap(), my_test);
-    assert_eq!(find(&dir, "2026-11-03").unwrap(), update);
+    assert_eq!(find(&dir, &config, my_test).unwrap(), my_test);
+    assert_eq!(find(&dir, &config, "2026-11-03").unwrap(), update);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -452,6 +713,7 @@ fn a_hand_backup_cannot_take_the_automatic_name() {
     // So `prune` can only meet automatic backups under that name.
     let dir = std::env::temp_dir().join(format!("horizon-server-hand-auto-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    let config = Config::default();
     std::fs::create_dir_all(dir.join(DIR)).unwrap();
     let later = t + std::time::Duration::from_secs(60);
     let mut names = vec![auto_name(later)];
@@ -459,7 +721,7 @@ fn a_hand_backup_cannot_take_the_automatic_name() {
     for name in &names {
         std::fs::write(dir.join(DIR).join(name), b"zip").unwrap();
     }
-    assert_eq!(prune(&dir, 0), vec![auto_name(later)]);
+    assert_eq!(prune(&dir, &config, 0), vec![auto_name(later)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

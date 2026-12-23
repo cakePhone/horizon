@@ -210,6 +210,7 @@ pub(crate) fn range(section: &str, field: &str) -> Option<std::ops::RangeInclusi
         ) => Some(0..=1_048_576),
         ("server", "max_players") => Some(1..=1000),
         ("backups", "keep") => Some(config::BACKUPS_KEEP),
+        ("backups", "replaced_keep") => Some(config::BACKUPS_REPLACED_KEEP),
         ("entities", "despawn_range_hard") => Some(1..=128),
         ("entities", "despawn_range_soft") => Some(1..=127),
         (
@@ -404,6 +405,34 @@ mod tests {
     fn backups_keep_zero_is_refused() {
         let table = toml::Table::try_from(config::Config::default()).unwrap();
         assert!(parse_change(&table, "backups.keep=0").is_err());
+        assert!(parse_change(&table, "backups.replaced_keep=1001").is_err());
+        assert!(parse_change(&table, "backups.replaced_keep=0").is_ok());
+    }
+
+    #[test]
+    fn backups_path_is_saved_and_applies_live() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-backup-path-setting-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(config::FILE), config::TEMPLATE).unwrap();
+        let outcome = apply(
+            &dir,
+            &["backups.path=/mnt/hdd/backups"],
+            Some(&|_: &str| false),
+        )
+        .unwrap();
+        assert_eq!(outcome.saved, ["backups.path"]);
+        assert_eq!(outcome.applied, ["backups.path"]);
+        assert!(outcome.restart.is_empty());
+        assert_eq!(
+            config::Config::load(&dir).unwrap().backups.path,
+            "/mnt/hdd/backups"
+        );
+        assert!(shown(&dir).unwrap()["backups"]["path"] == "/mnt/hdd/backups");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn table() -> toml::Table {
@@ -514,6 +543,14 @@ mod tests {
         );
         assert_eq!(
             live_command("backups", "every", &s("1h")).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            live_command("backups", "path", &s("/mnt/hdd/backups")).as_deref(),
+            Some("")
+        );
+        assert_eq!(
+            live_command("backups", "replaced_keep", &toml::Value::Integer(2)).as_deref(),
             Some("")
         );
         assert_eq!(

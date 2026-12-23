@@ -156,7 +156,7 @@ pub const ROUTES: [Route; 32] = [
         path: "/api/v1/restore",
         takes: "`{\"name\": \"<backup>\", \"dimension\": \"minecraft:the_nether\"}` (`name` must be a nonblank string; `dimension` is optional)",
         answers: "`{\"name\": \"<backup>\", \"dimension\": \"<id>\" or null}`; `400` if no backup name is given",
-        what: "Restart the game with that backup's world, or only one dimension of it (what it replaces is kept in backups/)",
+        what: "Restart the game with that backup's world, or only one dimension of it (what it replaces is kept in the backups folder)",
     },
     Route {
         method: "POST",
@@ -961,7 +961,11 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
             Response::json(200, &json!({ "ok": true }))
         }
         ("GET", "/api/v1/backups") => {
-            let list: Vec<Value> = backup::list(&shared.dir)
+            let config = match Config::load(&shared.dir) {
+                Ok(config) => config,
+                Err(e) => return Response::error(409, &e),
+            };
+            let list: Vec<Value> = backup::list(&shared.dir, &config)
                 .into_iter()
                 .map(|b| json!({ "name": b.name, "bytes": b.bytes }))
                 .collect();
@@ -988,7 +992,11 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
             else {
                 return Response::error(400, "a backup name is required");
             };
-            match backup::find(&shared.dir, name) {
+            let config = match Config::load(&shared.dir) {
+                Ok(config) => config,
+                Err(e) => return Response::error(409, &e),
+            };
+            match backup::find(&shared.dir, &config, name) {
                 Ok(name) => {
                     let dimension = match body["dimension"].as_str() {
                         None => None,
@@ -1040,10 +1048,17 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
         }
         ("DELETE", "/api/v1/backups") => {
             let name = request.param("name").unwrap_or_default();
-            if !backup::list(&shared.dir).iter().any(|b| b.name == name) {
+            let config = match Config::load(&shared.dir) {
+                Ok(config) => config,
+                Err(e) => return Response::error(409, &e),
+            };
+            if !backup::list(&shared.dir, &config)
+                .iter()
+                .any(|b| b.name == name)
+            {
                 return Response::error(404, "no such backup (`GET /api/v1/backups` lists them)");
             }
-            match std::fs::remove_file(shared.dir.join(backup::DIR).join(name)) {
+            match std::fs::remove_file(backup::directory(&shared.dir, &config).join(name)) {
                 Ok(()) => {
                     crate::supervisor::note(
                         shared,
@@ -1057,10 +1072,17 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
         }
         ("GET", "/api/v1/backups/download") => {
             let name = request.param("name").unwrap_or_default();
-            if !backup::list(&shared.dir).iter().any(|b| b.name == name) {
+            let config = match Config::load(&shared.dir) {
+                Ok(config) => config,
+                Err(e) => return Response::error(409, &e),
+            };
+            if !backup::list(&shared.dir, &config)
+                .iter()
+                .any(|b| b.name == name)
+            {
                 return Response::error(404, "no such backup (`GET /api/v1/backups` lists them)");
             }
-            Response::file(shared.dir.join(backup::DIR).join(name), name)
+            Response::file(backup::directory(&shared.dir, &config).join(name), name)
         }
         ("GET", "/api/v1/crash-reports") => {
             let list: Vec<Value> = crash_reports(&shared.dir)
@@ -1731,7 +1753,7 @@ mod tests {
         let said = shared.back_up("test.zip").unwrap_err();
         assert!(said.contains("restarting"), "{said}");
         assert!(
-            backup::list(&dir).is_empty(),
+            backup::list(&dir, &Config::load(&dir).unwrap_or_default()).is_empty(),
             "a refused backup writes nothing"
         );
         // The game is gone (crash backoff): nothing writes the world any more.
@@ -1937,7 +1959,10 @@ mod tests {
                 .map(String::as_str)
                 .collect();
             assert_eq!(commands, expected_commands, "{case}");
-            assert!(backup::list(&dir).is_empty(), "{case} made a backup");
+            assert!(
+                backup::list(&dir, &Config::load(&dir).unwrap_or_default()).is_empty(),
+                "{case} made a backup"
+            );
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
@@ -2184,7 +2209,7 @@ mod tests {
             .0,
             200
         );
-        assert!(backup::list(&dir).is_empty());
+        assert!(backup::list(&dir, &Config::load(&dir).unwrap_or_default()).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2215,6 +2240,75 @@ mod tests {
             assert!(shared.restore.lock().unwrap().is_none(), "{body:?}");
             assert!(!shared.restart.load(Ordering::SeqCst), "{body:?}");
         }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn backups_api_follows_the_configured_backup_folder() {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-server-api-backup-path-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("server");
+        let archive = root.join("archive");
+        std::fs::create_dir_all(dir.join("world")).unwrap();
+        std::fs::write(dir.join("world/level.dat"), b"level").unwrap();
+        std::fs::write(dir.join(crate::config::FILE), crate::config::TEMPLATE).unwrap();
+        crate::config::update(
+            &dir,
+            "backups",
+            "path",
+            toml::Value::String(archive.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        let shared = Shared::with_install(&dir, None);
+        shared.set_phase(Phase::Stopped);
+        let request = |method: &str, path: &str, query: &str, body: &[u8]| {
+            route(&shared, &test_request(method, path, query, body.to_vec()))
+        };
+        let response = request("POST", "/api/v1/backups", "", br#"{"name":"custom"}"#);
+        assert_eq!(response.status, 200, "{}", response.body);
+        let made = serde_json::from_str::<Value>(&response.body).unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(archive.join(&made).is_file());
+        assert!(!dir.join("backups").exists());
+
+        let response = request("GET", "/api/v1/backups", "", &[]);
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(
+            serde_json::from_str::<Value>(&response.body).unwrap()["backups"][0]["name"],
+            made
+        );
+        let response = request(
+            "POST",
+            "/api/v1/restore",
+            "",
+            format!(r#"{{"name":"{made}"}}"#).as_bytes(),
+        );
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(
+            shared
+                .restore
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(n, _)| n.as_str()),
+            Some(made.as_str())
+        );
+        let download = backup_reply(request(
+            "GET",
+            "/api/v1/backups/download",
+            &format!("name={made}"),
+            &[],
+        ));
+        assert_eq!(download["status"], 200);
+        assert!(download["body"].is_string());
+        let response = request("DELETE", "/api/v1/backups", &format!("name={made}"), &[]);
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert!(!archive.join(&made).exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

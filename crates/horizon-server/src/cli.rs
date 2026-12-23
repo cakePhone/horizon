@@ -54,9 +54,11 @@ pub fn start(dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", log_path.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Command::new(exe);
+    command.arg("--dir").arg(dir);
+    if let Some(path) = backup::path_override() {
+        command.arg("--backups-path").arg(path);
+    }
     command
-        .arg("--dir")
-        .arg(dir)
         .arg("run")
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
@@ -501,6 +503,7 @@ fn duration(secs: u64) -> String {
 
 /// `backup [NAME]`: through the running server (it saves first), or straight from the files.
 pub fn backup(dir: &Path, name: Option<&str>) -> Result<(), String> {
+    let config = config::Config::load(dir)?;
     let made = match Client::open(dir)? {
         Some(client) => client.call_within(
             "POST",
@@ -513,24 +516,25 @@ pub fn backup(dir: &Path, name: Option<&str>) -> Result<(), String> {
             .to_owned(),
         None => {
             let _lock = supervisor::lock(dir)?;
-            let config = config::Config::load(dir)?;
             let file = backup::file_name(std::time::SystemTime::now(), name)?;
             backup::create(dir, &config, &file)?;
             file
         }
     };
-    println!("Backed up to {}/{made}", backup::DIR);
+    println!("Backed up to {}", backup::display_path(&config, &made));
     Ok(())
 }
 
 /// `backups [--json]`: the backups, newest first.
 pub fn backups(dir: &Path, as_json: bool) -> Result<(), String> {
-    let all = backup::list(dir);
+    let config = config::Config::load(dir)?;
+    let all = backup::list(dir, &config);
     if as_json {
+        let backups = backup::directory(dir, &config);
         let list: Vec<Value> = all
             .iter()
             .map(|b| {
-                let modified = std::fs::metadata(dir.join(backup::DIR).join(&b.name))
+                let modified = std::fs::metadata(backups.join(&b.name))
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -561,7 +565,8 @@ fn size(bytes: u64) -> String {
 /// `restore NAME [--yes]`: the backup's world in place of the current one (moved aside, not deleted). A
 /// running server restarts with it. With a dimension, only that one comes back and the rest of the world stays.
 pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Result<(), String> {
-    let name = backup::find(dir, name)?;
+    let config = config::Config::load(dir)?;
+    let name = backup::find(dir, &config, name)?;
     let dimension = dimension
         .map(backup::dimension_folder)
         .transpose()?
@@ -575,8 +580,8 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
             return Err("restore replaces the world: pass --yes to confirm".into());
         }
         print!(
-            "Replace {what}? What it replaces is kept in {}/. [y/N] ",
-            backup::DIR
+            "Replace {what}? What it replaces is kept in {}. [y/N] ",
+            backup::label(&config)
         );
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let mut answer = String::new();
@@ -601,7 +606,6 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         return Ok(());
     }
     let _lock = supervisor::lock(dir)?;
-    let config = config::Config::load(dir)?;
     let done = match &dimension {
         Some(d) => backup::restore_dimension(dir, &config, &name, d)?,
         None => backup::restore(dir, &config, &name)?,

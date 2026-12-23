@@ -168,7 +168,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "restore",
-        what: "Restart the server with a backup's world, or with one dimension of it (what it replaces is kept in backups/)",
+        what: "Restart the server with a backup's world, or with one dimension of it (what it replaces is kept in the backups folder)",
         args: &[
             (
                 "name",
@@ -394,9 +394,12 @@ fn call(dir: &Path, name: &str, args: &Value) -> (Value, bool) {
     if name == "start" {
         // `start` prints as it waits: its output goes in the result, not on the protocol's stdout.
         let started = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg("--dir")
-                .arg(dir)
+            let mut command = std::process::Command::new(exe);
+            command.arg("--dir").arg(dir);
+            if let Some(path) = crate::backup::path_override() {
+                command.arg("--backups-path").arg(path);
+            }
+            command
                 .arg("start")
                 .stdin(std::process::Stdio::null())
                 .output()

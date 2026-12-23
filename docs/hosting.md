@@ -212,7 +212,8 @@ RAM 1.42 GB, CPU 2 % of a core
 ```
 
 Players join at your computer's address and the port (`192.168.1.20:25565`, or a tailnet name). Every
-command takes `--dir FOLDER` to work on a server folder from elsewhere.
+command takes `--dir FOLDER` to work on a server folder from elsewhere; `--backups-path FOLDER` (or
+`HORIZON_BACKUPS_PATH`) overrides `[backups] path` for that run.
 
 ## 4. Settings: `server.toml`
 
@@ -267,8 +268,10 @@ low_memory = false           # true: less memory, slightly slower ticks (see bel
 parallel_tick = false        # true: the tick shares its work among helper threads; "auto": it decides (see below)
 
 [backups]
+path = "backups"             # backup folder: relative to the server folder, or an absolute path on another drive
 every = "6h"                 # 30m, 6h, 1d...; "0" turns automatic backups off
 keep = 12                    # automatic backups kept; backups made by hand are never deleted
+replaced_keep = 0            # replaced worlds kept in the backups folder (0: keep all)
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
@@ -679,13 +682,14 @@ after it starts and every 6 hours after, and says so in its log, in `status` and
 updates by itself. `horizon-server update --check` (add `--json` for machine output) asks once. `horizon-server update`:
 
 1. downloads the newest Nightly Horizon's signed releases list offers and checks it against the SHA-256 the list pins;
-2. stops the game, backs up the world (`backups/<time>-before-<release>.zip`) and switches to the new
+2. stops the game, backs up the world (`<backups>/<time>-before-<release>.zip`) and switches to the new
    release;
 3. starts the game on it and waits up to 5 minutes (`--timeout SECONDS`) for it to come up.
 
 If the new game crashes or doesn't come up in time, the server goes back to the release it was on by itself
-and puts the world back as it was just before the switch (the world the new game left is kept in
-`backups/`). `horizon-server rollback` goes back to the release before by hand, keeping the world as it is
+and puts the world back as it was just before the switch (the world the new game left is kept in the
+backups folder), also when that folder is on another filesystem. `horizon-server rollback` goes back to the
+release before by hand, keeping the world as it is
 (it backs it up first). `--version vX.Y.Z` installs a given release, and `--archive FILE --version NAME` an
 archive you have, such as your own build. A server still on a release from before the last dated one doesn't know
 that 0.2 comes after the dated releases and says it is up to date: run `horizon-server update --version v0.2.0`
@@ -889,14 +893,20 @@ horizon-server backups
 horizon-server restore before-the-update
 ```
 
-A backup zips the world, vanilla's files and `server.toml` into `backups/`. A running server saves first and
-stays up: players don't notice. Automatic backups run on the `[backups] every` schedule while the server runs,
-and the oldest automatic ones beyond `keep` (1 to 1000) are deleted. Backups you make by hand are never deleted.
+A backup zips the world, vanilla's files and `server.toml` into the backups folder (`backups/` by default;
+`[backups] path` sets another folder, relative to the server folder or absolute, for example on a second
+drive). A running server saves first and stays up: players don't notice. Automatic backups run on the
+`[backups] every` schedule while the server runs, and the oldest automatic ones beyond `keep` (1 to 1000) are
+deleted. Backups you make by hand are never deleted. Changing `[backups] path` doesn't move existing backups:
+they stay in the old folder. `--backups-path DIR` or `HORIZON_BACKUPS_PATH` overrides the path for one run.
 
 `restore` takes a backup's file name, a unique start of it, or the name you gave it. It moves the current
-world aside to `backups/replaced-<time>/` (never deleted), puts the backup in place, and restarts the server if
-it was running. Add `--dimension ID` (like `minecraft:the_nether`) to bring back only that dimension and leave
-the rest of the world as it is. The panel does the same with one click.
+world aside to `<backups>/replaced-<time>/`, puts the backup in place, and restarts the server if it was
+running. Add `--dimension ID` (like `minecraft:the_nether`) to bring back only that dimension and leave the
+rest of the world as it is. The panel does the same with one click. Restore, dimension restore and update
+rollback also work when the backups folder is on a different filesystem from the world (the move falls back
+to copying, and rolls back safely if it fails). `backups.replaced_keep` (0 to 1000; 0, the default, keeps all)
+deletes older `replaced-<time>/` folders after a restore or rollback so they don't fill the drive.
 
 ### A smaller world: `[prune_chunks]`
 

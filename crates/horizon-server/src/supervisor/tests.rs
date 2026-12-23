@@ -283,11 +283,24 @@ fn installed(name: &str, releases: &[(&str, i32)]) -> (Arc<Shared>, std::path::P
 fn a_switch_backs_up_then_rolls_back_world_and_release() {
     let (shared, dir) = installed("rollback", &[("v1", 0), ("v2", 0)]);
     let install = shared.install.clone().unwrap();
-    let config = Config::default();
+    // A backup drive outside the server folder when one is available here (`/dev/shm` is a
+    // separate filesystem on Linux, so the world move exercises the cross-device fallback).
+    let archive = if cfg!(target_os = "linux") && std::path::Path::new("/dev/shm").is_dir() {
+        let path = std::path::PathBuf::from(format!(
+            "/dev/shm/horizon-server-sw-rollback-archive-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        path
+    } else {
+        dir.join("archive")
+    };
+    let mut config = Config::default();
+    config.backups.path = archive.to_string_lossy().into_owned();
     let watch = switch(&shared, &dir, &config, "v2", Duration::from_secs(60)).unwrap();
     assert_eq!((watch.from.as_str(), watch.to.as_str()), ("v1", "v2"));
     assert!(watch.backup.ends_with("-before-v2.zip"), "{}", watch.backup);
-    assert!(dir.join(backup::DIR).join(&watch.backup).is_file());
+    assert!(archive.join(&watch.backup).is_file());
     assert_eq!(install.current().as_deref(), Some("v2"));
     assert_eq!(
         shared.update.lock().unwrap().busy.as_deref(),
@@ -322,6 +335,7 @@ fn a_switch_backs_up_then_rolls_back_world_and_release() {
         std::fs::read_to_string(Path::new(kept).join("level.dat")).unwrap(),
         "after"
     );
+    let _ = std::fs::remove_dir_all(&archive);
     std::fs::remove_dir_all(&install.root).unwrap();
 }
 

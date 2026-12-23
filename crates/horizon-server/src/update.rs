@@ -946,7 +946,10 @@ fn switch_stopped(dir: &Path, install: &Install, tag: &str) -> Result<(), String
     let backed_up = if server {
         let file = backup::file_name(std::time::SystemTime::now(), Some(&backup_name(tag)))?;
         backup::create(dir, &config, &file)?;
-        format!(" The world is backed up in {}/{file}.", backup::DIR)
+        format!(
+            " The world is backed up in {}.",
+            backup::display_path(&config, &file)
+        )
     } else {
         String::new()
     };

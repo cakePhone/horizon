@@ -622,8 +622,10 @@ resources = ""               # the prepared game files; empty: resources/ here, 
 restart_on_crash = true
 
 [backups]
+path = "backups"             # backup folder: relative to the server folder, or an absolute path on another drive
 every = "6h"                 # automatic backups while the server runs: 30m, 6h, 1d...; "0" turns them off
 keep = 12                    # automatic backups kept (backups made by hand are never deleted)
+replaced_keep = 0            # replaced worlds kept in the backups folder (0: keep all)
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
@@ -788,7 +790,8 @@ Planned:
 horizon-server prepare --server-jar PATH
 ```
 
-- Every command takes `--dir` (the server folder; default: the current folder).
+- Every command takes `--dir` (the server folder; default: the current folder) and `--backups-path`
+  (override `[backups] path` for this run; `HORIZON_BACKUPS_PATH` does the same).
 - While the server runs, management commands go through the control API, so the engine applies them as
   vanilla's console would and its lists stay right. While it's stopped, `op`, `deop`, `whitelist`, `ban`,
   `pardon`, `ban-ip` and `pardon-ip` edit the vanilla files directly with the same code the engine uses
@@ -841,19 +844,27 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 ## 7. Backups, updates and crash restart
 
 - **Backups.** The supervisor runs `save-off`, then `save-all flush`, then zips the world plus the vanilla
-  files and `server.toml` into `backups/<UTC time>-<name>.zip`, then runs `save-on`. Players stay online. Zip
+  files and `server.toml` into `<backups>/<UTC time>-<name>.zip`, then runs `save-on`. Players stay online. Zip
   works for everyone, Windows included. It runs on the `every` schedule, on demand and before an
   update. It keeps the last `keep` automatic backups and never deletes one made by hand (`auto` is the automatic
   backups' own name: a hand backup cannot take it). A backup is written
   to a temporary name and renamed when complete, so a crash never leaves a half-written backup that looks
-  finished. A stopped server is backed up straight from its files.
+  finished. A stopped server is backed up straight from its files. The backups folder is `backups/` by
+  default; `[backups] path` sets it to another folder, relative to the server folder or absolute (a second
+  drive). It must be outside the world and `.horizon`. Changing the path leaves existing backups in the old
+  folder. `--backups-path DIR` on the command (or `HORIZON_BACKUPS_PATH`) overrides the configured path for
+  that run; the flag wins, and `horizon-server start` passes it to the server it starts.
 - **Restore.** `restore NAME` takes a file name, a unique prefix, or the name given to `backup` (the newest
-  with it). The server stops. The current world is moved to `backups/replaced-<time>/` (never deleted), the
-  backup is unpacked into a temporary folder and checked (`level.dat` is there), then moved in, and the server
-  starts again if it was running. One command, or one click with confirmation in the panel. `restore NAME
+  with it). The server stops. The current world is moved to `<backups>/replaced-<time>/` (never deleted unless
+  `backups.replaced_keep` is set), the backup is unpacked into a temporary folder and checked (`level.dat` is
+  there), then moved in, and the server starts again if it was running. One command, or one click with
+  confirmation in the panel. This works when the backups folder is on another filesystem from the world: the
+  move falls back to a verified copy-and-remove, and a failed restore rolls the old world back. `restore NAME
   --dimension minecraft:the_nether` (API: `dimension` in the body; MCP: `dimension`) brings back only that
   dimension's folder (`dimensions/<namespace>/<path>`), the same way, and leaves the other dimensions,
-  `level.dat` and the players as they are; the folder it replaces goes to `backups/replaced-<time>/`.
+  `level.dat` and the players as they are; the folder it replaces goes to `<backups>/replaced-<time>/`.
+  `backups.replaced_keep` (0 to 1000; 0 is the default and keeps all) deletes older `replaced-<time>/` folders
+  after a restore or rollback so they don't accumulate forever.
 - **Stopped game.** A `stop` that reaches the game in game, over RCON or through `horizon-server cmd` leaves the
   supervisor, control API and panel alive with no engine process; `stop` on the supervisor's own stdin (`run`, a
   hosting panel's console) still ends both, and while the game is stopped that stdin takes `start` and `stop`.
@@ -876,7 +887,7 @@ runtime or new dependency. Server-sent events can replace the polling later if a
      `<dir>/.horizon/dist/`;
   2. unpacks it into `<dir>/releases/<tag>`, beside the others, with its game files linked to
      `<dir>/game-files` as the installers do;
-  3. stops the game, backs up the world (`backups/<time>-before-<tag>.zip`), records the release in use in
+  3. stops the game, backs up the world (`<backups>/<time>-before-<tag>.zip`), records the release in use in
      `<dir>/previous` and points `<dir>/current` at the new one;
   4. checks that the new game loads on this system (`--help`), then starts it;
   5. waits for `Done` and a non-error status reply, for 300 s (`--timeout`). A legacy game without a control
@@ -884,8 +895,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
 
   If the new game doesn't load, stops, or isn't up in time, the supervisor goes back by itself: `current`
   points at the release before, `previous` is left as it was, the world is put back from the backup (the
-  one the new game left is kept in `backups/replaced-<time>/`), and the game starts again on the old
-  release. `rollback` switches to `previous` by hand, through the same path (the world is backed up first
+  one the new game left is kept in `<backups>/replaced-<time>/`), and the game starts again on the old
+  release. This rollback works when the backups folder is on another filesystem from the world too.
+  `rollback` switches to `previous` by hand, through the same path (the world is backed up first
   and kept as it is). The supervisor keeps running as it was: the new `horizon-server` itself takes over
   the next time the server starts (`stop` and `start`, or the service's restart). A stopped server is
   switched and its new game checked to load; it starts on the new release next time. One install serves

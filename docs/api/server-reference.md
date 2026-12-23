@@ -10,7 +10,7 @@ Everything `horizon-server` offers a host or a tool: its commands, every `server
 ```text
 horizon-server: host a Horizon (Minecraft Java Edition 26.4.1) server
 
-Usage: horizon-server [--dir DIR] <command>
+Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
 
   init        Set up a server here: the EULA, the world, the port, who may join (asks, or takes flags:
               --eula --world NAME --seed SEED --level-type ID --generator-settings JSON|@FILE --port N
@@ -33,13 +33,14 @@ Usage: horizon-server [--dir DIR] <command>
   mcp         An MCP server on stdin and stdout, for an AI agent to run and moderate the server
               (players, kick, ban, whitelist, logs, events, backups, settings, restart...)
   backup [NAME]
-              Zip the world and the settings into backups/ (a running server saves first and stays up)
+              Zip the world and the settings into the backups folder ([backups] path; backups/
+              by default; a running server saves first and stays up)
   backups [--json]
               List the backups
   restore BACKUP [--dimension ID] [--yes]
-              Put a backup's world in place (the current one is kept in backups/); a running
-              server restarts with it. --dimension (like minecraft:the_nether) brings back only
-              that dimension and leaves the rest of the world as it is
+              Put a backup's world in place (the current one is kept in the backups folder); a
+              running server restarts with it. --dimension (like minecraft:the_nether) brings back
+              only that dimension and leaves the rest of the world as it is
   convert [--world PATH] --into native|anvil [--verify] [--keep-staging]
               Experimental: convert the stopped server's world (or PATH) between Anvil and native
               chunk storage using the server's configured game binary and resources; keeps backups
@@ -72,6 +73,9 @@ Usage: horizon-server [--dir DIR] <command>
               Moderate the running server, or edit ban files while it is stopped
 
   --dir DIR   The server folder (default: the current folder)
+  --backups-path DIR
+              Override [backups] path for this run (also HORIZON_BACKUPS_PATH); relative to the
+              server folder or absolute
 
 Settings live in server.toml; the server writes server.properties from it before every start.
 ```
@@ -132,8 +136,10 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 
 | Key | Default | In `server.properties` | What it does |
 | --- | --- | --- | --- |
+| `path` | `"backups"` |  | backup folder: relative to the server folder, or an absolute path on another drive |
 | `every` | `"6h"` |  | automatic backups while the server runs: 30m, 6h, 1d...; "0" turns them off |
 | `keep` | `12` |  | automatic backups kept (backups made by hand are never deleted) |
+| `replaced_keep` | `0` |  | replaced worlds kept in the backups folder (0: keep all) |
 
 ### `[updates]`
 
@@ -203,7 +209,7 @@ HTTP (or HTTPS with `[api] tls = true`) and JSON on 127.0.0.1 by default. A runn
 | `GET` | `/api/v1/backups/download` | `?name=<file>` | the zip | Download a backup |
 | `GET` | `/api/v1/crash-reports` | nothing | `{"reports": [{"name", "bytes"}]}`, newest first (the `.txt` files in `crash-reports/`) | List the game's crash reports |
 | `GET` | `/api/v1/crash-reports/read` | `?name=<file>` (a name `crash-reports` lists) | the report's text (`text/plain`) | Read one crash report |
-| `POST` | `/api/v1/restore` | `{"name": "<backup>", "dimension": "minecraft:the_nether"}` (`name` must be a nonblank string; `dimension` is optional) | `{"name": "<backup>", "dimension": "<id>" or null}`; `400` if no backup name is given | Restart the game with that backup's world, or only one dimension of it (what it replaces is kept in backups/) |
+| `POST` | `/api/v1/restore` | `{"name": "<backup>", "dimension": "minecraft:the_nether"}` (`name` must be a nonblank string; `dimension` is optional) | `{"name": "<backup>", "dimension": "<id>" or null}`; `400` if no backup name is given | Restart the game with that backup's world, or only one dimension of it (what it replaces is kept in the backups folder) |
 | `POST` | `/api/v1/update` | `{"tag": "...", "timeout": seconds}` (both optional) | `{"ok": true}`; `status` says how it went (`update`) | Restart on that installed release, or download the newest first; goes back if the game isn't up within the timeout |
 | `GET` | `/api/v1/metrics/prometheus` | nothing | the latest sample as Prometheus text: `horizon_up`, `horizon_tps`, `horizon_mspt{stat}`, `horizon_players_online`, `horizon_memory_rss_bytes`, `horizon_loaded_chunks{dimension}` and `horizon_entities{dimension}` (players and block entities apart)... | Metrics for a monitoring tool to scrape |
 | `GET` | `/api/v1/players` | nothing | `online` (name, uuid, address, ping_ms, dimension, position, op_level), `max_players`, `ops`, `whitelist` (`enabled`, `players`), `bans`, `ip_bans` (with reason, source, created, expires) | Who is online, and vanilla's lists |

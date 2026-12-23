@@ -47,7 +47,7 @@ const VERSION: &str = match option_env!("HORIZON_VERSION") {
 const HELP: &str = "\
 horizon-server: host a Horizon (Minecraft Java Edition 26.4.1) server
 
-Usage: horizon-server [--dir DIR] <command>
+Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
 
   init        Set up a server here: the EULA, the world, the port, who may join (asks, or takes flags:
               --eula --world NAME --seed SEED --level-type ID --generator-settings JSON|@FILE --port N
@@ -70,13 +70,14 @@ Usage: horizon-server [--dir DIR] <command>
   mcp         An MCP server on stdin and stdout, for an AI agent to run and moderate the server
               (players, kick, ban, whitelist, logs, events, backups, settings, restart...)
   backup [NAME]
-              Zip the world and the settings into backups/ (a running server saves first and stays up)
+              Zip the world and the settings into the backups folder ([backups] path; backups/
+              by default; a running server saves first and stays up)
   backups [--json]
               List the backups
   restore BACKUP [--dimension ID] [--yes]
-              Put a backup's world in place (the current one is kept in backups/); a running
-              server restarts with it. --dimension (like minecraft:the_nether) brings back only
-              that dimension and leaves the rest of the world as it is
+              Put a backup's world in place (the current one is kept in the backups folder); a
+              running server restarts with it. --dimension (like minecraft:the_nether) brings back
+              only that dimension and leaves the rest of the world as it is
   convert [--world PATH] --into native|anvil [--verify] [--keep-staging]
               Experimental: convert the stopped server's world (or PATH) between Anvil and native
               chunk storage using the server's configured game binary and resources; keeps backups
@@ -109,6 +110,9 @@ Usage: horizon-server [--dir DIR] <command>
               Moderate the running server, or edit ban files while it is stopped
 
   --dir DIR   The server folder (default: the current folder)
+  --backups-path DIR
+              Override [backups] path for this run (also HORIZON_BACKUPS_PATH); relative to the
+              server folder or absolute
 
 Settings live in server.toml; the server writes server.properties from it before every start.
 ";
@@ -124,6 +128,19 @@ pub fn main() -> ExitCode {
         }
         dir = PathBuf::from(args.remove(i + 1));
         args.remove(i);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--backups-path") {
+        if i + 1 >= args.len() {
+            eprintln!("horizon-server: --backups-path needs a folder");
+            return ExitCode::from(2);
+        }
+        let path = args.remove(i + 1);
+        args.remove(i);
+        if path.trim().is_empty() {
+            eprintln!("horizon-server: --backups-path needs a folder");
+            return ExitCode::from(2);
+        }
+        backup::set_path_override(path);
     }
     let result = match args.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => {

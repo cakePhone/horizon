@@ -555,8 +555,8 @@ fn switch(
         shared,
         "INFO",
         &format!(
-            "Backed up the world to {}/{backup}; switching from {from} to {to}",
-            backup::DIR
+            "Backed up the world to {}; switching from {from} to {to}",
+            backup::display_path(config, &backup)
         ),
     );
     let previous = install.previous();
@@ -601,7 +601,7 @@ fn came_up(shared: &Shared, w: &Watch) {
 }
 
 /// Undoes a switch whose game never came up: `current` back on the release before, and the world as it
-/// was just before the switch (the one the new game left is kept in backups/).
+/// was just before the switch (the one the new game left is kept in the backups folder).
 fn roll_back(shared: &Shared, dir: &Path, config: &Config, w: &Watch, reason: &str) {
     note(
         shared,
@@ -950,7 +950,8 @@ fn schedule_backups(shared: Arc<Shared>) {
                 match shared.back_up(&backup::auto_name(std::time::SystemTime::now())) {
                     Ok(path) => {
                         note(&shared, "INFO", &format!("Backed up to {}", path.display()));
-                        let pruned = backup::prune(&shared.dir, config.backups.keep as usize);
+                        let pruned =
+                            backup::prune(&shared.dir, &config, config.backups.keep as usize);
                         if !pruned.is_empty() {
                             note(
                                 &shared,
