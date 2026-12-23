@@ -464,12 +464,21 @@ fn moving_entries_by_copy_keeps_the_tree_and_cleans_up_failures() {
 #[cfg(target_os = "linux")]
 #[test]
 fn restore_and_rollback_work_when_backups_are_on_another_filesystem() {
+    use std::os::unix::fs::MetadataExt;
     let shm = Path::new("/dev/shm");
     if !shm.is_dir() {
         return;
     }
-    let server =
-        std::env::temp_dir().join(format!("horizon-server-xdev-server-{}", std::process::id()));
+    let temp = std::env::temp_dir();
+    let (Ok(local), Ok(remote)) = (std::fs::metadata(&temp), std::fs::metadata(shm)) else {
+        return;
+    };
+    if local.dev() == remote.dev() {
+        // This environment's temp dir is also on `/dev/shm`; the deterministic copy
+        // fallback test above covers the cross-device move itself.
+        return;
+    }
+    let server = temp.join(format!("horizon-server-xdev-server-{}", std::process::id()));
     let archive = shm.join(format!("horizon-server-xdev-backup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&server);
     let _ = std::fs::remove_dir_all(&archive);
