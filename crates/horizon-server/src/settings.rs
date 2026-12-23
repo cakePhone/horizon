@@ -345,6 +345,8 @@ pub fn changeable_remotely(key: &str) -> bool {
     }
     let (section, field) = key.split_once('.').unwrap_or((key, ""));
     !matches!(section, "engine" | "panel" | "api" | "discord")
+        // Selecting a backup directory is local server administration, not a remote API setting.
+        && !(section == "backups" && field == "path")
         // Files the game writes to.
         && !(matches!(section, "anticheat" | "antidupe") && matches!(field, "log" | "strikes"))
         && !(section == "properties"
@@ -392,6 +394,8 @@ mod tests {
             "antidupe.log",
             "engine.path=x",
             "properties.rcon.password=",
+            "backups.path",
+            " backups.path",
         ] {
             assert!(!changeable_remotely(key), "{key:?}");
         }

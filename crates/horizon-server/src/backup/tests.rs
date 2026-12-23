@@ -400,6 +400,19 @@ fn old_replaced_worlds_are_pruned_by_replaced_keep() {
     assert!(!dir.join(DIR).join("replaced-2000-01-01_00-00-00").exists());
     assert!(!dir.join(DIR).join("replaced-2000-01-02_00-00-00").exists());
     assert!(!second.exists() && !third.exists());
+
+    // The folder just created is protected even if its clock stamp sorts older than others.
+    let future = dir.join(DIR).join("replaced-2030-01-01_00-00-00");
+    std::fs::create_dir_all(future.join("world")).unwrap();
+    config.backups.replaced_keep = 1;
+    let protected = restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(4))
+        .unwrap()
+        .unwrap();
+    assert!(protected.exists(), "the newly displaced world is kept");
+    assert!(
+        !future.exists(),
+        "older history beyond the kept slot is pruned"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -427,6 +440,34 @@ fn backup_path_override_prefers_the_flag_then_the_environment() {
         "override",
         "the flag or environment wins over server.toml"
     );
+}
+
+#[test]
+fn restoring_a_partially_deleted_entry_fills_missing_files() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-server-restore-partial-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let complete = root.join("complete");
+    let partial = root.join("partial");
+    std::fs::create_dir_all(complete.join("region")).unwrap();
+    std::fs::write(complete.join("level.dat"), b"fresh-level").unwrap();
+    std::fs::write(complete.join("region/r.0.0.mca"), b"fresh-region").unwrap();
+    // What a failed recursive delete can leave: the directory and one old file, other children gone.
+    std::fs::create_dir_all(partial.join("region")).unwrap();
+    std::fs::write(partial.join("level.dat"), b"old-level").unwrap();
+    restore_entry(&complete, &partial).unwrap();
+    assert_eq!(
+        std::fs::read(partial.join("level.dat")).unwrap(),
+        b"fresh-level"
+    );
+    assert_eq!(
+        std::fs::read(partial.join("region/r.0.0.mca")).unwrap(),
+        b"fresh-region"
+    );
+    assert!(complete.join("level.dat").exists());
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

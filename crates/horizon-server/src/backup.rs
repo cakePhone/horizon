@@ -50,6 +50,11 @@ fn effective_path(config: &Config) -> String {
     effective_path_for(config, path_override().as_deref())
 }
 
+/// The effective backup folder setting: `[backups] path`, or its flag/environment override.
+pub fn path_text(config: &Config) -> String {
+    effective_path(config)
+}
+
 /// The folder backups live in: `[backups] path` (or its override), relative to the server folder or
 /// absolute.
 pub fn directory(dir: &Path, config: &Config) -> PathBuf {
@@ -61,11 +66,24 @@ pub fn directory(dir: &Path, config: &Config) -> PathBuf {
     }
 }
 
-/// The configured backup folder as a message shows it (`backups/`, or `/mnt/hdd/backups/`).
-pub fn label(config: &Config) -> String {
-    let path = effective_path(config);
+/// Whether two configured backup paths resolve to the same folder from `dir`.
+pub fn same_directory(dir: &Path, a: &str, b: &str) -> bool {
+    let (a, b) = (dir.join(a), dir.join(b));
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+/// A backup folder path as messages show it (`backups/`, or `/mnt/hdd/backups/`).
+pub fn label_for_path(path: &str) -> String {
     let path = path.trim_end_matches(['/', '\\']);
     format!("{path}/")
+}
+
+/// The configured backup folder as a message shows it (`backups/`, or `/mnt/hdd/backups/`).
+pub fn label(config: &Config) -> String {
+    label_for_path(&effective_path(config))
 }
 
 /// A backup's displayed path: `backups/<file>` or `/mnt/hdd/backups/<file>`.
@@ -393,10 +411,12 @@ fn create_archive(
 
 /// Refuses a backup folder inside the world (a backup would archive itself) or inside `.horizon`
 /// (restore scratch lives there and is deleted), also when a symlink lands there.
-fn check_backup_location(dir: &Path, config: &Config, backups: &Path) -> Result<(), String> {
-    let destination = backups
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", backups.display()))?;
+fn check_destination(
+    dir: &Path,
+    config: &Config,
+    backups: &Path,
+    destination: &Path,
+) -> Result<(), String> {
     let world = dir.join(&config.world.name);
     if world.exists() {
         let source = world
@@ -426,14 +446,53 @@ fn check_backup_location(dir: &Path, config: &Config, backups: &Path) -> Result<
     Ok(())
 }
 
+/// A canonical existing backup folder, checked against the world and `.horizon`.
+fn check_backup_location(dir: &Path, config: &Config, backups: &Path) -> Result<PathBuf, String> {
+    let destination = backups
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", backups.display()))?;
+    check_destination(dir, config, backups, &destination)?;
+    Ok(destination)
+}
+
+/// The effective backup folder when it exists, canonical and checked against the world and `.horizon`.
+/// `None` when the folder is not there yet (listing and pruning then have nothing to do).
+pub fn checked_directory(dir: &Path, config: &Config) -> Result<Option<PathBuf>, String> {
+    let backups = directory(dir, config);
+    match check_backup_location(dir, config, &backups) {
+        Ok(path) => Ok(Some(path)),
+        Err(_)
+            if std::fs::symlink_metadata(&backups)
+                .is_err_and(|view| view.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// A backup folder that must exist for the operation (restore), canonical and checked.
+fn required_directory(dir: &Path, config: &Config) -> Result<PathBuf, String> {
+    match checked_directory(dir, config)? {
+        Some(path) => Ok(path),
+        None => {
+            let backups = directory(dir, config);
+            Err(format!(
+                "{}: No such file or directory (os error 2)",
+                backups.display()
+            ))
+        }
+    }
+}
+
 pub struct Backup {
     pub name: String,
     pub bytes: u64,
 }
 
-/// The finished backups, newest first.
-pub fn list(dir: &Path, config: &Config) -> Vec<Backup> {
-    let mut out: Vec<Backup> = std::fs::read_dir(directory(dir, config))
+/// The finished backups in one folder, newest first.
+pub fn list_in(backups: &Path) -> Vec<Backup> {
+    let mut out: Vec<Backup> = std::fs::read_dir(backups)
         .into_iter()
         .flatten()
         .flatten()
@@ -449,14 +508,30 @@ pub fn list(dir: &Path, config: &Config) -> Vec<Backup> {
     out
 }
 
+/// The finished backups, newest first, refusing a folder inside the world or `.horizon`.
+pub fn list_checked(dir: &Path, config: &Config) -> Result<Vec<Backup>, String> {
+    match checked_directory(dir, config)? {
+        Some(backups) => Ok(list_in(&backups)),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The finished backups, newest first.
+#[cfg(test)]
+pub fn list(dir: &Path, config: &Config) -> Vec<Backup> {
+    list_checked(dir, config).unwrap_or_default()
+}
+
 /// Deletes the oldest automatic backups beyond `keep`. Backups made by hand are never deleted.
 /// The length of a backup name's time stamp, `2026-11-11_13-15-00`.
 const STAMP_LEN: usize = "0000-00-00_00-00-00".len();
 
 pub fn prune(dir: &Path, config: &Config, keep: usize) -> Vec<String> {
+    let Ok(Some(backups)) = checked_directory(dir, config) else {
+        return Vec::new();
+    };
     let auto_suffix = format!("-{AUTO}.zip");
-    let backups = directory(dir, config);
-    list(dir, config)
+    list_in(&backups)
         .into_iter()
         // Only `<stamp>-auto.zip`: a backup labelled by hand `nightly-auto` is not automatic.
         .filter(|b| b.name.len() == STAMP_LEN + auto_suffix.len() && b.name.ends_with(&auto_suffix))
@@ -484,14 +559,14 @@ fn is_replaced_name(name: &str) -> bool {
         })
 }
 
-/// Deletes the oldest `replaced-<time>/` folders beyond `keep` in the backup folder. `keep = 0` keeps
-/// all of them.
-pub fn prune_replaced(dir: &Path, config: &Config, keep: usize) -> Vec<String> {
+/// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, always
+/// keeping `protected` (the folder just created by this restore) even if its timestamp sorts older than
+/// other folders. `keep = 0` keeps all of them.
+fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) -> Vec<String> {
     if keep == 0 {
         return Vec::new();
     }
-    let backups = directory(dir, config);
-    let mut names: Vec<String> = std::fs::read_dir(&backups)
+    let mut names: Vec<String> = std::fs::read_dir(backups)
         .into_iter()
         .flatten()
         .flatten()
@@ -501,19 +576,30 @@ pub fn prune_replaced(dir: &Path, config: &Config, keep: usize) -> Vec<String> {
         })
         .collect();
     names.sort_by(|a, b| b.cmp(a));
-    names
-        .into_iter()
-        .skip(keep)
-        .filter(|name| std::fs::remove_dir_all(backups.join(name)).is_ok())
-        .collect()
+    let protected = protected.filter(|name| names.iter().any(|n| n == name));
+    let mut slots = keep.saturating_sub(usize::from(protected.is_some()));
+    let mut deleted = Vec::new();
+    for name in names {
+        if Some(name.as_str()) == protected {
+            continue;
+        }
+        if slots > 0 {
+            slots -= 1;
+            continue;
+        }
+        if std::fs::remove_dir_all(backups.join(&name)).is_ok() {
+            deleted.push(name);
+        }
+    }
+    deleted
 }
 
-/// The backup a name points at: a file in the configured backup folder, by its full name or the start.
-pub fn find(dir: &Path, config: &Config, name: &str) -> Result<String, String> {
+/// The backup a name points at in `all`, by its full name, a unique start, or the label given to
+/// `backup` (the newest with it).
+pub fn find_in(all: &[Backup], where_: &str, name: &str) -> Result<String, String> {
     if name.trim().is_empty() {
         return Err("a backup name is required".into());
     }
-    let all = list(dir, config);
     if let Some(b) = all
         .iter()
         .find(|b| b.name == name || b.name == format!("{name}.zip"))
@@ -538,17 +624,38 @@ pub fn find(dir: &Path, config: &Config, name: &str) -> Result<String, String> {
         .find(|b| b.name.len() == STAMP_LEN + suffix.len() && b.name.ends_with(&suffix))
         .map(|b| b.name.clone())
         .ok_or_else(|| {
-            format!(
-                "no backup {name:?} in {} (`horizon-server backups` lists them)",
-                label(config)
-            )
+            format!("no backup {name:?} in {where_} (`horizon-server backups` lists them)")
         })
+}
+
+/// The backup a name points at and the canonical backup folder it was found in.
+pub fn find_checked(dir: &Path, config: &Config, name: &str) -> Result<(String, PathBuf), String> {
+    let backups = required_directory(dir, config)?;
+    let all = list_in(&backups);
+    find_in(&all, &label(config), name).map(|name| (name, backups))
+}
+
+/// The backup a name points at: a file in the configured backup folder, by its full name or the start.
+#[cfg(test)]
+pub fn find(dir: &Path, config: &Config, name: &str) -> Result<String, String> {
+    find_checked(dir, config, name).map(|(name, _)| name)
 }
 
 /// Puts the backup's world in place of the current one, which goes to `<backups>/replaced-<time>/`. The
 /// server must be stopped. Returns where the old world went.
 pub fn restore(dir: &Path, config: &Config, name: &str) -> Result<Option<PathBuf>, String> {
-    restore_at(dir, config, name, SystemTime::now())
+    let backups = required_directory(dir, config)?;
+    restore_in(dir, config, &backups, name)
+}
+
+/// [`restore`] from the backup folder `backups` captured when the restore was requested.
+pub(crate) fn restore_in(
+    dir: &Path,
+    config: &Config,
+    backups: &Path,
+    name: &str,
+) -> Result<Option<PathBuf>, String> {
+    restore_at_with_hook_in(dir, config, backups, name, SystemTime::now(), |_| {})
 }
 
 const NATIVE_GUARD_SERIES: &str = "horizon:native";
@@ -741,6 +848,65 @@ fn copy_entry(from: &Path, to: &Path) -> io::Result<()> {
     ))
 }
 
+/// Restores `to` from a complete copy at `from`, tolerating a partially existing `to` tree (as left
+/// by a recursive deletion that stopped halfway): existing directories are reused and missing children
+/// copied back, while files and links are replaced.
+fn restore_entry(from: &Path, to: &Path) -> io::Result<()> {
+    let meta = std::fs::symlink_metadata(from).map_err(|e| context(from, e))?;
+    if meta.is_dir() {
+        match std::fs::symlink_metadata(to) {
+            Ok(existing) if existing.is_dir() => {
+                if existing.permissions().readonly() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let mode = existing.permissions().mode();
+                        std::fs::set_permissions(to, std::fs::Permissions::from_mode(mode | 0o700))
+                            .map_err(|e| context(to, e))?;
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let mut permissions = existing.permissions();
+                        permissions.set_readonly(false);
+                        std::fs::set_permissions(to, permissions).map_err(|e| context(to, e))?;
+                    }
+                }
+            }
+            Ok(_) => {
+                remove_entry(to)?;
+                std::fs::create_dir(to).map_err(|e| context(to, e))?;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                std::fs::create_dir(to).map_err(|e| context(to, e))?;
+            }
+            Err(e) => return Err(context(to, e)),
+        }
+        for entry in std::fs::read_dir(from).map_err(|e| context(from, e))? {
+            let entry = entry.map_err(|e| context(from, e))?;
+            restore_entry(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        std::fs::set_permissions(to, meta.permissions()).map_err(|e| context(to, e))?;
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(to).is_ok() {
+        remove_entry(to)?;
+    }
+    copy_entry(from, to)
+}
+
+fn quarantine_path(path: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!(
+        ".{name}.horizon-partial-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
 /// Moves one entry across filesystems by copying it whole, then removing the source.
 fn move_entry_by_copy(from: &Path, to: &Path) -> io::Result<()> {
     if let Err(e) = copy_entry(from, to) {
@@ -748,11 +914,24 @@ fn move_entry_by_copy(from: &Path, to: &Path) -> io::Result<()> {
         return Err(e);
     }
     if let Err(e) = remove_entry(from) {
-        // The destination is complete; try to put the source back so a failed move leaves
-        // the original in place and the caller can roll back cleanly.
-        let _ = remove_entry(from);
-        if copy_entry(to, from).is_ok() {
+        // The destination is complete: put the source back so a failed move leaves the original in
+        // place and the caller can roll back cleanly, even if the source was partly deleted.
+        if restore_entry(to, from).is_ok() {
             let _ = remove_entry(to);
+            return Err(e);
+        }
+        // Last resort: move the partly deleted source out of the active path so the complete copy
+        // at `to` is authoritative instead of leaving an incomplete entry in the world.
+        let quarantine = quarantine_path(from);
+        if std::fs::rename(from, &quarantine).is_ok() {
+            eprintln!(
+                "horizon-server: {} could not be fully removed after copying to {}; moved its remainder to {}",
+                from.display(),
+                to.display(),
+                quarantine.display()
+            );
+            let _ = remove_entry(&quarantine);
+            return Ok(());
         }
         return Err(e);
     }
@@ -959,18 +1138,33 @@ fn validate_world_markers(
 }
 
 /// [`restore`] with the move-aside's stamp from `now` (the tests pin it).
+#[cfg(test)]
 fn restore_at(
     dir: &Path,
     config: &Config,
     name: &str,
     now: SystemTime,
 ) -> Result<Option<PathBuf>, String> {
-    restore_at_with_hook(dir, config, name, now, |_| {})
+    let backups = required_directory(dir, config)?;
+    restore_at_with_hook_in(dir, config, &backups, name, now, |_| {})
 }
 
+#[cfg(test)]
 fn restore_at_with_hook(
     dir: &Path,
     config: &Config,
+    name: &str,
+    now: SystemTime,
+    on_phase: impl FnMut(RestorePhase),
+) -> Result<Option<PathBuf>, String> {
+    let backups = required_directory(dir, config)?;
+    restore_at_with_hook_in(dir, config, &backups, name, now, on_phase)
+}
+
+fn restore_at_with_hook_in(
+    dir: &Path,
+    config: &Config,
+    backups: &Path,
     name: &str,
     now: SystemTime,
     on_phase: impl FnMut(RestorePhase),
@@ -987,8 +1181,7 @@ fn restore_at_with_hook(
     } else {
         None
     };
-    let backups = directory(dir, config);
-    check_backup_location(dir, config, &backups)?;
+    let backups = check_backup_location(dir, config, backups)?;
     let zip_path = backups.join(name);
     let scratch = dir.join(".horizon/restore");
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1016,13 +1209,18 @@ fn restore_at_with_hook(
             }
         },
     };
-    let aside = backups.join(format!("replaced-{}", stamp(now)));
+    let aside_name = format!("replaced-{}", stamp(now));
+    let aside = backups.join(&aside_name);
     let target = aside.join(world);
     let move_aside = (!lock.created_world).then_some((aside.as_path(), target.as_path()));
     let swapped = swap_world_entries(&current, &restored, move_aside, on_phase);
     let _ = std::fs::remove_dir_all(&scratch);
     if swapped.is_ok() && move_aside.is_some() {
-        let _ = prune_replaced(dir, config, config.backups.replaced_keep as usize);
+        let _ = prune_replaced_in(
+            &backups,
+            config.backups.replaced_keep as usize,
+            Some(&aside_name),
+        );
     }
     swapped.map(|()| move_aside.map(|(_, target)| target.to_path_buf()))
 }
@@ -1065,6 +1263,18 @@ pub fn restore_dimension(
     name: &str,
     dimension: &str,
 ) -> Result<Option<PathBuf>, String> {
+    let backups = required_directory(dir, config)?;
+    restore_dimension_in(dir, config, &backups, name, dimension)
+}
+
+/// [`restore_dimension`] from the backup folder `backups` captured when the restore was requested.
+pub(crate) fn restore_dimension_in(
+    dir: &Path,
+    config: &Config,
+    backups: &Path,
+    name: &str,
+    dimension: &str,
+) -> Result<Option<PathBuf>, String> {
     let (id, folder) = dimension_folder(dimension)?;
     let world = &config.world.name;
     let current_world = dir.join(world);
@@ -1074,8 +1284,7 @@ pub fn restore_dimension(
         None
     };
     let prefix = Path::new(world).join(&folder);
-    let backups = directory(dir, config);
-    check_backup_location(dir, config, &backups)?;
+    let backups = check_backup_location(dir, config, backups)?;
     let zip_path = backups.join(name);
     let scratch = dir.join(".horizon/restore");
     let _ = std::fs::remove_dir_all(&scratch);
@@ -1126,11 +1335,9 @@ pub fn restore_dimension(
     }
     let restored = scratch.join(world).join(&folder);
     let current = dir.join(world).join(&folder);
-    let moved = if current.exists() {
-        let target = backups
-            .join(format!("replaced-{}", stamp(SystemTime::now())))
-            .join(world)
-            .join(&folder);
+    let (moved, aside_name) = if current.exists() {
+        let aside_name = format!("replaced-{}", stamp(SystemTime::now()));
+        let target = backups.join(&aside_name).join(world).join(&folder);
         if target.exists() {
             let _ = std::fs::remove_dir_all(&scratch);
             return Err(format!(
@@ -1141,9 +1348,9 @@ pub fn restore_dimension(
         std::fs::create_dir_all(target.parent().expect("the folder has a parent"))
             .map_err(|e| e.to_string())?;
         move_entry(&current, &target).map_err(|e| format!("moving the current {id} aside: {e}"))?;
-        Some(target)
+        (Some(target), Some(aside_name))
     } else {
-        None
+        (None, None)
     };
     let put = (|| {
         std::fs::create_dir_all(current.parent().expect("the folder has a parent"))?;
@@ -1159,7 +1366,11 @@ pub fn restore_dimension(
     }
     let _ = std::fs::remove_dir_all(&scratch);
     if moved.is_some() {
-        let _ = prune_replaced(dir, config, config.backups.replaced_keep as usize);
+        let _ = prune_replaced_in(
+            &backups,
+            config.backups.replaced_keep as usize,
+            aside_name.as_deref(),
+        );
     }
     Ok(moved)
 }

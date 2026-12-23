@@ -3,7 +3,7 @@
     "status": 200,
     "content_type": "application/json",
     "headers": [],
-    "body": {"backups": [{"name": "2026-11-04_00-00-00-golden.zip", "bytes": 7}]}
+    "body": {"backups": [{"name": "2026-11-04_00-00-00-golden.zip", "bytes": 7}], "path": "backups"}
   },
   "download": {
     "status": 200,
@@ -54,12 +54,12 @@
     "status": 200,
     "content_type": "application/json",
     "headers": [],
-    "body": {"backups": []}
+    "body": {"backups": [], "path": "backups"}
   },
   "create": {
     "status": 200,
     "content_type": "application/json",
     "headers": [],
-    "body": {"name": "$BACKUP"}
+    "body": {"name": "$BACKUP", "path": "$BACKUP_PATH"}
   }
 }

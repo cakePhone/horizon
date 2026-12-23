@@ -923,9 +923,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
     vanilla's console command and answer `changed` and its lines),
     `GET metrics/prometheus` (Prometheus text);
   - built (server-admin): `GET config` (the token hidden), `PATCH config {changes}` (as `config set`;
-    not `engine.*`, `panel.*`, `api.*`, nor the RCON, query and management keys, so the API can't widen who
-    reaches the server or change what program runs), `DELETE backups?name=`, `GET backups/download?name=`
-    (the zip, streamed);
+    not `engine.*`, `panel.*`, `api.*`, `backups.path`, nor the RCON, query and management keys, so the
+    API can't widen who reaches the server, change what program runs or target its backup folder),
+    `DELETE backups?name=`, `GET backups/download?name=` (the zip, streamed);
   - built (server-admin): `GET events` (server-sent events: log lines, the phase, and the engine's typed join,
     leave, kick, chat and death events, which the supervisor fetches with `server-events SINCE` on the
     engine's control endpoint every 250 ms; JSON when the client doesn't ask for a stream).

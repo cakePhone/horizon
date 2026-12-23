@@ -203,8 +203,8 @@ HTTP (or HTTPS with `[api] tls = true`) and JSON on 127.0.0.1 by default. A runn
 | `POST` | `/api/v1/stop` | nothing | `{"ok": true}` | Stop the game and the supervisor |
 | `POST` | `/api/v1/start` | nothing | `{"ok": true}` | Start the game while keeping the supervisor and API running |
 | `POST` | `/api/v1/restart` | nothing | `{"ok": true}` | Restart the game |
-| `GET` | `/api/v1/backups` | nothing | `{"backups": [{"name", "bytes"}]}` | List the backups |
-| `POST` | `/api/v1/backups` | `{"name": "..."}` (optional) | `{"name": "<file>"}` | Back up now (a running game saves first and stays up) |
+| `GET` | `/api/v1/backups` | nothing | `{"backups": [{"name", "bytes"}], "path": "<folder>"}` | List the backups |
+| `POST` | `/api/v1/backups` | `{"name": "..."}` (optional) | `{"name": "<file>", "path": "<file path>"}` | Back up now (a running game saves first and stays up) |
 | `DELETE` | `/api/v1/backups` | `?name=<file>` (the full name `backups` lists) | `{"name": "<file>"}` | Delete a backup |
 | `GET` | `/api/v1/backups/download` | `?name=<file>` | the zip | Download a backup |
 | `GET` | `/api/v1/crash-reports` | nothing | `{"reports": [{"name", "bytes"}]}`, newest first (the `.txt` files in `crash-reports/`) | List the game's crash reports |

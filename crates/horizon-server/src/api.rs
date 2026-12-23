@@ -113,14 +113,14 @@ pub const ROUTES: [Route; 32] = [
         method: "GET",
         path: "/api/v1/backups",
         takes: "",
-        answers: "`{\"backups\": [{\"name\", \"bytes\"}]}`",
+        answers: "`{\"backups\": [{\"name\", \"bytes\"}], \"path\": \"<folder>\"}`",
         what: "List the backups",
     },
     Route {
         method: "POST",
         path: "/api/v1/backups",
         takes: "`{\"name\": \"...\"}` (optional)",
-        answers: "`{\"name\": \"<file>\"}`",
+        answers: "`{\"name\": \"<file>\", \"path\": \"<file path>\"}`",
         what: "Back up now (a running game saves first and stays up)",
     },
     Route {
@@ -373,6 +373,22 @@ pub struct Hosting {
     pub port: u16,
 }
 
+/// A restore accepted before it runs: the backup name, its dimension, and the checked backup folder
+/// chosen at acceptance so a later path setting cannot retarget it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRestore {
+    pub name: String,
+    pub dimension: Option<String>,
+    pub backups: PathBuf,
+}
+
+/// A backup just made and the configuration/folder that made it (for pruning the same folder).
+#[derive(Clone, Debug)]
+pub(crate) struct MadeBackup {
+    pub path: PathBuf,
+    pub config: Config,
+}
+
 pub struct Shared {
     pub dir: PathBuf,
     pub state: Mutex<State>,
@@ -381,9 +397,8 @@ pub struct Shared {
     pub restart: AtomicBool,
     /// Stop the supervisor after the engine exits; a game-issued stop leaves the API available.
     pub shutdown: AtomicBool,
-    /// The backup (and, when only one dimension comes back, its id) to put in place before the game starts
-    /// again (`restore`).
-    pub restore: Mutex<Option<(String, Option<String>)>>,
+    /// The backup selected for the next start (`restore`).
+    pub restore: Mutex<Option<PendingRestore>>,
     /// Held while a backup is written: one at a time.
     pub backing_up: Mutex<()>,
     pub started: Instant,
@@ -596,59 +611,68 @@ impl Shared {
     }
 
     /// For a live Anvil backup, the game saves everything and pauses autosaving.
+    #[cfg(test)]
     pub fn back_up(&self, file_name: &str) -> Result<PathBuf, String> {
+        self.back_up_with_config(file_name).map(|made| made.path)
+    }
+
+    /// [`Self::back_up`] returning the configuration that chose the folder, so the caller can prune
+    /// exactly the folder that received the backup even if the setting changed meanwhile.
+    pub(crate) fn back_up_with_config(&self, file_name: &str) -> Result<MadeBackup, String> {
         let _one = self.backing_up.lock().unwrap();
         let config = Config::load(&self.dir)?;
         let world = self.dir.join(&config.world.name);
         let phase = self.phase();
-        if phase == Phase::Stopped {
-            return backup::create(&self.dir, &config, file_name);
-        }
-        if horizon_platform::world::world_storage::is_native(&world) {
-            return Err(
-                "Native Horizon worlds can only be backed up with the server stopped".into(),
-            );
-        }
-        let mut game = match phase {
-            Phase::Running => Some(
-                engine::Control::connect(&self.dir)
-                    .map_err(|e| format!("the game didn't answer: {e}"))?,
-            ),
-            // Between game runs nothing writes the world. A restart is not between
-            // them yet: the old game is still saving until its process ends.
-            Phase::Restarting if self.state.lock().unwrap().engine_pid.is_some() => {
-                return Err(RESTARTING.into());
+        let path = if phase == Phase::Stopped {
+            backup::create(&self.dir, &config, file_name)?
+        } else {
+            if horizon_platform::world::world_storage::is_native(&world) {
+                return Err(
+                    "Native Horizon worlds can only be backed up with the server stopped".into(),
+                );
             }
-            Phase::Stopped | Phase::Restarting => None,
-            Phase::Starting | Phase::Stopping => {
-                return Err("the game is starting or stopping: try again in a moment".into());
+            let mut game = match phase {
+                Phase::Running => Some(
+                    engine::Control::connect(&self.dir)
+                        .map_err(|e| format!("the game didn't answer: {e}"))?,
+                ),
+                // Between game runs nothing writes the world. A restart is not between
+                // them yet: the old game is still saving until its process ends.
+                Phase::Restarting if self.state.lock().unwrap().engine_pid.is_some() => {
+                    return Err(RESTARTING.into());
+                }
+                Phase::Stopped | Phase::Restarting => None,
+                Phase::Starting | Phase::Stopping => {
+                    return Err("the game is starting or stopping: try again in a moment".into());
+                }
+            };
+            if let Some(game) = game.as_mut() {
+                let saved = game
+                    .ask("console save-off")
+                    .and_then(reject_control_error)
+                    .and_then(|_| {
+                        // A big world's flush can take longer than an ordinary reply.
+                        game.set_reply_timeout(FLUSH_TIMEOUT)?;
+                        let flushed = game
+                            .ask("console save-all flush")
+                            .and_then(reject_control_error);
+                        let _ = game.set_reply_timeout(engine::REPLY_TIMEOUT);
+                        flushed
+                    });
+                if let Err(e) = saved {
+                    // Saving may be off already (a save-off whose reply was lost counts): it goes back
+                    // on, or the game would run without autosaving until the next backup.
+                    save_on(&self.dir, None);
+                    return Err(format!("the game didn't save: {e}"));
+                }
+                let result = backup::create_live_anvil(&self.dir, &config, file_name);
+                save_on(&self.dir, Some(game));
+                result?
+            } else {
+                backup::create(&self.dir, &config, file_name)?
             }
         };
-        if let Some(game) = game.as_mut() {
-            let saved = game
-                .ask("console save-off")
-                .and_then(reject_control_error)
-                .and_then(|_| {
-                    // A big world's flush can take longer than an ordinary reply.
-                    game.set_reply_timeout(FLUSH_TIMEOUT)?;
-                    let flushed = game
-                        .ask("console save-all flush")
-                        .and_then(reject_control_error);
-                    let _ = game.set_reply_timeout(engine::REPLY_TIMEOUT);
-                    flushed
-                });
-            if let Err(e) = saved {
-                // Saving may be off already (a save-off whose reply was lost counts): it goes back
-                // on, or the game would run without autosaving until the next backup.
-                save_on(&self.dir, None);
-                return Err(format!("the game didn't save: {e}"));
-            }
-            let result = backup::create_live_anvil(&self.dir, &config, file_name);
-            save_on(&self.dir, Some(game));
-            result
-        } else {
-            backup::create(&self.dir, &config, file_name)
-        }
+        Ok(MadeBackup { path, config })
     }
 }
 
@@ -965,20 +989,30 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 Ok(config) => config,
                 Err(e) => return Response::error(409, &e),
             };
-            let list: Vec<Value> = backup::list(&shared.dir, &config)
+            let all = match backup::list_checked(&shared.dir, &config) {
+                Ok(all) => all,
+                Err(e) => return Response::error(409, &e),
+            };
+            let list: Vec<Value> = all
                 .into_iter()
                 .map(|b| json!({ "name": b.name, "bytes": b.bytes }))
                 .collect();
-            Response::json(200, &json!({ "backups": list }))
+            Response::json(
+                200,
+                &json!({ "backups": list, "path": backup::path_text(&config) }),
+            )
         }
         ("POST", "/api/v1/backups") => {
             let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
             let made = backup::file_name(std::time::SystemTime::now(), body["name"].as_str())
-                .and_then(|name| shared.back_up(&name));
+                .and_then(|name| shared.back_up_with_config(&name));
             match made {
-                Ok(path) => Response::json(
+                Ok(made) => Response::json(
                     200,
-                    &json!({ "name": path.file_name().map(|n| n.to_string_lossy()) }),
+                    &json!({
+                        "name": made.path.file_name().map(|n| n.to_string_lossy()),
+                        "path": made.path.display().to_string(),
+                    }),
                 ),
                 Err(e) => Response::error(409, &e),
             }
@@ -996,8 +1030,8 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 Ok(config) => config,
                 Err(e) => return Response::error(409, &e),
             };
-            match backup::find(&shared.dir, &config, name) {
-                Ok(name) => {
+            match backup::find_checked(&shared.dir, &config, name) {
+                Ok((name, backups)) => {
                     let dimension = match body["dimension"].as_str() {
                         None => None,
                         Some(d) => match backup::dimension_folder(d) {
@@ -1009,7 +1043,11 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                         return Response::error(409, &error);
                     }
                     let mut restore = shared.restore.lock().unwrap();
-                    *restore = Some((name.clone(), dimension.clone()));
+                    *restore = Some(PendingRestore {
+                        name: name.clone(),
+                        dimension: dimension.clone(),
+                        backups,
+                    });
                     shared.restart.store(true, Ordering::SeqCst);
                     shared.wake();
                     Response::json(200, &json!({ "name": name, "dimension": dimension }))
@@ -1052,13 +1090,20 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 Ok(config) => config,
                 Err(e) => return Response::error(409, &e),
             };
-            if !backup::list(&shared.dir, &config)
-                .iter()
-                .any(|b| b.name == name)
-            {
+            let backups = match backup::checked_directory(&shared.dir, &config) {
+                Ok(Some(backups)) => backups,
+                Ok(None) => {
+                    return Response::error(
+                        404,
+                        "no such backup (`GET /api/v1/backups` lists them)",
+                    );
+                }
+                Err(e) => return Response::error(409, &e),
+            };
+            if !backup::list_in(&backups).iter().any(|b| b.name == name) {
                 return Response::error(404, "no such backup (`GET /api/v1/backups` lists them)");
             }
-            match std::fs::remove_file(backup::directory(&shared.dir, &config).join(name)) {
+            match std::fs::remove_file(backups.join(name)) {
                 Ok(()) => {
                     crate::supervisor::note(
                         shared,
@@ -1076,13 +1121,20 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 Ok(config) => config,
                 Err(e) => return Response::error(409, &e),
             };
-            if !backup::list(&shared.dir, &config)
-                .iter()
-                .any(|b| b.name == name)
-            {
+            let backups = match backup::checked_directory(&shared.dir, &config) {
+                Ok(Some(backups)) => backups,
+                Ok(None) => {
+                    return Response::error(
+                        404,
+                        "no such backup (`GET /api/v1/backups` lists them)",
+                    );
+                }
+                Err(e) => return Response::error(409, &e),
+            };
+            if !backup::list_in(&backups).iter().any(|b| b.name == name) {
                 return Response::error(404, "no such backup (`GET /api/v1/backups` lists them)");
             }
-            Response::file(backup::directory(&shared.dir, &config).join(name), name)
+            Response::file(backups.join(name), name)
         }
         ("GET", "/api/v1/crash-reports") => {
             let list: Vec<Value> = crash_reports(&shared.dir)
@@ -2269,19 +2321,21 @@ mod tests {
         };
         let response = request("POST", "/api/v1/backups", "", br#"{"name":"custom"}"#);
         assert_eq!(response.status, 200, "{}", response.body);
-        let made = serde_json::from_str::<Value>(&response.body).unwrap()["name"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let body = serde_json::from_str::<Value>(&response.body).unwrap();
+        let made = body["name"].as_str().unwrap().to_owned();
+        assert_eq!(
+            body["path"],
+            archive.join(&made).display().to_string(),
+            "the reply names the folder the backup was actually written to"
+        );
         assert!(archive.join(&made).is_file());
         assert!(!dir.join("backups").exists());
 
         let response = request("GET", "/api/v1/backups", "", &[]);
         assert_eq!(response.status, 200, "{}", response.body);
-        assert_eq!(
-            serde_json::from_str::<Value>(&response.body).unwrap()["backups"][0]["name"],
-            made
-        );
+        let list = serde_json::from_str::<Value>(&response.body).unwrap();
+        assert_eq!(list["backups"][0]["name"], made);
+        assert_eq!(list["path"], archive.to_string_lossy().as_ref());
         let response = request(
             "POST",
             "/api/v1/restore",
@@ -2289,14 +2343,12 @@ mod tests {
             format!(r#"{{"name":"{made}"}}"#).as_bytes(),
         );
         assert_eq!(response.status, 200, "{}", response.body);
+        let pending = shared.restore.lock().unwrap().clone().unwrap();
+        assert_eq!(pending.name, made);
         assert_eq!(
-            shared
-                .restore
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|(n, _)| n.as_str()),
-            Some(made.as_str())
+            pending.backups,
+            archive.canonicalize().unwrap(),
+            "the accepted restore keeps the folder chosen at acceptance"
         );
         let download = backup_reply(request(
             "GET",
@@ -2309,6 +2361,43 @@ mod tests {
         let response = request("DELETE", "/api/v1/backups", &format!("name={made}"), &[]);
         assert_eq!(response.status, 200, "{}", response.body);
         assert!(!archive.join(&made).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn backups_inside_the_world_are_refused_for_list_download_and_delete() {
+        let root = std::env::temp_dir().join(format!(
+            "horizon-server-api-backup-inside-world-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("server");
+        let datapacks = dir.join("world/datapacks");
+        std::fs::create_dir_all(&datapacks).unwrap();
+        std::fs::write(datapacks.join("pack.zip"), b"not a backup").unwrap();
+        std::fs::write(dir.join(crate::config::FILE), crate::config::TEMPLATE).unwrap();
+        crate::config::update(
+            &dir,
+            "backups",
+            "path",
+            toml::Value::String(datapacks.to_string_lossy().into_owned()),
+        )
+        .unwrap();
+        let shared = Shared::with_install(&dir, None);
+        shared.set_phase(Phase::Stopped);
+        let request = |method: &str, path: &str, query: &str| {
+            route(&shared, &test_request(method, path, query, Vec::new()))
+        };
+        assert_eq!(request("GET", "/api/v1/backups", "").status, 409);
+        assert_eq!(
+            request("GET", "/api/v1/backups/download", "name=pack.zip").status,
+            409
+        );
+        assert_eq!(
+            request("DELETE", "/api/v1/backups", "name=pack.zip").status,
+            409
+        );
+        assert!(datapacks.join("pack.zip").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -2428,6 +2517,7 @@ mod tests {
         assert!(created_name.ends_with("-created.zip"));
         assert!(dir.join("backups").join(created_name).is_file());
         created["body"]["name"] = json!("$BACKUP");
+        created["body"]["path"] = json!("$BACKUP_PATH");
         assert_eq!(created, golden["create"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

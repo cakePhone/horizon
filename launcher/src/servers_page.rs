@@ -2972,7 +2972,9 @@ impl Launcher {
                 )))
                 .child(self.updates_section(status, cx));
         }
-        if self.servers.focused != Some(Field::BackupPath)
+        let config_ready = self.servers.config.is_some();
+        if config_ready
+            && self.servers.focused != Some(Field::BackupPath)
             && !self.servers.texts.contains_key(&Field::BackupPath)
         {
             let path = self.servers.shown("backups", "path");
@@ -2983,19 +2985,21 @@ impl Launcher {
             };
             self.servers.text(Field::BackupPath).set(path);
         }
+        let save_backup_path = button("backup-path-save", "Save", Kind::Secondary, &t);
+        let save_backup_path = if config_ready {
+            save_backup_path.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.field_enter(Field::BackupPath);
+                cx.notify();
+            }))
+        } else {
+            disabled(save_backup_path)
+        };
         let path_control = div()
             .flex()
             .items_center()
             .gap(px(8.))
             .child(self.field(Field::BackupPath, "backups", 260., cx))
-            .child(
-                button("backup-path-save", "Save", Kind::Secondary, &t).on_click(cx.listener(
-                    |this, _: &ClickEvent, _, cx| {
-                        this.field_enter(Field::BackupPath);
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(save_backup_path)
             .into_any_element();
         tab = tab.child(self.toggle_row(
             "Back up automatically",

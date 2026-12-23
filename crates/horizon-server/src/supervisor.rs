@@ -494,10 +494,15 @@ pub fn run(dir: &Path) -> Result<(), String> {
 /// replaced and `current` moved before the next game starts. The switch's [`Watch`], if any.
 fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
     let restore = shared.restore.lock().unwrap().take();
-    if let Some((name, dimension)) = restore {
+    if let Some(crate::api::PendingRestore {
+        name,
+        dimension,
+        backups,
+    }) = restore
+    {
         let done = match &dimension {
-            Some(d) => backup::restore_dimension(dir, config, &name, d),
-            None => backup::restore(dir, config, &name),
+            Some(d) => backup::restore_dimension_in(dir, config, &backups, &name, d),
+            None => backup::restore_in(dir, config, &backups, &name),
         };
         let name = match &dimension {
             Some(d) => format!("{name} ({d})"),
@@ -947,11 +952,18 @@ fn schedule_backups(shared: Arc<Shared>) {
                 }
                 retry = false;
                 last = now;
-                match shared.back_up(&backup::auto_name(std::time::SystemTime::now())) {
-                    Ok(path) => {
-                        note(&shared, "INFO", &format!("Backed up to {}", path.display()));
-                        let pruned =
-                            backup::prune(&shared.dir, &config, config.backups.keep as usize);
+                match shared.back_up_with_config(&backup::auto_name(std::time::SystemTime::now())) {
+                    Ok(made) => {
+                        note(
+                            &shared,
+                            "INFO",
+                            &format!("Backed up to {}", made.path.display()),
+                        );
+                        let pruned = backup::prune(
+                            &shared.dir,
+                            &made.config,
+                            made.config.backups.keep as usize,
+                        );
                         if !pruned.is_empty() {
                             note(
                                 &shared,

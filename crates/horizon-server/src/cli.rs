@@ -501,40 +501,87 @@ fn duration(secs: u64) -> String {
     }
 }
 
+/// The backups the running supervisor reports, and the folder its own configuration resolved.
+fn server_backups(
+    client: &Client,
+    config: &config::Config,
+) -> Result<(Vec<backup::Backup>, String), String> {
+    let reply = client.call("GET", "/api/v1/backups", None)?;
+    let path = reply["path"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| backup::path_text(config));
+    let list = reply["backups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            Some(backup::Backup {
+                name: b["name"].as_str()?.to_owned(),
+                bytes: b["bytes"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect();
+    Ok((list, path))
+}
+
+fn check_override_against_server(dir: &Path, server_path: &str) -> Result<(), String> {
+    if let Some(local) = backup::path_override()
+        && !backup::same_directory(dir, &local, server_path)
+    {
+        return Err(format!(
+            "the running server keeps backups in {server_path}, not {local}: stop it or use its path"
+        ));
+    }
+    Ok(())
+}
+
 /// `backup [NAME]`: through the running server (it saves first), or straight from the files.
 pub fn backup(dir: &Path, name: Option<&str>) -> Result<(), String> {
     let config = config::Config::load(dir)?;
-    let made = match Client::open(dir)? {
-        Some(client) => client.call_within(
+    let client = Client::open(dir)?;
+    let shown = if let Some(client) = client {
+        let (_, server_path) = server_backups(&client, &config)?;
+        check_override_against_server(dir, &server_path)?;
+        let reply = client.call_within(
             "POST",
             "/api/v1/backups",
             Some(&json!({ "name": name })),
             Duration::from_secs(3600),
-        )?["name"]
+        )?;
+        let made = reply["name"].as_str().unwrap_or_default().to_owned();
+        reply["path"]
             .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-        None => {
-            let _lock = supervisor::lock(dir)?;
-            let file = backup::file_name(std::time::SystemTime::now(), name)?;
-            backup::create(dir, &config, &file)?;
-            file
-        }
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}/{}", server_path.trim_end_matches(['/', '\\']), made))
+    } else {
+        let _lock = supervisor::lock(dir)?;
+        let file = backup::file_name(std::time::SystemTime::now(), name)?;
+        backup::create(dir, &config, &file)?;
+        backup::display_path(&config, &file)
     };
-    println!("Backed up to {}", backup::display_path(&config, &made));
+    println!("Backed up to {shown}");
     Ok(())
 }
 
 /// `backups [--json]`: the backups, newest first.
 pub fn backups(dir: &Path, as_json: bool) -> Result<(), String> {
     let config = config::Config::load(dir)?;
-    let all = backup::list(dir, &config);
+    let (all, backups_dir) = if let Some(client) = Client::open(dir)? {
+        let (all, server_path) = server_backups(&client, &config)?;
+        check_override_against_server(dir, &server_path)?;
+        (all, dir.join(&server_path))
+    } else {
+        let all = backup::list_checked(dir, &config)?;
+        let dir = backup::checked_directory(dir, &config)?
+            .unwrap_or_else(|| backup::directory(dir, &config));
+        (all, dir)
+    };
     if as_json {
-        let backups = backup::directory(dir, &config);
         let list: Vec<Value> = all
             .iter()
             .map(|b| {
-                let modified = std::fs::metadata(backups.join(&b.name))
+                let modified = std::fs::metadata(backups_dir.join(&b.name))
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
@@ -566,11 +613,25 @@ fn size(bytes: u64) -> String {
 /// running server restarts with it. With a dimension, only that one comes back and the rest of the world stays.
 pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Result<(), String> {
     let config = config::Config::load(dir)?;
-    let name = backup::find(dir, &config, name)?;
     let dimension = dimension
         .map(backup::dimension_folder)
         .transpose()?
         .map(|d| d.0);
+    let client = Client::open(dir)?;
+    let (name, label) = if let Some(client) = client.as_ref() {
+        let (list, server_path) = server_backups(client, &config)?;
+        check_override_against_server(dir, &server_path)?;
+        let label = backup::label_for_path(&server_path);
+        let resolved = backup::find_in(&list, &label, name)?;
+        (resolved, label)
+    } else {
+        let backups = backup::checked_directory(dir, &config)?
+            .unwrap_or_else(|| backup::directory(dir, &config));
+        let all = backup::list_in(&backups);
+        let label = backup::label(&config);
+        let resolved = backup::find_in(&all, &label, name)?;
+        (resolved, label)
+    };
     let what = match &dimension {
         Some(d) => format!("the dimension {d} with {name}'s"),
         None => format!("the world with {name}"),
@@ -579,10 +640,7 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
             return Err("restore replaces the world: pass --yes to confirm".into());
         }
-        print!(
-            "Replace {what}? What it replaces is kept in {}. [y/N] ",
-            backup::label(&config)
-        );
+        print!("Replace {what}? What it replaces is kept in {label}. [y/N] ");
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let mut answer = String::new();
         let _ = std::io::stdin().read_line(&mut answer);
@@ -591,7 +649,7 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
             return Ok(());
         }
     }
-    if let Some(client) = Client::open(dir)? {
+    if let Some(client) = client {
         let before = client.call("GET", "/api/v1/status", None)?["engine_pid"].as_u64();
         client.call(
             "POST",

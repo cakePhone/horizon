@@ -32,7 +32,12 @@ fn a_queued_restore_is_done_before_the_next_start() {
     backup::create(&dir, &config, &name).unwrap();
     std::fs::write(world.join("level.dat"), b"after").unwrap();
     let shared = Shared::new(&dir);
-    *shared.restore.lock().unwrap() = Some((name, None));
+    let backups = backup::checked_directory(&dir, &config).unwrap().unwrap();
+    *shared.restore.lock().unwrap() = Some(crate::api::PendingRestore {
+        name,
+        dimension: None,
+        backups,
+    });
     assert!(apply_queued(&shared, &dir, &config).is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
     assert!(shared.restore.lock().unwrap().is_none(), "no longer queued");
@@ -41,6 +46,41 @@ fn a_queued_restore_is_done_before_the_next_start() {
     assert!(apply_queued(&shared, &dir, &config).is_none());
     assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"again");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_queued_restore_keeps_the_folder_chosen_when_accepted() {
+    let root = std::env::temp_dir().join(format!(
+        "horizon-server-queued-folder-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("server");
+    let world = dir.join("world");
+    std::fs::create_dir_all(&world).unwrap();
+    let mut first = Config::default();
+    first.backups.path = "archive-a".into();
+    let t = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_792_000_700);
+    let name = backup::file_name(t, Some("requested")).unwrap();
+    std::fs::write(world.join("level.dat"), b"from-a").unwrap();
+    backup::create(&dir, &first, &name).unwrap();
+    let mut second = Config::default();
+    second.backups.path = "archive-b".into();
+    std::fs::write(world.join("level.dat"), b"from-b").unwrap();
+    backup::create(&dir, &second, &name).unwrap();
+    std::fs::write(world.join("level.dat"), b"current").unwrap();
+
+    let backups = backup::checked_directory(&dir, &first).unwrap().unwrap();
+    let shared = Shared::with_install(&dir, None);
+    *shared.restore.lock().unwrap() = Some(crate::api::PendingRestore {
+        name,
+        dimension: None,
+        backups,
+    });
+    // The setting now points at the other folder; the accepted restore still uses archive-a.
+    assert!(apply_queued(&shared, &dir, &second).is_none());
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"from-a");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -849,7 +889,11 @@ fn refusing_a_restart_cancels_the_queued_restore_and_finishes_the_update() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(config::FILE), "[server]\nport = 'bad'\n").unwrap();
     let shared = Shared::with_install(&dir, None);
-    *shared.restore.lock().unwrap() = Some(("backup.zip".into(), None));
+    *shared.restore.lock().unwrap() = Some(crate::api::PendingRestore {
+        name: "backup.zip".into(),
+        dimension: None,
+        backups: dir.join("backups"),
+    });
     {
         let mut update = shared.update.lock().unwrap();
         update.busy = Some("Restarting".into());

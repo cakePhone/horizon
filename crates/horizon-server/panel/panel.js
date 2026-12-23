@@ -710,8 +710,7 @@ function setUp() {
     toast("Backing up…");
     const made = await act("POST", "/api/v1/backups", name ? { name } : {}, "Backed up.");
     if (made) {
-      const path = (state.config && state.config.backups && state.config.backups.path) || "backups";
-      toast(`Backed up to ${path}/${made.name}`);
+      toast(`Backed up to ${made.path || made.name}`);
       $("backup-name").value = "";
       refreshLists();
     }
