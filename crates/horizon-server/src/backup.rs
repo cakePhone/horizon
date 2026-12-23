@@ -866,9 +866,16 @@ fn restore_entry(from: &Path, to: &Path) -> io::Result<()> {
                     }
                     #[cfg(not(unix))]
                     {
-                        let mut permissions = existing.permissions();
-                        permissions.set_readonly(false);
-                        std::fs::set_permissions(to, permissions).map_err(|e| context(to, e))?;
+                        #[allow(
+                            clippy::permissions_set_readonly_false,
+                            reason = "Windows has no Unix mode bits; clearing readonly is the only way to make the directory writable for recovery"
+                        )]
+                        {
+                            let mut permissions = existing.permissions();
+                            permissions.set_readonly(false);
+                            std::fs::set_permissions(to, permissions)
+                                .map_err(|e| context(to, e))?;
+                        }
                     }
                 }
             }
