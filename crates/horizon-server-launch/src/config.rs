@@ -74,6 +74,7 @@ low_memory = false           # true: no transparent huge pages, ~60 MB less idle
 parallel_tick = false        # true: the tick shares its work among helper threads; "auto": it decides (docs/hosting.md)
 
 [backups]
+path = "backups"             # backup folder: relative to the server folder, or an absolute path on another drive
 every = "6h"                 # automatic backups while the server runs: 30m, 6h, 1d...; "0" turns them off
 keep = 12                    # automatic backups kept (backups made by hand are never deleted)
 
@@ -823,11 +824,58 @@ impl Transfer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Backups {
+    /// Relative to the server folder, or absolute (for a backup drive).
+    pub path: String,
     pub every: String,
     pub keep: u32,
 }
 
 impl Backups {
+    fn check(&self, world: &str) -> Result<(), String> {
+        if self.path.trim().is_empty() || self.path.contains('\0') {
+            return Err(
+                "backups.path must name a folder (use \"backups\" for the folder beside the server)"
+                    .into(),
+            );
+        }
+        let path = Path::new(&self.path);
+        if !path.is_absolute() && !path.has_root() {
+            // What the relative path names from the server folder: refuse the world and the
+            // supervisor's own `.horizon` folder, which holds restore scratch space.
+            let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+            for part in path.components() {
+                match part {
+                    std::path::Component::Normal(part) => parts.push(part),
+                    std::path::Component::ParentDir => {
+                        parts.pop();
+                    }
+                    std::path::Component::CurDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_) => {}
+                }
+            }
+            if parts
+                .first()
+                .is_some_and(|part| *part == std::ffi::OsStr::new(world))
+            {
+                return Err(format!(
+                    "backups.path {:?} must be outside the world folder {world:?}",
+                    self.path
+                ));
+            }
+            if parts
+                .first()
+                .is_some_and(|part| *part == std::ffi::OsStr::new(".horizon"))
+            {
+                return Err(format!(
+                    "backups.path {:?} must not be inside .horizon",
+                    self.path
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The automatic backup period, or `None` when disabled.
     pub fn interval(&self) -> Result<Option<std::time::Duration>, String> {
         let every = self.every.trim();
@@ -921,6 +969,7 @@ impl Default for Engine {
 impl Default for Backups {
     fn default() -> Self {
         Self {
+            path: "backups".into(),
             every: "6h".into(),
             keep: 12,
         }
@@ -1031,6 +1080,7 @@ impl Config {
                 w.generator_settings
             )
         })?;
+        self.backups.check(&w.name)?;
         self.backups.interval()?;
         self.panel.address()?;
         self.api.check()?;
@@ -1304,6 +1354,7 @@ pub fn render(config: &Config) -> String {
         ("engine", "restart_on_crash"),
         ("engine", "low_memory"),
         ("engine", "parallel_tick"),
+        ("backups", "path"),
         ("backups", "every"),
         ("backups", "keep"),
         ("updates", "keep"),
