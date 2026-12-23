@@ -93,6 +93,47 @@ pub fn display_path(config: &Config, file_name: &str) -> String {
     format!("{path}/{file_name}")
 }
 
+/// Where an incomplete restore records that the active world cannot be started safely.
+pub(crate) const RESTORE_INCOMPLETE: &str = ".horizon/restore-incomplete";
+
+fn restore_incomplete_path(dir: &Path) -> PathBuf {
+    dir.join(RESTORE_INCOMPLETE)
+}
+
+/// Why the active world is blocked from starting after an incomplete restore, if it is.
+pub(crate) fn restore_incomplete(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(restore_incomplete_path(dir)).ok()
+}
+
+fn mark_restore_incomplete(dir: &Path, detail: &str) -> Result<(), String> {
+    let path = restore_incomplete_path(dir);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(&path, detail).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn clear_restore_incomplete(dir: &Path) {
+    let _ = std::fs::remove_file(restore_incomplete_path(dir));
+}
+
+fn restore_error(dir: &Path, message: String, incomplete: bool) -> String {
+    if !incomplete {
+        return message;
+    }
+    let marker = restore_incomplete_path(dir);
+    if let Err(e) = mark_restore_incomplete(dir, &message) {
+        return format!(
+            "{message} (the active world may be incomplete; could not write {}: {e})",
+            marker.display()
+        );
+    }
+    format!(
+        "{message} (the active world may be incomplete; starting is blocked by {} until it is repaired or another backup is restored)",
+        marker.display()
+    )
+}
+
 /// The settings and lists a backup holds beside the world.
 const FILES: [&str; 6] = [
     "server.toml",
@@ -914,18 +955,47 @@ fn quarantine_path(path: &Path) -> PathBuf {
     ))
 }
 
+#[derive(Debug)]
+struct MoveFailure {
+    error: io::Error,
+    /// The active path may hold a partly moved/restored entry and the caller must block startup.
+    incomplete: bool,
+}
+
+impl MoveFailure {
+    fn new(error: io::Error) -> Self {
+        Self {
+            error,
+            incomplete: false,
+        }
+    }
+
+    fn incomplete(error: io::Error) -> Self {
+        Self {
+            error,
+            incomplete: true,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SwapFailure {
+    message: String,
+    incomplete: bool,
+}
+
 /// Moves one entry across filesystems by copying it whole, then removing the source.
-fn move_entry_by_copy(from: &Path, to: &Path) -> io::Result<()> {
+fn move_entry_by_copy(from: &Path, to: &Path) -> Result<(), MoveFailure> {
     if let Err(e) = copy_entry(from, to) {
         let _ = remove_entry(to);
-        return Err(e);
+        return Err(MoveFailure::new(e));
     }
     if let Err(e) = remove_entry(from) {
         // The destination is complete: put the source back so a failed move leaves the original in
         // place and the caller can roll back cleanly, even if the source was partly deleted.
         if restore_entry(to, from).is_ok() {
             let _ = remove_entry(to);
-            return Err(e);
+            return Err(MoveFailure::new(e));
         }
         // Last resort: move the partly deleted source out of the active path so the complete copy
         // at `to` is authoritative instead of leaving an incomplete entry in the world.
@@ -940,18 +1010,20 @@ fn move_entry_by_copy(from: &Path, to: &Path) -> io::Result<()> {
             let _ = remove_entry(&quarantine);
             return Ok(());
         }
-        return Err(e);
+        // Recovery could not restore the source or get the partial source out of the active path:
+        // the destination is complete, but the world is unsafe to start.
+        return Err(MoveFailure::incomplete(e));
     }
     Ok(())
 }
 
 /// Moves one entry, falling back to copy-and-remove when the two paths are on different filesystems
 /// (`EXDEV` from `rename`, as when backups live on another drive from the world).
-fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+fn move_entry(from: &Path, to: &Path) -> Result<(), MoveFailure> {
     match std::fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => move_entry_by_copy(from, to),
-        Err(e) => Err(e),
+        Err(e) => Err(MoveFailure::new(e)),
     }
 }
 
@@ -960,42 +1032,62 @@ fn swap_world_entries(
     restored: &Path,
     move_aside: Option<(&Path, &Path)>,
     mut on_phase: impl FnMut(RestorePhase),
-) -> Result<(), String> {
+) -> Result<(), SwapFailure> {
     let current_entries = if move_aside.is_some() {
-        list_world_entries(current)?
+        list_world_entries(current).map_err(|message| SwapFailure {
+            message,
+            incomplete: false,
+        })?
     } else {
         Vec::new()
     };
-    let restored_entries = list_world_entries(restored)?;
+    let restored_entries = list_world_entries(restored).map_err(|message| SwapFailure {
+        message,
+        incomplete: false,
+    })?;
 
     let mut displaced = Vec::new();
     if let Some((aside, target)) = move_aside {
         // A second restore in the same second would overwrite the folder
         // the first one moved aside; the dimension path refuses the same way.
         if target.exists() {
-            return Err(format!(
-                "{} exists already; try again in a second",
-                target.display()
-            ));
+            return Err(SwapFailure {
+                message: format!("{} exists already; try again in a second", target.display()),
+                incomplete: false,
+            });
         }
-        std::fs::create_dir_all(target.parent().unwrap_or(aside)).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(target.parent().unwrap_or(aside)).map_err(|e| SwapFailure {
+            message: e.to_string(),
+            incomplete: false,
+        })?;
         std::fs::create_dir(target).map_err(|e| {
             let _ = std::fs::remove_dir(aside);
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("{} exists already; try again in a second", target.display())
-            } else {
-                e.to_string()
+            SwapFailure {
+                message: if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("{} exists already; try again in a second", target.display())
+                } else {
+                    e.to_string()
+                },
+                incomplete: false,
             }
         })?;
         on_phase(RestorePhase::BeforeMoveAside);
         for entry in current_entries {
-            if let Err(e) = move_entry(&current.join(&entry), &target.join(&entry)) {
+            if let Err(failure) = move_entry(&current.join(&entry), &target.join(&entry)) {
+                let mut incomplete = failure.incomplete;
                 for moved_name in displaced.drain(..).rev() {
-                    let _ = move_entry(&target.join(&moved_name), &current.join(&moved_name));
+                    if let Err(rollback) =
+                        move_entry(&target.join(&moved_name), &current.join(&moved_name))
+                    {
+                        incomplete |= rollback.incomplete;
+                    }
                 }
                 let _ = std::fs::remove_dir(target);
                 let _ = std::fs::remove_dir(aside);
-                return Err(format!("moving the current world aside: {e}"));
+                return Err(SwapFailure {
+                    message: format!("moving the current world aside: {}", failure.error),
+                    incomplete,
+                });
             }
             displaced.push(entry);
         }
@@ -1007,18 +1099,24 @@ fn swap_world_entries(
 
     let mut installed = Vec::new();
     for entry in restored_entries {
-        if let Err(e) = move_entry(&restored.join(&entry), &current.join(&entry)) {
+        if let Err(failure) = move_entry(&restored.join(&entry), &current.join(&entry)) {
+            let mut incomplete = failure.incomplete;
             for installed_name in installed.drain(..).rev() {
-                let _ = move_entry(
+                if let Err(rollback) = move_entry(
                     &current.join(&installed_name),
                     &restored.join(&installed_name),
-                );
+                ) {
+                    incomplete |= rollback.incomplete;
+                }
             }
             let mut extra = String::new();
             if let Some((aside, target)) = move_aside {
                 let mut rollback_ok = true;
                 for moved_name in displaced.drain(..).rev() {
-                    if move_entry(&target.join(&moved_name), &current.join(&moved_name)).is_err() {
+                    if let Err(rollback) =
+                        move_entry(&target.join(&moved_name), &current.join(&moved_name))
+                    {
+                        incomplete |= rollback.incomplete;
                         rollback_ok = false;
                     }
                 }
@@ -1026,10 +1124,14 @@ fn swap_world_entries(
                     let _ = std::fs::remove_dir(target);
                     let _ = std::fs::remove_dir(aside);
                 } else {
+                    incomplete = true;
                     extra = format!("; displaced world kept in {}", target.display());
                 }
             }
-            return Err(format!("putting the backup in place: {e}{extra}"));
+            return Err(SwapFailure {
+                message: format!("putting the backup in place: {}{extra}", failure.error),
+                incomplete,
+            });
         }
         installed.push(entry);
     }
@@ -1222,14 +1324,20 @@ fn restore_at_with_hook_in(
     let move_aside = (!lock.created_world).then_some((aside.as_path(), target.as_path()));
     let swapped = swap_world_entries(&current, &restored, move_aside, on_phase);
     let _ = std::fs::remove_dir_all(&scratch);
-    if swapped.is_ok() && move_aside.is_some() {
-        let _ = prune_replaced_in(
-            &backups,
-            config.backups.replaced_keep as usize,
-            Some(&aside_name),
-        );
+    match swapped {
+        Ok(()) => {
+            if move_aside.is_some() {
+                let _ = prune_replaced_in(
+                    &backups,
+                    config.backups.replaced_keep as usize,
+                    Some(&aside_name),
+                );
+            }
+            clear_restore_incomplete(dir);
+            Ok(move_aside.map(|(_, target)| target.to_path_buf()))
+        }
+        Err(failure) => Err(restore_error(dir, failure.message, failure.incomplete)),
     }
-    swapped.map(|()| move_aside.map(|(_, target)| target.to_path_buf()))
 }
 
 /// A dimension id (`minecraft:the_nether`, or `the_nether` for `minecraft:`) as the id and its folder in the
@@ -1354,22 +1462,38 @@ pub(crate) fn restore_dimension_in(
         }
         std::fs::create_dir_all(target.parent().expect("the folder has a parent"))
             .map_err(|e| e.to_string())?;
-        move_entry(&current, &target).map_err(|e| format!("moving the current {id} aside: {e}"))?;
+        if let Err(failure) = move_entry(&current, &target) {
+            let _ = std::fs::remove_dir_all(&scratch);
+            return Err(restore_error(
+                dir,
+                format!("moving the current {id} aside: {}", failure.error),
+                failure.incomplete,
+            ));
+        }
         (Some(target), Some(aside_name))
     } else {
         (None, None)
     };
-    let put = (|| {
-        std::fs::create_dir_all(current.parent().expect("the folder has a parent"))?;
+    let put = (|| -> Result<(), MoveFailure> {
+        std::fs::create_dir_all(current.parent().expect("the folder has a parent"))
+            .map_err(MoveFailure::new)?;
         move_entry(&restored, &current)
     })();
-    if let Err(e) = put {
+    if let Err(failure) = put {
         // Put the old folder back: the world must not be left without the dimension.
+        let mut incomplete = failure.incomplete;
         if let Some(old) = &moved {
-            let _ = move_entry(old, &current);
+            let rolled_back = move_entry(old, &current).is_ok();
+            if !rolled_back {
+                incomplete = true;
+            }
         }
         let _ = std::fs::remove_dir_all(&scratch);
-        return Err(format!("putting the backup's {id} in place: {e}"));
+        return Err(restore_error(
+            dir,
+            format!("putting the backup's {id} in place: {}", failure.error),
+            incomplete,
+        ));
     }
     let _ = std::fs::remove_dir_all(&scratch);
     if moved.is_some() {
@@ -1379,6 +1503,7 @@ pub(crate) fn restore_dimension_in(
             aside_name.as_deref(),
         );
     }
+    clear_restore_incomplete(dir);
     Ok(moved)
 }
 

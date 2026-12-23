@@ -471,6 +471,32 @@ fn restoring_a_partially_deleted_entry_fills_missing_files() {
 }
 
 #[test]
+fn incomplete_restore_errors_write_a_marker_and_a_successful_restore_clears_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-server-restore-marker-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = Config::default();
+    let world = dir.join("world");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(world.join("level.dat"), b"before").unwrap();
+    let name = file_name(SystemTime::now(), Some("base")).unwrap();
+    create(&dir, &config, &name).unwrap();
+    restore_error(&dir, "recovery failed".into(), true);
+    assert_eq!(
+        restore_incomplete(&dir).as_deref(),
+        Some("recovery failed"),
+        "an incomplete recovery blocks the next start"
+    );
+    std::fs::write(world.join("level.dat"), b"after").unwrap();
+    restore_at(&dir, &config, &name, SystemTime::now()).unwrap();
+    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
+    assert!(restore_incomplete(&dir).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn moving_entries_by_copy_keeps_the_tree_and_cleans_up_failures() {
     let root =
         std::env::temp_dir().join(format!("horizon-server-move-copy-{}", std::process::id()));

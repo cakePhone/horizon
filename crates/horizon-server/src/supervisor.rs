@@ -323,6 +323,15 @@ pub fn run(dir: &Path) -> Result<(), String> {
         if let Some(w) = apply_queued(&shared, dir, &config) {
             watch = Some(w);
         }
+        if let Some(reason) = backup::restore_incomplete(dir) {
+            let marker = dir.join(backup::RESTORE_INCOMPLETE);
+            let message = format!(
+                "Refusing to start: the last restore left the world incomplete ({reason}). Repair the world or restore another backup, then remove {}.",
+                marker.display()
+            );
+            note(&shared, "ERROR", &message);
+            return Err(message);
+        }
         if let Ok(found) = launch::program_in(&config, dir, shared.install.as_ref())
             && let Ok(found_resources) = launch::resources(&config, dir, Some(&found))
         {
@@ -520,6 +529,9 @@ fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
             Ok(None) => note(shared, "INFO", &format!("Restored {name}")),
             Err(e) => note(shared, "ERROR", &format!("Could not restore {name}: {e}")),
         }
+    }
+    if backup::restore_incomplete(dir).is_some() {
+        return None;
     }
     let pending = shared.update.lock().unwrap().pending.take();
     pending.and_then(|(to, timeout)| switch(shared, dir, config, &to, timeout))

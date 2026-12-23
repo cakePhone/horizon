@@ -859,7 +859,10 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   `backups.replaced_keep` is set), the backup is unpacked into a temporary folder and checked (`level.dat` is
   there), then moved in, and the server starts again if it was running. One command, or one click with
   confirmation in the panel. This works when the backups folder is on another filesystem from the world: the
-  move falls back to a verified copy-and-remove, and a failed restore rolls the old world back. `restore NAME
+  move falls back to a verified copy-and-remove, and a failed restore rolls the old world back. If the old
+  world cannot be recovered or cleared after such a move, the complete copy is kept and
+  `.horizon/restore-incomplete` blocks the next start until the world is repaired or another backup is
+  restored. `restore NAME
   --dimension minecraft:the_nether` (API: `dimension` in the body; MCP: `dimension`) brings back only that
   dimension's folder (`dimensions/<namespace>/<path>`), the same way, and leaves the other dimensions,
   `level.dat` and the players as they are; the folder it replaces goes to `<backups>/replaced-<time>/`.
