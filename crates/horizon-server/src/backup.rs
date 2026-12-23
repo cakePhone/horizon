@@ -907,7 +907,7 @@ fn restore_entry(from: &Path, to: &Path) -> io::Result<()> {
                     }
                     #[cfg(not(unix))]
                     {
-                        #[allow(
+                        #[expect(
                             clippy::permissions_set_readonly_false,
                             reason = "Windows has no Unix mode bits; clearing readonly is the only way to make the directory writable for recovery"
                         )]
