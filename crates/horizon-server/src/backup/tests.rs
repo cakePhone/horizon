@@ -413,6 +413,45 @@ fn old_replaced_worlds_are_pruned_by_replaced_keep() {
         !future.exists(),
         "older history beyond the kept slot is pruned"
     );
+
+    // A world named like history, with the backups beside it: never pruned.
+    let mut beside = config.clone();
+    beside.backups.path = ".".into();
+    beside.world.name = "replaced-2020-01-01_00-00-00".into();
+    let live = dir.join(&beside.world.name);
+    std::fs::create_dir(&live).unwrap();
+    std::fs::write(live.join("level.dat"), b"live").unwrap();
+    create(&dir, &beside, "beside.zip").unwrap();
+    let later = t + std::time::Duration::from_secs(5);
+    restore_at(&dir, &beside, "beside.zip", later).unwrap();
+    assert_eq!(std::fs::read(live.join("level.dat")).unwrap(), b"live");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A dimension may be named as the world's lock file, which a swap leaves alone.
+#[test]
+fn a_dimension_named_session_lock_comes_back_too() {
+    let dir = std::env::temp_dir().join(format!("horizon-server-dim-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let swap = Swap {
+        world: "world".into(),
+        scratch: SCRATCH.into(),
+        live: "world/dimensions/example".into(),
+        new: Path::new(SCRATCH).join("world/dimensions/example"),
+        old: ".horizon/replaced-2026-01-01_00-00-00/world/dimensions/example".into(),
+        names: vec!["session.lock".into()],
+    };
+    // Cut short after the old dimension went aside.
+    for (folder, text) in [(&swap.old, "old"), (&swap.new, "backup")] {
+        let folder = dir.join(folder).join("session.lock");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("r.0.0.mca"), text).unwrap();
+    }
+    std::fs::create_dir_all(dir.join(&swap.live)).unwrap();
+    std::fs::write(dir.join(SWAP), serde_json::to_vec(&swap).unwrap()).unwrap();
+    assert!(recover(&dir).unwrap().is_some());
+    let back = dir.join(&swap.live).join("session.lock/r.0.0.mca");
+    assert_eq!(std::fs::read(back).unwrap(), b"old");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

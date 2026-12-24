@@ -3001,6 +3001,10 @@ impl Launcher {
             .child(self.field(Field::BackupPath, "backups", 260., cx))
             .child(save_backup_path)
             .into_any_element();
+        if !config_ready {
+            // Drawing the field made an empty text: the configured path goes in once it is known.
+            self.servers.texts.remove(&Field::BackupPath);
+        }
         tab = tab.child(self.toggle_row(
             "Back up automatically",
             if auto {

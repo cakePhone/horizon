@@ -35,6 +35,10 @@ pub fn start(dir: &Path) -> Result<(), String> {
         if status["phase"] != "stopped" {
             return Err(format!("a server is already running in {}", dir.display()));
         }
+        if backup::path_override().is_some() {
+            let (_, server_path) = server_backups(&client, &config::Config::load(dir)?)?;
+            check_override_against_server(dir, &server_path)?;
+        }
         client.call("POST", "/api/v1/start", None)?;
         wait_running(&client, None)?;
         println!("The server is running.");

@@ -36,7 +36,10 @@ fn choose_override(flag: Option<&str>, env: Option<&str>) -> Option<String> {
 
 /// The override in effect: the CLI flag, else `HORIZON_BACKUPS_PATH`.
 pub fn path_override() -> Option<String> {
-    let env = std::env::var(PATH_OVERRIDE_VARIABLE).ok();
+    // Tests never act on the folder of whoever runs them.
+    let env = std::env::var(PATH_OVERRIDE_VARIABLE)
+        .ok()
+        .filter(|_| !cfg!(test));
     choose_override(PATH_OVERRIDE.get().map(String::as_str), env.as_deref())
 }
 
@@ -673,10 +676,14 @@ fn is_replaced_name(name: &str) -> bool {
         })
 }
 
-/// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, always
+/// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, never one that
+/// holds the `live` world (which may be named like that, beside its backups), and always
 /// keeping `protected` (the folder just created by this restore) even if its timestamp sorts older than
 /// other folders. `keep = 0` keeps all of them.
-fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) {
+fn prune_replaced_in(backups: &Path, live: &Path, keep: usize, protected: Option<&str>) {
+    let Ok(live) = live.canonicalize() else {
+        return;
+    };
     if keep == 0 {
         return;
     }
@@ -686,7 +693,10 @@ fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            (is_replaced_name(&name) && e.file_type().is_ok_and(|t| t.is_dir())).then_some(name)
+            let old = is_replaced_name(&name)
+                && e.file_type().is_ok_and(|t| t.is_dir())
+                && (e.path().canonicalize()).is_ok_and(|path| !live.starts_with(path));
+            old.then_some(name)
         })
         .collect();
     names.sort_by(|a, b| b.cmp(a));
@@ -1196,7 +1206,9 @@ impl Swap {
                 }
             }
             if found(&old)? {
-                for name in list_world_entries(&old)? {
+                // All of it: a world's own `session.lock` never goes there, a dimension may be named so.
+                for entry in std::fs::read_dir(&old).map_err(|e| e.to_string())? {
+                    let name = entry.map_err(|e| e.to_string())?.file_name();
                     if found(&live.join(&name))? {
                         return Err(format!("{} is in the way", live.join(&name).display()));
                     }
@@ -1504,7 +1516,8 @@ fn finish_restore(
     let kept = stow(dir, backups, &aside);
     if kept.starts_with(backups) {
         let keep = config.backups.replaced_keep as usize;
-        prune_replaced_in(backups, keep, Some(&aside));
+        let live = dir.join(&config.world.name);
+        prune_replaced_in(backups, &live, keep, Some(&aside));
     }
     Ok(Some(kept))
 }
