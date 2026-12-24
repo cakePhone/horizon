@@ -94,6 +94,11 @@ enum Animate {
     },
     /// A free-hanging stalactite tip that is not waterlogged.
     PointedDripstone,
+    /// A free-hanging icicle tip that is not waterlogged.
+    Icicle,
+    /// `IceBlock`: ice, frosted ice and brittle ice.
+    Ice,
+    IceCrystal,
     WitherRose,
     EndGateway,
     /// A lightning rod, by the axis it points along (0, 1, 2 for X, Y, Z).
@@ -226,6 +231,15 @@ fn classify(name: &str, prop: &dyn Fn(&str) -> Option<String>) -> Animate {
         {
             Animate::PointedDripstone
         }
+        "icicle"
+            if prop("vertical_direction").as_deref() == Some("down")
+                && prop("thickness").as_deref() == Some("tip")
+                && prop("waterlogged").as_deref() != Some("true") =>
+        {
+            Animate::Icicle
+        }
+        "ice" | "frosted_ice" | "brittle_ice" => Animate::Ice,
+        "ice_crystal" => Animate::IceCrystal,
         "wither_rose" => Animate::WitherRose,
         "end_gateway" => Animate::EndGateway,
         _ if name == "lightning_rod" || name.ends_with("_lightning_rod") => {
@@ -325,6 +339,10 @@ pub struct AnimateTables {
     poplar_leaf_logs: Vec<bool>,
     /// `#triggers_ambient_desert_dry_vegetation_block_sounds`.
     desert_dry_vegetation_sounds: Vec<bool>,
+    /// `#triggers_ambient_ice_block_sounds` (ice).
+    ice_sounds: Vec<bool>,
+    /// `#triggers_ambient_ice_crystal_sounds` (packed ice).
+    ice_crystal_sounds: Vec<bool>,
     terracotta: Vec<bool>,
     pale_oak_logs: Vec<bool>,
     /// `FireBlock.canBurn`: states with ignite odds above zero (none waterlogged).
@@ -400,6 +418,8 @@ impl AnimateTables {
             desert_dry_vegetation_sounds: by_state(
                 "minecraft:triggers_ambient_desert_dry_vegetation_block_sounds",
             ),
+            ice_sounds: by_state("minecraft:triggers_ambient_ice_block_sounds"),
+            ice_crystal_sounds: by_state("minecraft:triggers_ambient_ice_crystal_sounds"),
             terracotta: by_state("minecraft:terracotta"),
             pale_oak_logs: by_state("minecraft:pale_oak_logs"),
             burnable,
@@ -1500,6 +1520,35 @@ fn block_animate_tick(
             redstone(engine, [x + xo, y, z + zo]);
         }
         Animate::PointedDripstone => dripstone_drip(tables, engine, ctx, state, pos),
+        Animate::Icicle => {
+            // IcicleBlock.animateTick: `FALLING_DUST` of a snow block, `MapColor.SNOW`.
+            if engine.random().next_float() <= 0.02 {
+                let options = ParticleOptions::block(T::FallingDust, String::new(), 0xFF_FFFF);
+                engine.add(&options, stalactite_drip_start(ctx, state, pos), [0.0; 3]);
+            }
+        }
+        Animate::Ice => {
+            // AmbientIceBlockSoundsPlayer.playAmbientIceSounds.
+            if next_int(engine.random(), 10000) == 0 && ice_sound_nearby(tables, ctx, pos) {
+                sound(
+                    engine,
+                    "minecraft:block.ice.ambient",
+                    [fx, fy, fz],
+                    1.0,
+                    1.0,
+                );
+            }
+        }
+        Animate::IceCrystal => {
+            // AmbientIceCrystalBlockSoundsPlayer.playAmbientIceCrystalSounds.
+            if next_int(engine.random(), 250) == 0 {
+                let below = ctx.state([pos[0], pos[1] - 1, pos[2]]).0 as usize;
+                if tables.ice_crystal_sounds.get(below) == Some(&true) {
+                    let name = "minecraft:block.ice_crystal.ambient";
+                    sound(engine, name, [fx, fy, fz], 1.0, 1.0);
+                }
+            }
+        }
         Animate::WitherRose => {
             // WitherRoseBlock.animateTick: smoke puffs at the centre of
             // `getShape`, the pick shape a flower's `getOffset` moves per column,
@@ -1948,14 +1997,30 @@ fn dripstone_drip(
     } else {
         T::DrippingDripstoneWater
     };
+    add(engine, ty, stalactite_drip_start(ctx, state, pos), [0.0; 3]);
+}
+/// `SpeleothemBlock.spawnDripParticle`'s position.
+fn stalactite_drip_start(ctx: &AnimateContext, state: BlockStateId, pos: [i32; 3]) -> [f64; 3] {
     let offset = ctx.offset_of(state, pos);
     // STALACTITE_DRIP_START_PIXEL is the tip's lowest point, 5/16.
-    let p = [
+    [
         f64::from(pos[0]) + 0.5 + offset[0],
         f64::from(pos[1]) + 0.3125 - 0.0625,
         f64::from(pos[2]) + 0.5 + offset[2],
-    ];
-    add(engine, ty, p, [0.0; 3]);
+    ]
+}
+/// `AmbientIceBlockSoundsPlayer.shouldPlayAmbientIceSound`: ice over water and under air, with
+/// nothing but ice for eight blocks on all four sides.
+fn ice_sound_nearby(tables: &AnimateTables, ctx: &AnimateContext, pos: [i32; 3]) -> bool {
+    let [x, y, z] = pos;
+    &*ctx.facts.get(ctx.state([x, y - 1, z])).name == "minecraft:water"
+        && ctx.is_air([x, y + 1, z])
+        && [[0, -1], [1, 0], [0, 1], [-1, 0]].iter().all(|[dx, dz]| {
+            (1..=8).all(|n| {
+                let ice = ctx.state([x + dx * n, y, z + dz * n]).0 as usize;
+                tables.ice_sounds.get(ice) == Some(&true)
+            })
+        })
 }
 /// `AmbientDesertBlockSoundsPlayer.shouldPlayAmbientSandSound`: sand in the
 /// surface column eight blocks away on all four sides.
@@ -2516,3 +2581,6 @@ mod tests {
 #[cfg(test)]
 #[path = "animate_tick_biome_tests.rs"]
 mod biome_particle_tests;
+#[cfg(test)]
+#[path = "animate_tick_ice_tests.rs"]
+mod ice_tests;

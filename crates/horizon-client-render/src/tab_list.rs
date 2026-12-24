@@ -194,6 +194,13 @@ fn compare_ignore_case(a: &str, b: &str) -> Ordering {
 /// list order first, spectators last, team name, profile name ignoring
 /// case), at most 80 players.
 pub fn sorted_players<'a>(players: &'a [TabPlayer], board: &Scoreboard) -> Vec<&'a TabPlayer> {
+    let mut out = ordered_players(players, board);
+    out.truncate(80);
+    out
+}
+
+/// `sorted_players`' order, with every player.
+pub fn ordered_players<'a>(players: &'a [TabPlayer], board: &Scoreboard) -> Vec<&'a TabPlayer> {
     let mut out: Vec<_> = players
         .iter()
         .map(|p| {
@@ -211,7 +218,6 @@ pub fn sorted_players<'a>(players: &'a [TabPlayer], board: &Scoreboard) -> Vec<&
             .then_with(|| compare_utf16(team_a, team_b))
             .then_with(|| compare_ignore_case(&a.name, &b.name))
     });
-    out.truncate(80);
     out.into_iter().map(|(p, _)| p).collect()
 }
 

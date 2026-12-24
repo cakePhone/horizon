@@ -12,6 +12,8 @@ enum Pitch {
     Fixed(f32),
     /// `(r.nextFloat() - r.nextFloat()) * 0.2F + 1.0F`.
     Voice,
+    /// `r.nextFloat() * 0.1F + 0.9F`.
+    Slight,
     /// `0.8F + r.nextFloat() * 0.3F`.
     Growl,
     /// `0.4F / (r.nextFloat() * 0.4F + 0.8F)`.
@@ -37,8 +39,8 @@ fn with_game(test: impl FnOnce(&mut Game<'_>)) {
 fn level_events_from_a_server_play_their_sounds_and_particles() {
     with_game(|g| {
         // `playLocalSound(pos, sound, source, volume, pitch, false)` in
-        // `LevelEventHandler.levelEvent`, one per id (read from the 26.3 jar).
-        use Pitch::{Fixed, Growl, Voice, Wind};
+        // `LevelEventHandler.levelEvent`, one per id (read from the 26.3 and 26.4.1 jars).
+        use Pitch::{Fixed, Growl, Slight, Voice, Wind};
         let sounds: &[(i32, &str, &str, f32, Pitch)] = &[
             (1000, "block.dispenser.dispense", "block", 1.0, Fixed(1.0)),
             (1001, "block.dispenser.fail", "block", 1.0, Fixed(1.2)),
@@ -54,6 +56,13 @@ fn level_events_from_a_server_play_their_sounds_and_particles() {
             (1016, "entity.ghast.shoot", "hostile", 10.0, Voice),
             (1017, "entity.ender_dragon.shoot", "hostile", 10.0, Voice),
             (1018, "entity.blaze.shoot", "hostile", 2.0, Voice),
+            (
+                1020,
+                "entity.zombie.attack_iron_door",
+                "hostile",
+                2.0,
+                Voice,
+            ),
             (1022, "entity.wither.break_block", "hostile", 2.0, Voice),
             (1024, "entity.wither.shoot", "hostile", 2.0, Voice),
             (1025, "entity.bat.takeoff", "neutral", 0.05, Voice),
@@ -83,6 +92,28 @@ fn level_events_from_a_server_play_their_sounds_and_particles() {
             (1050, "block.crafter.fail", "block", 1.0, Fixed(1.0)),
             // SoundSource.BLOCKS, not the wind charge's own NEUTRAL.
             (1051, "entity.wind_charge.throw", "block", 0.5, Wind),
+            (1055, "block.icicle.land", "block", 2.0, Slight),
+            (
+                1056,
+                "entity.zombie.converted_to_frostbite",
+                "hostile",
+                2.0,
+                Slight,
+            ),
+            (
+                1057,
+                "entity.frostbite.converted_to_zombie",
+                "hostile",
+                2.0,
+                Slight,
+            ),
+            (
+                1058,
+                "entity.drowned.converted_to_zombie",
+                "hostile",
+                2.0,
+                Voice,
+            ),
             (3001, "entity.ender_dragon.growl", "hostile", 64.0, Growl),
         ];
         // The engine knows every one of them (the prepared resources may carry
@@ -105,6 +136,7 @@ fn level_events_from_a_server_play_their_sounds_and_particles() {
             let pitch = match pitch {
                 Fixed(pitch) => *pitch,
                 Voice => (r.next_float() - r.next_float()) * 0.2 + 1.0,
+                Slight => r.next_float() * 0.1 + 0.9,
                 Growl => 0.8 + r.next_float() * 0.3,
                 Wind => 0.4 / (r.next_float() * 0.4 + 0.8),
             };

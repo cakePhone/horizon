@@ -102,6 +102,8 @@ fn firework_particle_sounds_use_ambient() {
 fn hostile_families_keep_their_sound_category() {
     for (event, source) in [
         ("entity.zombie.hurt", 5),
+        // Frostbite extends Zombie (26.4).
+        ("entity.frostbite.converted_to_zombie", 5),
         ("block.note_block.harp", 2),
         ("block.note_block.imitate.creeper", 2),
         ("block.note_block.trumpet_exposed", 2),

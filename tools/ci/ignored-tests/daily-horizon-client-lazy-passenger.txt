@@ -4,3 +4,4 @@ horizon-client game::piston_push::h255_mob_piston_ground_tests::displaced_rider_
 # #23340: no mounted mob freezes nobody; a mounted chain freezes at its lazy root.
 horizon-client game::passengers::lazy_passenger_tests::no_mounted_mobs_yield_no_lazy_passengers lib daily resources
 horizon-client game::passengers::lazy_passenger_tests::lazy_chain_walks_mob_riders_to_their_root_vehicle lib daily resources
+horizon-client game::passengers::lazy_passenger_tests::a_mounted_mob_that_ticked_seats_its_stand_outside_the_ticking_area lib daily resources

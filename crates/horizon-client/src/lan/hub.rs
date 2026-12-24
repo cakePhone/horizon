@@ -113,6 +113,10 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 /// (`Far::spare`). The rate it asks for and its link set the pace; the rate is the client's word, so this
 /// keeps one that asks for anything well inside the bytes a connection may have waiting.
 const HORIZON_MAX_CHUNKS_PER_TICK: f32 = 512.0;
+/// The single-player game's own pace (the memory connection). The view arrives in batches this size, so
+/// loading a saved world is not held to 64 columns a tick: at render distance 32 that alone takes two
+/// seconds. Nothing in normal travel reaches either figure.
+const MEMORY_CHUNKS_PER_TICK: f32 = 128.0;
 
 fn chunk_excess_pings(g: &Guest) -> u64 {
     let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
@@ -4634,12 +4638,15 @@ impl Hub {
         world: &'w World,
         streaming: Option<&crate::streaming::Streaming>,
     ) -> Option<Batch<'w>> {
-        let most = if self.far.as_ref().is_some_and(|far| far.spare()) {
-            HORIZON_MAX_CHUNKS_PER_TICK
-        } else {
-            MAX_CHUNKS_PER_TICK
-        };
+        let spare = self.far.as_ref().is_some_and(|far| far.spare());
         let budget = self.guests.update(i, |g| {
+            let most = if spare {
+                HORIZON_MAX_CHUNKS_PER_TICK
+            } else if g.address == super::conn::MEMORY_ADDRESS {
+                MEMORY_CHUNKS_PER_TICK
+            } else {
+                MAX_CHUNKS_PER_TICK
+            };
             // The first ticks after a placement send no chunks, keeping the packet order a
             // vanilla client is compared against. A Horizon client over a socket needs none of
             // that; the memory connection's one full batch waits for more columns to be ready.
@@ -6420,10 +6427,10 @@ impl Hub {
                     self.guests.update(i, |g| {
                         g.unacknowledged = g.unacknowledged.saturating_sub(1);
                         // Worker decoding can put a batch's start and finish on different
-                        // frames. Keep the in-process owner at the usual cap so waiting
+                        // frames. Keep the in-process owner at its own cap so waiting
                         // for a frame cannot throttle delivery to one column per tick.
                         if g.address == super::conn::MEMORY_ADDRESS {
-                            g.chunks_per_tick = MAX_CHUNKS_PER_TICK;
+                            g.chunks_per_tick = MEMORY_CHUNKS_PER_TICK;
                             if g.unacknowledged == 0 {
                                 g.batch_quota = 1.0;
                             }

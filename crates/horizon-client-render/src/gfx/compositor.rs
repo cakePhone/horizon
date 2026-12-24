@@ -2,12 +2,14 @@
 //! compositor puts each frame in its place on a window's surface: a texture copy where the
 //! surface takes one, a draw elsewhere (`Draw`). A window holds views but never owns them, so
 //! a view can later move to another window (another monitor, detached).
-use super::Renderer;
+use super::{Renderer, gpu_wait};
 use crate::Result;
 use std::sync::Arc;
 use winit::window::Window;
 
 pub struct Compositor {
+    /// Before `surface`: fields drop in order.
+    _finish: gpu_wait::FinishOnDrop,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -123,8 +125,10 @@ impl Compositor {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::default(),
         };
+        gpu_wait::before_surface_change(device);
         surface.configure(device, &config);
         Ok(Compositor {
+            _finish: gpu_wait::FinishOnDrop(Some(device.clone())),
             surface,
             device: device.clone(),
             queue: queue.clone(),
@@ -133,6 +137,11 @@ impl Compositor {
             suspended: !super::drawable_size(size[0], size[1], max),
             draw: (!copies).then(|| Draw::new(device, format)),
         })
+    }
+
+    fn configure(&self) {
+        gpu_wait::before_surface_change(&self.device);
+        self.surface.configure(&self.device, &self.config);
     }
 
     /// Whether presenting here waits for the display: the effective mode
@@ -170,7 +179,7 @@ impl Compositor {
         };
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
-            self.surface.configure(&self.device, &self.config);
+            self.configure();
         }
     }
 
@@ -180,7 +189,7 @@ impl Compositor {
         if !self.suspended {
             self.config.width = width;
             self.config.height = height;
-            self.surface.configure(&self.device, &self.config);
+            self.configure();
         }
     }
 
@@ -196,7 +205,7 @@ impl Compositor {
             wgpu::CurrentSurfaceTexture::Success(f)
             | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
+                self.configure();
                 return false;
             }
             _ => return false,

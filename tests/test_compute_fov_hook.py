@@ -60,3 +60,46 @@ fn control_camera_uses_its_clamped_fov() {
             src.write_text(fixture, encoding="utf-8")
             subprocess.run(["rustc", "--edition=2024", "--test", str(src), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
+
+    @unittest.skipUnless(shutil.which("rustc"), "requires Rust")
+    def test_hand_fov_override_and_invalid_fallback(self):
+        actual = rust_fn("hud_fov_degrees", owner="Game")
+        fixture = r"""
+struct View;
+impl View {
+    fn calculate_hud_fov(&self, partial: f32, scale: f32, death: Option<i32>, fluid: ()) -> f32 {
+        assert_eq!((partial, scale, death, fluid), (0.25, 1.0, None, ()));
+        70.0
+    }
+}
+struct Game { view: View, player: Option<()>, override_fov: Option<f32> }
+impl Game {
+    fn fov_effect_scale(&self) -> f32 { 1.0 }
+    fn death_time(&self) -> Option<i32> { None }
+    fn camera_fluid(&self, camera: [f64; 3]) { assert_eq!(camera, [1.0, 2.0, 3.0]); }
+    fn native_compute_hand_fov(&self, partial: f32, degrees: &mut f32) {
+        assert_eq!((partial, *degrees), (0.25, 70.0));
+        if let Some(value) = self.override_fov { *degrees = value; }
+    }
+    METHOD
+}
+#[test]
+fn unchanged_narrow_wide_and_invalid() {
+    for (value, expected) in [(None, 70.0), (Some(15.0), 15.0), (Some(120.0), 120.0),
+        (Some(1.0), 1.0), (Some(179.0), 179.0), (Some(0.0), 70.0), (Some(180.0), 70.0),
+        (Some(f32::NAN), 70.0), (Some(f32::INFINITY), 70.0)] {
+        let game = Game { view: View, player: Some(()), override_fov: value };
+        assert_eq!(game.hud_fov_degrees(0.25, [1.0, 2.0, 3.0]), expected);
+    }
+}
+#[test]
+fn no_player_keeps_the_computed_fov() {
+    let game = Game { view: View, player: None, override_fov: Some(15.0) };
+    assert_eq!(game.hud_fov_degrees(0.25, [1.0, 2.0, 3.0]), 70.0);
+}
+""".replace("METHOD", actual)
+        with tempfile.TemporaryDirectory() as folder:
+            src, exe = Path(folder) / "hand.rs", Path(folder) / "hand.exe"
+            src.write_text(fixture, encoding="utf-8")
+            subprocess.run(["rustc", "--edition=2024", "--test", str(src), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)

@@ -35,7 +35,7 @@ use horizon_client::{
     mesher::Vertex,
     mobs::{Damage, DamageKind, Who},
     particles::{ParticleOptions, ParticleType},
-    projectiles::{Projectile, ProjectileKind},
+    projectiles::Projectile,
     random_source,
     text::Text,
 };
@@ -491,7 +491,7 @@ impl Phase {
         }
     }
     /// `AbstractDragonSittingPhase`: the three perched phases, whose `onHurt` shrugs
-    /// off a direct arrow or wind charge. `DragonHoverPhase` sits (`isSitting`) but
+    /// off `#cannot_hurt_perching_ender_dragon`. `DragonHoverPhase` sits (`isSitting`) but
     /// keeps the base `onHurt`, so a hovering dragon is hurt by arrows.
     fn perched(&self) -> bool {
         matches!(
@@ -707,28 +707,24 @@ pub(super) enum Hurt {
     Landed { full: bool },
     /// It returned false (dying, too little damage, fire on a part).
     Refused,
-    /// A perched dragon's `onHurt` took a direct arrow's or wind charge's
-    /// damage away (and set it alight for a second).
+    /// A perched dragon's `onHurt` took a projectile's damage away (and set
+    /// it alight for a second).
     Shrugged,
 }
 /// The dragon's body among its parts (head, neck, body, ...).
 const BODY: usize = 2;
-struct DragonHitOrigin<'a> {
-    direct: Option<&'a ProjectileKind>,
+struct DragonHitOrigin {
     entity_id: Option<i32>,
     from: Option<Vec3>,
     invulnerability_checked: bool,
 }
-/// A direct `AbstractArrow` or `WindCharge`, which a perched dragon shrugs off
-/// (`AbstractDragonSittingPhase.onHurt`); a breeze's `BreezeWindCharge` is neither.
-fn shrugs(direct: Option<&ProjectileKind>) -> bool {
+/// `#minecraft:cannot_hurt_perching_ender_dragon`, which a perched dragon shrugs off
+/// (`AbstractDragonSittingPhase.onHurt`). Since 26.4 the damage type decides, not the
+/// projectile: a snowball, an ice ball and a breeze's wind charge count too.
+fn shrugs(kind: DamageKind) -> bool {
     matches!(
-        direct,
-        Some(
-            ProjectileKind::Arrow { .. }
-                | ProjectileKind::Trident { .. }
-                | ProjectileKind::WindCharge,
-        )
+        horizon_client::health::damage_type(kind, true),
+        "minecraft:arrow" | "minecraft:thrown" | "minecraft:trident" | "minecraft:wind_charge"
     )
 }
 /// `#minecraft:no_knockback` by the damage type's id: `dealDefaultKnockback` skips these.
@@ -1017,10 +1013,8 @@ impl Dragon {
     }
     /// `EnderDragonPart.hurtServer`: `isInvulnerableToBase` refuses fire
     /// (the dragon's type is fire immune) before `EnderDragon.hurt`.
-    /// `direct` is the projectile that hit: a direct `AbstractArrow` or a
-    /// `WindCharge` is the arrow a perched dragon shrugs off, a breeze's
-    /// `BreezeWindCharge` is neither. Gameplay calls `hurt_part_from`; this
-    /// is the no-attacker form the tests use.
+    /// Gameplay calls `hurt_part_with`; this is the no-attacker form the
+    /// tests use.
     #[cfg(test)]
     fn hurt_part(
         &mut self,
@@ -1029,9 +1023,8 @@ impl Dragon {
         damage: f32,
         counts: Option<HurtSource<'_>>,
         kind: DamageKind,
-        direct: Option<&ProjectileKind>,
     ) -> Hurt {
-        self.hurt_part_from(level, part, damage, counts, kind, direct, None, false)
+        self.hurt_part_from(level, part, damage, counts, kind, None, false)
     }
     /// `hurt_part` with the melee attacker's position (`DamageSource.getSourcePosition`,
     /// the direct entity's feet). `None` for a hit that is not a player's melee.
@@ -1043,7 +1036,6 @@ impl Dragon {
         damage: f32,
         counts: Option<HurtSource<'_>>,
         kind: DamageKind,
-        direct: Option<&ProjectileKind>,
         from: Option<Vec3>,
         invulnerability_checked: bool,
     ) -> Hurt {
@@ -1053,7 +1045,6 @@ impl Dragon {
             damage,
             counts,
             kind,
-            direct,
             from,
             invulnerability_checked,
             true,
@@ -1068,7 +1059,6 @@ impl Dragon {
         damage: f32,
         counts: Option<HurtSource<'_>>,
         kind: DamageKind,
-        direct: Option<&ProjectileKind>,
         from: Option<Vec3>,
         invulnerability_checked: bool,
         apply_killing_blow: bool,
@@ -1083,7 +1073,7 @@ impl Dragon {
             part,
             damage,
             counts,
-            shrugs(direct),
+            shrugs(kind),
             from,
             invulnerability_checked,
             apply_killing_blow,
@@ -1092,9 +1082,8 @@ impl Dragon {
     /// `EnderDragon.hurt(part, source, damage)`: whether the hit landed
     /// (an arrow is spent, else it turns back). `counts` is the source
     /// `reallyHurt` takes when `source.getEntity() instanceof Player` or its
-    /// type always hurts dragons (explosions), and none otherwise; `arrow` a
-    /// direct arrow or wind charge, which a perched dragon shrugs off
-    /// (`AbstractDragonSittingPhase.onHurt`).
+    /// type always hurts dragons (explosions), and none otherwise; `shrugged`
+    /// a type a perched dragon shrugs off ([`shrugs`]).
     #[cfg(test)]
     fn hurt(
         &mut self,
@@ -1102,12 +1091,12 @@ impl Dragon {
         part: usize,
         damage: f32,
         counts: Option<HurtSource>,
-        arrow: bool,
+        shrugged: bool,
     ) -> Hurt {
-        self.hurt_from(level, part, damage, counts, arrow, None, false)
+        self.hurt_from(level, part, damage, counts, shrugged, None, false)
     }
     /// Whether the phase, part scaling and source guards reach LivingEntity.
-    fn reaches_base_check(&self, part: usize, damage: f32, counts: bool, arrow: bool) -> bool {
+    fn reaches_base_check(&self, part: usize, damage: f32, counts: bool, shrugged: bool) -> bool {
         let damage = if part != 0 && part != 1 {
             damage / 4.0 + damage.min(1.0)
         } else {
@@ -1115,7 +1104,7 @@ impl Dragon {
         };
         self.alive()
             && !matches!(self.phase, Phase::Dying { .. })
-            && !(arrow && self.phase.perched())
+            && !(shrugged && self.phase.perched())
             && damage >= 0.01
             && counts
     }
@@ -1125,7 +1114,7 @@ impl Dragon {
         part: usize,
         damage: f32,
         counts: Option<HurtSource>,
-        arrow: bool,
+        shrugged: bool,
         from: Option<Vec3>,
         invulnerability_checked: bool,
     ) -> Hurt {
@@ -1134,7 +1123,7 @@ impl Dragon {
             part,
             damage,
             counts,
-            arrow,
+            shrugged,
             from,
             invulnerability_checked,
             true,
@@ -1159,7 +1148,7 @@ impl Dragon {
         part: usize,
         damage: f32,
         counts: Option<HurtSource>,
-        arrow: bool,
+        shrugged: bool,
         from: Option<Vec3>,
         invulnerability_checked: bool,
         apply_killing_blow: bool,
@@ -1167,7 +1156,7 @@ impl Dragon {
         if matches!(self.phase, Phase::Dying { .. }) || !self.alive() {
             return Hurt::Refused;
         }
-        if arrow && self.phase.perched() {
+        if shrugged && self.phase.perched() {
             return Hurt::Shrugged;
         }
         let mut damage = damage;
@@ -1216,7 +1205,11 @@ impl Dragon {
                 self.alive(),
             ));
         }
-        if hit_level.incoming_canceled(hurting, victim, &mut container) {
+        let canceled = hit_level.incoming_canceled(hurting, victim, &mut container);
+        // A hook that cancels the hit may still push. What it wrote to others waits for the game
+        // (`Game::hurt_dragon_part_at`).
+        level.apply_own_hit_writes(self.id, &mut self.velocity, None);
+        if canceled {
             return Hurt::Landed { full: false };
         }
         damage = container.new_damage();
@@ -1231,6 +1224,7 @@ impl Dragon {
             let blocked = level
                 .shield_block(hurting, damage, block)
                 .map_or(0.0, |b| b.blocked_damage);
+            level.apply_own_hit_writes(self.id, &mut self.velocity, None);
             damage -= blocked;
             container.record_block(blocked);
         }
@@ -1265,6 +1259,7 @@ impl Dragon {
             .reborrow()
             .with_victim(self.living_body(max_health))
             .damage_pre(hurting, &mut container);
+        level.apply_own_hit_writes(self.id, &mut self.velocity, None);
         dealt = container.capture_inflicted();
         self.health -= dealt;
         container.record_health_damage(dealt);
@@ -1303,6 +1298,7 @@ impl Dragon {
             .reborrow()
             .with_victim(self.living_body(max_health))
             .damage_post(hurting, &container);
+        level.apply_own_hit_writes(self.id, &mut self.velocity, None);
         if self.phase.sitting() {
             self.sitting_damage += before - self.health.max(0.0);
             if self.sitting_damage > 0.25 * MAX_HEALTH {
@@ -2316,17 +2312,6 @@ impl Game<'_> {
         (by, cause, from): (Option<Target>, Option<Target>, Option<Vec3>),
     ) -> bool {
         let player = self.command_player(cause);
-        // A perched dragon shrugs off a direct arrow or wind charge (`onHurt`).
-        let direct = match by {
-            Some(Target::Projectile(p)) => self
-                .creatures
-                .projectiles
-                .iter()
-                .find(|q| q.id == p)
-                .map(|q| q.kind.clone()),
-            Some(Target::Trident(_)) => Some(ProjectileKind::Trident { critical: false }),
-            _ => None,
-        };
         // `Entity.isInvulnerableToBase` over the saved flag and window
         // (arismoko/horizon#916), with the attacker's creative mode as `isCreativePlayer`,
         // before the dragon's own borrow of the game.
@@ -2353,7 +2338,7 @@ impl Game<'_> {
                 BODY,
                 amount,
                 player.is_some() || is_explosion_type(ty),
-                shrugs(direct.as_ref()),
+                shrugs(kind),
             )
         });
         if reaches_base
@@ -2370,15 +2355,7 @@ impl Game<'_> {
                 };
                 let level = super::entity::damage_level_of!(self, scoped);
                 let landed = matches!(
-                    d.hurt_from(
-                        level,
-                        BODY,
-                        amount,
-                        None,
-                        shrugs(direct.as_ref()),
-                        None,
-                        true
-                    ),
+                    d.hurt_from(level, BODY, amount, None, shrugs(kind), None, true),
                     Hurt::Landed { .. }
                 );
                 // `hurt_from` only queues the phases the hit asked for.
@@ -2404,7 +2381,6 @@ impl Game<'_> {
             player,
             kind,
             DragonHitOrigin {
-                direct: direct.as_ref(),
                 entity_id,
                 from: knock,
                 invulnerability_checked: true,
@@ -2512,7 +2488,6 @@ impl Game<'_> {
             by,
             kind,
             DragonHitOrigin {
-                direct: direct.map(|p| &p.kind),
                 entity_id: direct.map(|p| p.id as i32),
                 from,
                 invulnerability_checked: false,
@@ -2582,7 +2557,7 @@ impl Game<'_> {
         counts: bool,
         by: Option<FightWho>,
         kind: DamageKind,
-        origin: DragonHitOrigin<'_>,
+        origin: DragonHitOrigin,
     ) -> Hurt {
         let by_id = by.map(|who| self.fight_entity(who));
         let hit_source = hurt_source(kind, by_id, origin.entity_id);
@@ -2596,7 +2571,7 @@ impl Game<'_> {
             && self
                 .dragon
                 .as_ref()
-                .is_some_and(|d| d.reaches_base_check(part, damage, counts, shrugs(origin.direct)))
+                .is_some_and(|d| d.reaches_base_check(part, damage, counts, shrugs(kind)))
         {
             let Some(id) = self.dragon.as_ref().map(|d| d.id) else {
                 return Hurt::Refused;
@@ -2622,17 +2597,7 @@ impl Game<'_> {
         let was_down = d.down();
         let (cooldown, last_hurt) = (d.invulnerable, d.last_hurt);
         let level = super::entity::damage_level_of!(self, scoped);
-        let hurt = d.hurt_part_with(
-            level,
-            part,
-            damage,
-            source,
-            kind,
-            origin.direct,
-            origin.from,
-            true,
-            false,
-        );
+        let hurt = d.hurt_part_with(level, part, damage, source, kind, origin.from, true, false);
         for write in level.take_hit_writes() {
             self.apply_hit_write(write);
         }

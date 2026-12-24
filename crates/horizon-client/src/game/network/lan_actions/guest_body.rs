@@ -130,7 +130,7 @@ impl Game<'_> {
     /// hazards (drowning, lava, fire blocks, suffocation, the void), and
     /// regeneration and the food tick (ServerPlayer.doTick). Their hurt
     /// sounds are heard at the guest.
-    pub(super) fn guest_server_tick(&mut self, conn: u32) {
+    pub(in crate::game) fn guest_server_tick(&mut self, conn: u32) {
         self.guest_replay(conn);
         self.guest_vehicle_tick(conn);
         // The last move's fall stands in for the server's delta movement.
@@ -271,6 +271,7 @@ impl Game<'_> {
             // not decayed by this tick's travel below. Snapshot it here;
             // a hurt this tick itself deals still goes out after travel.
             let marked_before = player.health.sync_velocity.then_some(player.velocity);
+            player.health.velocity_written = false;
             player.fluids.boat = boat;
             player.respiration = respiration;
             let mut w = MotionWorld {
@@ -532,7 +533,11 @@ impl Game<'_> {
                 rules,
             );
             events.append(&mut player.events);
-            player.carry_client_movement(tick_movement);
+            // The movement was the server copy's before this tick (`handleMovePlayer`): what a
+            // damage hook has written since comes after it.
+            if !player.health.velocity_written {
+                player.carry_client_movement(tick_movement);
+            }
             let _ = MotionWorld {
                 entities: &[],
                 player,
@@ -569,10 +574,12 @@ impl Game<'_> {
             events.append(&mut player.events);
             // ServerEntity.sendChanges sends a marked velocity: the snapshot
             // from before this travel when the hurt predates the tick
-            // (`marked_before`), else the velocity as this travel left it.
+            // (`marked_before`), else the velocity as this travel left it. A velocity a hook
+            // wrote in this tick is newer than the snapshot.
             let marked = std::mem::take(&mut player.health.sync_velocity);
+            let written = std::mem::take(&mut player.health.velocity_written);
             let velocity = match marked_before {
-                Some(before) if marked => Some(before),
+                Some(before) if marked && !written => Some(before),
                 _ => marked.then_some(player.velocity),
             };
             // Player.causeFallDamage: a fall of 2 blocks or more counts.

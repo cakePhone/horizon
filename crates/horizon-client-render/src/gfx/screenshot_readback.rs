@@ -6,6 +6,8 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub(super) struct Reader {
     pub device: wgpu::Device,
     pub config: wgpu::SurfaceConfiguration,
+    /// The frame with the copies; later frames aren't waited for.
+    pub submission: Option<wgpu::SubmissionIndex>,
 }
 impl Reader {
     /// The pixels `copy_frame` read back into `buffer`, 4 bytes each, row after row.
@@ -14,8 +16,7 @@ impl Reader {
         buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = sender.send(r);
         });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
+        super::gpu_wait::wait(&self.device, self.submission.clone(), None)
             .map_err(|e| e.to_string())?;
         receiver
             .recv()
@@ -187,7 +188,7 @@ mod tests {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&source, 0, &buffer, 0, bytes.len() as u64);
-        queue.submit([encoder.finish()]);
+        let submission = queue.submit([encoder.finish()]);
         let request = ScreenshotRequest {
             path: path.clone(),
             size: None,
@@ -210,6 +211,7 @@ mod tests {
                         view_formats: vec![],
                         color_space: wgpu::SurfaceColorSpace::default(),
                     },
+                    submission,
                 },
                 request,
                 buffer,

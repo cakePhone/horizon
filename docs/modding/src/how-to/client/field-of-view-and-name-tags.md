@@ -16,6 +16,10 @@ These client hooks change what the local player sees without drawing anything yo
 A value that is not finite, or lies outside `0.01..=10`, falls back to `base`. The hook does not affect a spectator
 camera attached to a mob.
 
+`compute_hand_fov(partial, degrees)` changes the first-person hand's field of view, which the world's does not
+touch. It runs on the client before the hand's projection is made. Write `degrees` to make the held item look nearer
+or further away. A value that is not finite, or lies outside `1..=179`, keeps the computed angle.
+
 ## Name tags
 
 `render_name_tag` runs when the game decides whether to show the name tag of a player, mob, armor stand or item

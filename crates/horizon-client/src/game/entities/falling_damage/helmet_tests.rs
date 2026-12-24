@@ -65,6 +65,7 @@ fn falling_impacts_wear_the_helmet_before_normal_armor_and_reduction() {
         drop_item: false,
         fall_distance: 0.0,
         stuck: Vec3::ZERO,
+        touched_water: false,
         damage: Default::default(),
         saved: None,
         size_answer: None,

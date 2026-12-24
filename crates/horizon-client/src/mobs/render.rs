@@ -2257,7 +2257,7 @@ pub fn render_skinned(
 /// Camera-relative item transforms for this mob's two physical hands. Fresh for each mob;
 /// an absent transform asks the item layer to use the ordinary standalone path.
 #[derive(Default)]
-pub struct HeldTransforms([Option<glam::Mat4>; 2]);
+pub struct HeldTransforms(pub(super) [Option<glam::Mat4>; 2]);
 
 impl HeldTransforms {
     pub fn get(&self, left: bool) -> Option<glam::Mat4> {
@@ -2960,7 +2960,7 @@ fn pose_layer(
     poses: &mut Poses,
 ) {
     if let Some(skin_ref) = skin
-        && let Some((table_id, keys, vals)) = skin_ref.models.cached_default_poses(part)
+        && let Some((table_id, keys, vals)) = skin_ref.models().cached_default_poses(part)
     {
         poses.reset_from_table(table_id, keys, vals);
     } else {
@@ -3379,13 +3379,13 @@ fn render_visible_with_packs(
                 && extra.is_empty()
                 && m.species() != Species::SulfurCube
                 && (!translucent_body(m)
-                    || (skin.models.tagged && paint.is_none_or(|t| t >> 24 == 0xFF)))
+                    || (skin.models().tagged && paint.is_none_or(|t| t >> 24 == 0xFF)))
                 && energy_swirl(m, s.age).is_none()
                 && skin.supports(model)
                 && all_layers.iter().all(|layer| {
                     // With improved transparency off, a translucent layer's tag
                     // is the only difference from a plain draw.
-                    (skin.models.tagged && (eyes_layer(m, layer) || !layer.full_bright)
+                    (skin.models().tagged && (eyes_layer(m, layer) || !layer.full_bright)
                         || !layer.full_bright && !translucent_layer(m, layer))
                         && (cem.is_empty() || cem.layer_of(&layer.model, m).is_none())
                         && ((body_in_layers && layer.model == model_key)

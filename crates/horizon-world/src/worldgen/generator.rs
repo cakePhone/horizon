@@ -556,6 +556,8 @@ struct PipelineCore<R: RandomSource> {
     /// The terrain density's cell lattice each biome chunk's climate volume
     /// sampled, for the noise fill of this chunk and its -X/-Z neighbours.
     lattice_cache: LatticeCache,
+    /// Preliminary surface levels the aquifers of neighbouring chunks share.
+    surface_levels: Arc<super::aquifer::SurfaceLevels>,
     biome_work: ChunkWork,
     carver_cache: CarverCache,
     pub(super) decoration: Option<Arc<super::generator_decoration::Decoration>>,
@@ -1000,6 +1002,7 @@ where
             picker,
             biome_cache: BiomeCache::new(),
             lattice_cache: LatticeCache::new(),
+            surface_levels: Default::default(),
             biome_work: ChunkWork::new(),
             carver_cache: CarverCache::new(),
             decoration: None,
@@ -1501,6 +1504,10 @@ where
             .structures
             .as_ref()
             .and_then(|s| s.beardifier(&references, &across, pos));
+        // World fields belong to this chunk, and a mod's density function may answer anything.
+        let shares_surfaces = beard.is_none()
+            && blender.is_empty()
+            && super::mod_density_functions::mod_density_function_types().is_empty();
         if beard.is_some() || !blender.is_empty() {
             let mut fields = horizon_core::density::WorldFields::default();
             if let Some(beard) = beard {
@@ -1542,7 +1549,8 @@ where
                     context,
                 )
                 .map_err(stage("aquifer"))?
-                .for_terrain(),
+                .for_terrain()
+                .share_surfaces(shares_surfaces.then(|| self.surface_levels.clone())),
             ),
             None => Box::new(DisabledAquifer::new(
                 self.picker,
@@ -2730,6 +2738,7 @@ where
     fn release_caches(&self) {
         self.biome_cache.clear();
         self.lattice_cache.clear();
+        self.surface_levels.clear();
         self.carver_cache.clear();
     }
     fn cache_census(&self) -> CacheCensus {

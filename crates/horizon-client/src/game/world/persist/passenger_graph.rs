@@ -370,12 +370,16 @@ impl Game<'_> {
                 _ => None,
             })
             .collect();
+        if riders.is_empty() {
+            return;
+        }
         riders.sort_unstable();
         riders.dedup();
         // The same freeze as `position_riders`, for the saved tree: a mob
         // passenger of a lazy vehicle (or below one) keeps its place until
         // the vehicle ticks again.
         let lazy = self.lazy_vehicle_passengers(&self.creatures.ticked);
+        let entity_ticking = self.entity_ticking_area();
         let mut depths = std::collections::HashMap::new();
         riders.retain(|id| {
             if lazy.contains(id) {
@@ -390,7 +394,11 @@ impl Game<'_> {
                 // ServerLevel.tickPassenger: only a ticked vehicle's riders
                 // ride-tick, and a retained off-level root never ticks, so
                 // nothing below it is seated again.
-                if self.persist.off_level.contains_key(&parent) || lazy.contains(&parent) {
+                if self.persist.off_level.contains_key(&parent)
+                    || self
+                        .mob_object(parent)
+                        .is_some_and(|mob| self.mob_vehicle_is_lazy(mob, &lazy, &entity_ticking))
+                {
                     return false;
                 }
                 path.push(parent);

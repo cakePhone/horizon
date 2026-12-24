@@ -13,6 +13,10 @@ pub mod device;
 /// A DualShock 4's output: its two handle motors (docs/controllers.md "Xbox One and DualShock 4
 /// output").
 pub mod dualshock;
+/// Vibration through a Linux event device gilrs offers no force feedback for (docs/controllers.md
+/// "Rumble").
+#[cfg(target_os = "linux")]
+pub mod evdev;
 #[cfg(not(target_os = "ios"))]
 pub mod haptics;
 #[cfg(target_os = "ios")]
@@ -43,9 +47,9 @@ pub const OUTPUT_SWITCH: &str = "HORIZON_CONTROLLER_OUTPUT";
 
 /// Whether the game may open a pad to write to it. `HORIZON_CONTROLLER_OUTPUT=0` says no: both
 /// links ([`Link`], [`xbox::Link`]) stay closed, so no HID handle to a DualSense, an Xbox One pad
-/// or a DualShock 4 is opened and this crate writes nothing to one. It is only this crate's own
-/// output: gilrs keeps reading the pads, and the game still plays vibration through gilrs' force
-/// feedback, which the Vibration option turns off (docs/controllers.md "Input layer").
+/// or a DualShock 4 is opened and this crate writes nothing to one, nor to a Linux event device
+/// (`evdev`). It is only this crate's own output: gilrs keeps reading the pads, and the game still
+/// plays vibration through gilrs' force feedback, which the Vibration option turns off (docs/controllers.md "Input layer").
 pub fn output_allowed() -> bool {
     !output_off(std::env::var_os(OUTPUT_SWITCH).as_deref())
 }

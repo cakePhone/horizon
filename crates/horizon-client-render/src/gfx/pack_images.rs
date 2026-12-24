@@ -617,10 +617,7 @@ impl Dump {
             return;
         };
         buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        let _ = device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
+        let _ = super::gpu_wait::wait(device, None, None);
         let Ok(data) = buffer.slice(..).get_mapped_range() else {
             return;
         };

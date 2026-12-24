@@ -1425,7 +1425,7 @@ mod level { pub trait LevelAccess { fn block_state(&self,pos:crate::BlockPos)->c
         let index = directory.join("index.rs");
         std::fs::write(
             &index,
-            include_str!("../../horizon-client/src/game/modding/api_values/block_state.rs"),
+            include_str!("../../horizon-gameplay/src/api_values/block_state.rs"),
         )
         .unwrap();
         for (name, methods, success) in [
@@ -1451,7 +1451,7 @@ mod level { pub trait LevelAccess { fn block_state(&self,pos:crate::BlockPos)->c
             let proof = include_str!("../tests/fixtures/level_read.rs")
                 .replace("/* READ_IMPLS */", &methods);
             let fixture = include_str!("../tests/fixtures/hook_index.rs")
-                .replace("INDEX_PATH", index.to_str().unwrap())
+                .replace("INDEX_PATH", &index.to_str().unwrap().replace('\\', "/"))
                 .replace(
                     "pub fn run() {",
                     &format!("{proof}\npub fn original_index_proof() {{"),
@@ -1504,7 +1504,7 @@ mod level { pub trait LevelAccess { fn block_state(&self,pos:crate::BlockPos)->c
         let directory = root.join("target/hook-index-proof");
         std::fs::create_dir_all(&directory).unwrap();
         let production = std::fs::read_to_string(
-            root.join("crates/horizon-client/src/game/modding/api_values/block_state.rs"),
+            root.join("crates/horizon-gameplay/src/api_values/block_state.rs"),
         )
         .unwrap();
         let fixture = include_str!("../tests/fixtures/hook_index.rs");
@@ -1526,7 +1526,7 @@ mod level { pub trait LevelAccess { fn block_state(&self,pos:crate::BlockPos)->c
             let source = directory.join(format!("{name}.rs"));
             std::fs::write(
                 &source,
-                fixture.replace("INDEX_PATH", index.to_str().unwrap()),
+                fixture.replace("INDEX_PATH", &index.to_str().unwrap().replace('\\', "/")),
             )
             .unwrap();
             let binary = directory.join(name);
@@ -1615,9 +1615,9 @@ mod level { pub trait LevelAccess { fn block_state(&self,pos:crate::BlockPos)->c
             &index,
             // Count actual scalar crossings as well as collection conversions. The
             // routing helper itself must not trigger this conversion observer.
-            include_str!("../../horizon-client/src/game/modding/api_values/block_state.rs").replace(
-                "pub(crate) fn to_api(&self, state: BlockStateId) -> Result<BlockState, BlockStateError> {",
-                "pub(crate) fn to_api(&self, state: BlockStateId) -> Result<BlockState, BlockStateError> { crate::CONVERSIONS.fetch_add(1, crate::Ordering::Relaxed);",
+            include_str!("../../horizon-gameplay/src/api_values/block_state.rs").replace(
+                "pub fn to_api(&self, state: BlockStateId) -> Result<BlockState, BlockStateError> {",
+                "pub fn to_api(&self, state: BlockStateId) -> Result<BlockState, BlockStateError> { crate::CONVERSIONS.fetch_add(1, crate::Ordering::Relaxed);",
             ),
         )
         .unwrap();
@@ -1631,7 +1631,7 @@ mod level { pub trait LevelAccess { fn block_state(&self,pos:crate::BlockPos)->c
             let source = directory.join(format!("{name}.rs"));
             let binary = directory.join(name);
             let mut fixture = include_str!("../tests/fixtures/block_routing.rs")
-                .replace("INDEX_PATH", index.to_str().unwrap())
+                .replace("INDEX_PATH", &index.to_str().unwrap().replace('\\', "/"))
                 .replace("FIRE_BODY", &body);
             if name == "global_listener" {
                 fixture = fixture.replace("fn main()", "fn routing_main()");

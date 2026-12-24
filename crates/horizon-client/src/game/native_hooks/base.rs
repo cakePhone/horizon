@@ -867,6 +867,12 @@ impl Game<'_> {
     ) {
         self.fire_compute_fov(partial, camera, degrees);
     }
+    /// First-person hand field of view, after normal calculation and before its projection is
+    /// made. The world's field of view is `compute_fov`. Not called without a local player.
+    /// Only finite values in 1..=179 degrees replace the computed FOV.
+    pub(in crate::game) fn native_compute_hand_fov(&self, partial: f32, degrees: &mut f32) {
+        self.fire_compute_hand_fov(partial, degrees);
+    }
     /// The zoom a native mod asks for, applied while playing (the spyglass's
     /// own view wins): set `zoom` when it is none yet.
     pub(in crate::game) fn native_zoom(&self, zoom: &mut Option<mod_api::Zoom>) {

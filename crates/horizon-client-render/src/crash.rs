@@ -983,6 +983,19 @@ pub fn install(home: PathBuf, side: &'static str) {
     }));
 }
 
+/// Ends the game with `message` without unwinding the caller, whose values can't be dropped
+/// any more (a surface whose GPU never answers would panic again, which aborts before the world
+/// is saved). It panics on a worker thread instead: the hook (`install`) saves the report and
+/// the world, and exits with code 101. Returns only where no such hook is installed.
+pub fn end_from_worker(message: String) {
+    let worker = std::thread::Builder::new()
+        .name("horizon-worker-fatal".into())
+        .spawn(move || panic!("{message}"));
+    if let Ok(worker) = worker {
+        let _ = worker.join();
+    }
+}
+
 /// Vanilla's debug crash (`key.debug.crash` held for ten seconds): the error `main` gets back,
 /// with the stack where it was raised.
 #[derive(Debug)]

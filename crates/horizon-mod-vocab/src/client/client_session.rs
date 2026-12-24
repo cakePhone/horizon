@@ -143,6 +143,24 @@ impl ClientTabListEntry {
     }
 }
 
+/// One player `tab_list_players` may move or take out of the Tab overlay.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct TabListPlayer {
+    /// The player as `client_tab_list` tells of them.
+    pub player: ClientTabListEntry,
+    /// Their scoreboard team's name; `None` without a team.
+    pub team: Option<String>,
+}
+
+impl TabListPlayer {
+    /// A player from their entry and team.
+    pub fn new(player: ClientTabListEntry, team: Option<String>) -> Self {
+        Self { player, team }
+    }
+}
+
 /// The locator bar's tracked waypoints (`ClientWaypointManager`), read with
 /// `ClientSession::client_waypoints`: what this client has been sent, changing as the server
 /// tracks and untracks waypoints.

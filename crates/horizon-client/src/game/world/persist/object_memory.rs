@@ -301,6 +301,7 @@ impl Game<'_> {
                 on_ground: entity_nbt::flag(&tag, "OnGround"),
                 support: Default::default(),
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: horizon_client::falling_block::Damage::from_nbt(
                     &tag,
                     self.res.behaviours().is_anvil_tag(state),

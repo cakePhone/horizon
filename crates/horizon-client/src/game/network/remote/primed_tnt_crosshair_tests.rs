@@ -554,6 +554,7 @@ fn spawn_test_falling_block(
         drop_item: false,
         fall_distance: 0.0,
         stuck: Vec3::ZERO,
+        touched_water: false,
         damage: Default::default(),
         saved: None,
         size_answer: None,

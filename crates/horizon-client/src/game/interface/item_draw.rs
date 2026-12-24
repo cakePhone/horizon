@@ -491,14 +491,7 @@ impl Game<'_> {
     }
     /// HDR `(tier, light)` pair for `item` when `hdr_on` reflects whether HDR output is active.
     pub(super) fn item_hdr(&self, item: &str, hdr_on: bool) -> (u8, u8) {
-        let lum = self.luminance();
-        let level = lum.of(item);
-        if level == 0 {
-            return (0, 0);
-        }
-        let tier = lum.hdr_tier(item);
-        let hdr_light = if tier > 0 && hdr_on { level } else { 0 };
-        (tier, hdr_light)
+        self.luminance().item_hdr(item, hdr_on)
     }
     fn level_state_now(&self, dimension: &'static str) -> LevelState {
         let sky = self
@@ -866,11 +859,7 @@ impl Game<'_> {
         let mut frame = self.skin_frame.borrow_mut();
         let mark = frame.mark();
         let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-        let sink = (
-            item_hdr_light_level(hdr_light, light),
-            (hdr_light == 0).then_some(lights),
-            hdr_tier,
-        );
+        let sink = horizon_client::mobs::held::sink((hdr_tier, hdr_light), light, lights);
         if !state.submit_skinned_poses(
             &self.pack.item_renderer,
             &self.gui.atlas.sprites,
@@ -880,6 +869,57 @@ impl Game<'_> {
         ) {
             return None;
         }
+        Some((mark, skin.bounds))
+    }
+    /// The stack of `item` with no damage or components in `display`, resolved once a frame:
+    /// hundreds of entities show the same one. `None` for one that has to be resolved per owner.
+    pub(super) fn plain_item<'m>(
+        &self,
+        items: &'m mut PlainItems,
+        item: &Arc<str>,
+        display: DisplayContext,
+        hdr_on: bool,
+    ) -> Option<&'m mut PlainItem> {
+        use std::collections::hash_map::Entry;
+        match items.entry(item.clone()) {
+            Entry::Occupied(known) => Some(known.into_mut()),
+            Entry::Vacant(new) => {
+                let renderer = &self.pack.item_renderer;
+                Some(new.insert(PlainItem {
+                    cached: renderer.resolve_static(item, display)?,
+                    hdr: self.item_hdr(item, hdr_on),
+                    id: renderer.item_id(item),
+                    plan: None,
+                }))
+            }
+        }
+    }
+    /// [`Self::submit_item_skinned_hdr`] of a [`Self::plain_item`].
+    pub(super) fn submit_plain_item_skinned(
+        &self,
+        (state, hdr, plan): (&ItemRenderState, (u8, u8), &mut Plan),
+        poses: &[glam::Mat4],
+        light: u32,
+        lights: (glam::Vec3, glam::Vec3),
+    ) -> Option<((usize, usize, u32), Option<(glam::Vec3, glam::Vec3)>)> {
+        // A pack's `core/item` draws only quads posed on the CPU (`WorldSink` tags them).
+        if self.gui.atlas.core_models().item {
+            return None;
+        }
+        let mut models = self.skin_models.borrow_mut();
+        let mut frame = self.skin_frame.borrow_mut();
+        let mark = frame.mark();
+        let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
+        let (hdr_tier, hdr_light) = hdr;
+        let plan = plan.get_or_insert_with(|| {
+            state.skin_plan(&self.pack.item_renderer, &self.gui.atlas.sprites, &mut skin)
+        });
+        let sink = (
+            item_hdr_light_level(hdr_light, light),
+            (hdr_light == 0).then_some(lights),
+            hdr_tier,
+        );
+        plan.as_ref()?.emit(poses, sink, &mut skin);
         Some((mark, skin.bounds))
     }
     /// One pose of [`Self::submit_item_skinned`] into an entity's open
@@ -933,14 +973,10 @@ impl Game<'_> {
         camera: glam::DVec3,
         alpha: f64,
         layers: &'a mut Vec<horizon_client::item_render::LayerRender>,
-    ) -> impl FnMut(
-        &horizon_client::entities::ItemEntity,
-        &mut Vec<Vertex>,
-        &mut Option<item_render::StaticDisplayCache<'a>>,
-    ) + 'a {
+    ) -> impl FnMut(&horizon_client::entities::ItemEntity, &mut Vec<Vertex>) + 'a {
         let renderer = super::native_entity_renderers::item_renderer();
         let mut draw = self.item_entity_geometry(camera, layers, renderer);
-        move |item, out, cache| {
+        move |item, out| {
             let (p, q) = (item.previous, item.position);
             let at = [
                 p.x + (q.x - p.x) * alpha,
@@ -955,7 +991,6 @@ impl Game<'_> {
                     entity: true,
                 },
                 out,
-                cache,
             );
         }
     }
@@ -1049,12 +1084,8 @@ impl Game<'_> {
         if taken.peek().is_some() {
             let mut layers = Vec::new();
             let mut draw = self.item_entity_geometry(camera, &mut layers, None);
-            let mut cache = self
-                .pack
-                .item_renderer
-                .static_cache_for(DisplayContext::Ground);
             for item in taken {
-                draw(item, out, &mut cache);
+                draw(item, out);
             }
         }
     }
@@ -1066,11 +1097,7 @@ impl Game<'_> {
         renderer: Option<
             Arc<super::native_entity_renderers::Resolved<dyn mod_api::EntityRenderer>>,
         >,
-    ) -> impl FnMut(
-        ItemEntityDraw<'_>,
-        &mut Vec<Vertex>,
-        &mut Option<item_render::StaticDisplayCache<'a>>,
-    ) + 'a {
+    ) -> impl FnMut(ItemEntityDraw<'_>, &mut Vec<Vertex>) + 'a {
         // Entity.shouldRenderAtSqrDistance for the item's 0.25 box: 16 blocks
         // times the view scale (32 at render distance 16), from its current
         // position. A pickup particle is not an entity and keeps 64 blocks.
@@ -1079,14 +1106,14 @@ impl Game<'_> {
         let skinning = self.skinning();
         let lights = diffuse_lights(self.dim == Dim::Nether);
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
+        let mut plain_items = PlainItems::default();
         move |ItemEntityDraw {
                   item,
                   at,
                   partial,
                   entity,
               },
-              out,
-              static_cache| {
+              out| {
             let entity_start = out.len();
             self.mark_entity(out.len(), "minecraft:item");
             self.mark_motion(entity_start, (2 << 32) | u64::from(item.id));
@@ -1216,19 +1243,23 @@ impl Game<'_> {
             let plain =
                 item.stack.count > 0 && item.stack.damage == 0 && item.stack.data().is_none();
             let mut dynamic_state: Option<ItemRenderState> = None;
-            let (state, (lo, hi), hdr) = if plain
-                && let Some(cached) = static_cache
-                    .as_mut()
-                    .and_then(|cache| cache.get(&item.stack.item))
-            {
+            let mut plain_item = plain
+                .then(|| {
+                    self.plain_item(
+                        &mut plain_items,
+                        &item.stack.item,
+                        DisplayContext::Ground,
+                        hdr_on,
+                    )
+                })
+                .flatten()
+                // Apart, so that the state stays borrowed while a draw fills the plan.
+                .map(|kind| (&kind.cached, kind.hdr, kind.id, &mut kind.plan));
+            let (state, (lo, hi), hdr) = if let Some((cached, hdr, ..)) = &plain_item {
                 if cached.state.is_empty() {
                     return;
                 }
-                (
-                    &cached.state,
-                    cached.bounding_box,
-                    self.item_hdr(&item.stack.item, hdr_on),
-                )
+                (&cached.state, cached.bounding_box, *hdr)
             } else {
                 // `extractItemGroupRenderState`: GROUND, seeded by the entity id.
                 let owner = owner_at([q.x, q.y, q.z], 0.0, "minecraft:item");
@@ -1279,8 +1310,11 @@ impl Game<'_> {
                     q.z.floor() as i32,
                 ))
             };
-            let seed = i64::from(self.pack.item_renderer.item_id(&item.stack.item))
-                + i64::from(item.stack.damage);
+            let id = match &plain_item {
+                Some(kind) => kind.2,
+                None => self.pack.item_renderer.item_id(&item.stack.item),
+            };
+            let seed = i64::from(id) + i64::from(item.stack.damage);
             let (copy_buf, copy_len) = item_render::cluster_poses_stack(
                 pose,
                 item_render::rendered_amount(item.stack.count),
@@ -1333,7 +1367,12 @@ impl Game<'_> {
             let outline = self.thing_outline(item.id, "minecraft:item");
             // Posed on the GPU when every layer can be, its silhouette too when it glows.
             let skinned = skinning
-                .then(|| self.submit_item_skinned_hdr(state, hdr, copies, packed, lights))
+                .then(|| match &mut plain_item {
+                    Some((_, _, _, plan)) => {
+                        self.submit_plain_item_skinned((state, hdr, plan), copies, packed, lights)
+                    }
+                    None => self.submit_item_skinned_hdr(state, hdr, copies, packed, lights),
+                })
                 .flatten();
             if skinned.is_none() {
                 for &copy in copies {
@@ -1360,6 +1399,28 @@ impl Game<'_> {
         }
     }
 }
+/// `None` until a GPU draw asks; `Some(None)` when the item can't take that path.
+pub(super) type Plan = Option<Option<item_render::SkinPlan>>;
+
+/// [`Game::plain_item`]'s answer for an item.
+pub(super) struct PlainItem {
+    pub(super) cached: Arc<item_render::CachedStaticItem>,
+    pub(super) hdr: (u8, u8),
+    id: i32,
+    plan: Plan,
+}
+impl PlainItem {
+    /// The state and its HDR pair, apart from the plan, so that the state stays borrowed
+    /// while a draw fills it.
+    pub(super) fn draw_parts(
+        &mut self,
+    ) -> (&Arc<item_render::CachedStaticItem>, (u8, u8), &mut Plan) {
+        (&self.cached, self.hdr, &mut self.plan)
+    }
+}
+/// A frame's [`PlainItem`]s, by item.
+pub(super) type PlainItems = horizon_client::fast_hash::FxHashMap<Arc<str>, PlainItem>;
+
 /// A dropped item's own part of its render state.
 fn item_render_state(
     item: &horizon_client::entities::ItemEntity,
@@ -1399,8 +1460,7 @@ fn item_hdr_light(state: &ItemRenderState, light: u32) -> u32 {
 }
 
 fn item_hdr_light_level(hdr_light: u8, light: u32) -> u32 {
-    let block = ((light >> 8) & 0xff).max(u32::from(hdr_light) * 16);
-    (light & !0xff00) | block << 8
+    horizon_client::mobs::held::item_hdr_light_level(hdr_light, light)
 }
 
 #[cfg(test)]

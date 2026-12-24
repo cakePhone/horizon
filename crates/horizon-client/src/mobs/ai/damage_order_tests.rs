@@ -390,12 +390,16 @@ fn walk_powder_snow_outlasts_a_cactus_teleport_and_freezes_across_a_move() {
                 "cactus hurt should teleport enderman for some seed"
             );
 
-            let mut z = mob_with_seed(types, 2, "minecraft:zombie", Vec3::new(3.5, 64.0, 0.5), 0);
-            z.previous = Vec3::new(0.5, 64.0, 0.5);
+            // Not a zombie, which is `#immune_to_freezing` since 26.4.
+            let mut pig = mob_with_seed(types, 2, "minecraft:pig", Vec3::new(3.5, 64.0, 0.5), 0);
+            pig.previous = Vec3::new(0.5, 64.0, 0.5);
             let mut level = crate::health::TestLevel::new(0);
-            walk_and_freeze(&mut z, w, &mut level.level(), &mut Vec::new());
-            assert!(z.in_powder_snow, "crossing powder snow sets in_powder_snow");
-            assert_eq!(z.ticks_frozen, 1, "crossing powder snow freezes by 1");
+            walk_and_freeze(&mut pig, w, &mut level.level(), &mut Vec::new());
+            assert!(
+                pig.in_powder_snow,
+                "crossing powder snow sets in_powder_snow"
+            );
+            assert_eq!(pig.ticks_frozen, 1, "crossing powder snow freezes by 1");
         },
     );
     assert!(ran, "vanilla data is missing");

@@ -334,6 +334,8 @@
   "Horizon Preset": "Horizon Preset",
   "LOD Distance": "LOD Distance",
   "Far Detail": "Far Detail",
+  "LOD Disk Cache": "LOD Disk Cache",
+  "Disk space per dimension for distant terrain, from the next world load.": "Disk space per dimension for distant terrain, from the next world load.",
   "Cave Culling": "Cave Culling",
   "GPU Culling": "GPU Culling",
   "Entity Culling": "Entity Culling",

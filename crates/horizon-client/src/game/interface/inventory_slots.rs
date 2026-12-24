@@ -355,7 +355,25 @@ impl Game<'_> {
     /// `AbstractContainerScreen.extractSlotHighlightFront`: the 24 x 24
     /// `container/slot_highlight_back` sprite behind the slot at `x`, `y` (its
     /// 16 x 16 item box), the `_front` one over its item.
-    pub(super) fn draw_slot_highlight(&self, batch: &mut HudBatch, front: bool, x: f32, y: f32) {
+    /// `slot` is the menu and index mods are told (`slot_highlight_draw`); None for a
+    /// highlight that is no slot's.
+    pub(super) fn draw_slot_highlight(
+        &self,
+        batch: &mut HudBatch,
+        front: bool,
+        x: f32,
+        y: f32,
+        slot: Option<(&str, i32)>,
+    ) {
+        if let Some((menu, index)) = slot {
+            let (left, top) = (x as i32, y as i32);
+            let bounds = [left, top, left + 16, top + 16];
+            let mut canceled = false;
+            self.native_slot_highlight_draw(menu, index, bounds, front, batch, &mut canceled);
+            if canceled {
+                return;
+            }
+        }
         let sprite = if front {
             "gui/sprites/container/slot_highlight_front"
         } else {
@@ -371,6 +389,16 @@ impl Game<'_> {
             24.0,
             u32::MAX,
         );
+    }
+    /// The open menu's type and `slot`'s index in it, as `slot_highlight_draw` tells them.
+    pub(super) fn highlighted_slot(&self, slot: usize) -> (&str, i32) {
+        let menu = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.menu.as_ref())
+            .map_or("inventory", |entry| entry.1.as_str());
+        let index = Self::menu_slot_index(menu, slot).map_or(-1, |index| index as i32);
+        (menu, index)
     }
     /// The highlight of the slot under the cursor, for the screens whose
     /// slots all sit in `slot_at`'s grid. `Slot.isHighlightable` is false
@@ -389,7 +417,8 @@ impl Game<'_> {
             return;
         }
         let (sx, sy) = self.slot_position(slot);
-        self.draw_slot_highlight(batch, front, ox + sx, oy + sy);
+        let id = Some(self.highlighted_slot(slot));
+        self.draw_slot_highlight(batch, front, ox + sx, oy + sy, id);
     }
     pub(super) fn slot_mut(&mut self, i: usize) -> &mut Option<ItemStack> {
         if i >= mount_menu::SADDLE {
@@ -512,7 +541,8 @@ impl Game<'_> {
                     oy + sy - 1.0,
                 );
                 if hovered_extra == Some(i) {
-                    self.draw_slot_highlight(batch, false, ox + sx, oy + sy);
+                    let id = Some(self.highlighted_slot(i));
+                    self.draw_slot_highlight(batch, false, ox + sx, oy + sy, id);
                 }
             }
             if let Some(extra) = self.inventory_extra_slot(i)

@@ -811,6 +811,7 @@ horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::on_batch_fi
 horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::on_batch_start  #27203
 horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::on_batch_start_at  #27203
 horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::started  #27203
+horizon_client_lib::item_render::static_cache::StaticDisplayCache  #27387
 horizon_client::game::native_hooks::client_chat_receive_game  #27289
 horizon_client::game::native_hooks::client_chat_receive_game::Game<'_>::native_client_chat_receive_game  #27289
 horizon_client::game::native_hooks::client_chat_receive_overlay  #27289
@@ -896,3 +897,8 @@ horizon_client::game::commands::pregen::PregenTask::running_for  #18047
 horizon_client::game::commands::pregen::REPORT_EVERY  #18047
 horizon_client::game::commands::pregen::STALL  #18047
 horizon_client::game::commands::pregen::duration  #18047
+# What a perched dragon shrugs off goes by the damage type, so a hit carries no projectile and borrows nothing.
+horizon_client::game::dragon::DragonHitOrigin<'_>::direct  #27644
+horizon_client::game::dragon::DragonHitOrigin<'_>::entity_id  #27644
+horizon_client::game::dragon::DragonHitOrigin<'_>::from  #27644
+horizon_client::game::dragon::DragonHitOrigin<'_>::invulnerability_checked  #27644

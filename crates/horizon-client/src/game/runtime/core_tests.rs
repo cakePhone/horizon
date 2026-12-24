@@ -707,6 +707,7 @@ fn a_falling_block_keeps_its_model_offset() {
         drop_item: true,
         fall_distance: 0.0,
         stuck: Vec3::ZERO,
+        touched_water: false,
         damage: horizon_client::falling_block::Damage::default(),
         saved: None,
         size_answer: None,

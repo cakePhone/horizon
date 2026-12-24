@@ -1,7 +1,7 @@
 //! An offscreen capture queues copies in submission order. The GPU and writer
 //! can each hold a few frames while the render thread prepares the next one.
 
-use super::{GpuChecks, Renderer, Result, copy_frame_into, drawable_size, padded_row};
+use super::{GpuChecks, Renderer, Result, copy_frame_into, drawable_size, gpu_wait, padded_row};
 use std::{
     io,
     sync::{
@@ -90,11 +90,7 @@ impl Readbacks {
                     slice.map_async(wgpu::MapMode::Read, move |status| {
                         let _ = mapped.try_send(status);
                     });
-                    device
-                        .poll(wgpu::PollType::Wait {
-                            submission_index: copy.submission,
-                            timeout: Some(Duration::from_secs(10)),
-                        })
+                    gpu_wait::wait(&device, copy.submission, Some(Duration::from_secs(10)))
                         .map_err(|e| io::Error::other(e.to_string()))?;
                     result
                         .recv_timeout(Duration::from_secs(10))

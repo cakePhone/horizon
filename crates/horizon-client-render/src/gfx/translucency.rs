@@ -1038,4 +1038,16 @@ mod tests {
         assert!(!empty.is_coplanar());
         assert!(!super::super::needs_sorted_indices(0, &empty));
     }
+
+    /// Coplanar water draws its indices from the page sorted sections bind, so that the two
+    /// kinds share a multi-draw.
+    #[test]
+    fn a_section_without_sorted_indices_draws_the_shared_copy_where_it_fits() {
+        use super::super::{SHARED_QUADS, UNSORTED_TRANSLUCENT_INDEX, unsorted_indices};
+        let shared = Some((2, 640));
+        assert_eq!(unsorted_indices(256, shared), (2, 640));
+        let sequential = (UNSORTED_TRANSLUCENT_INDEX, 0);
+        assert_eq!(unsorted_indices(SHARED_QUADS + 1, shared), sequential);
+        assert_eq!(unsorted_indices(256, None), sequential);
+    }
 }

@@ -1800,6 +1800,7 @@ impl Game<'_> {
                     let first_tick = self.carts[i].first_tick_now;
                     self.cart_fire_tick(id, i);
                     self.cart_cactus_tick(id, i);
+                    self.cart_rider_falls(id, i);
                     self.cart_lava_tick(id, i, first_tick);
                 }
             }
@@ -4003,3 +4004,7 @@ mod cart_cost_bench;
 #[cfg(test)]
 #[path = "minecarts/minecart_riders_tests.rs"]
 mod minecart_riders_tests;
+
+#[cfg(test)]
+#[path = "minecarts/rider_fall_tests.rs"]
+mod rider_fall_tests;

@@ -922,7 +922,7 @@ fn packed_corner_shift_div_255_and_axis_unpack_are_bit_exact() {
     for g in 0u32..=255 {
         for ch in 0u32..=255 {
             let x = g * ch;
-            let fast = (x + 1 + (x >> 8)) >> 8;
+            let fast = ((x + 1) * 257) >> 16;
             assert_eq!(fast, x / 255, "g={g} ch={ch}");
         }
     }

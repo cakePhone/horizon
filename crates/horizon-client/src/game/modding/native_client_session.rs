@@ -70,6 +70,33 @@ impl Game<'_> {
         ))
     }
 
+    /// Ask `tab_list_players` who the overlay lists. The answer is written back as list orders,
+    /// so the rows, faces and narration sort to it.
+    pub(in crate::game) fn modded_tab_players(
+        &self,
+        players: &mut Vec<horizon_client::tab_list::TabPlayer>,
+    ) {
+        if !mod_api::__private::listened(mod_api::HookId::TabListPlayers) {
+            return;
+        }
+        let board = &self.score.board;
+        let mut entries: Vec<_> = horizon_client::tab_list::ordered_players(players, board)
+            .into_iter()
+            .map(|p| {
+                let team = board.players_team(&p.name).map(|t| t.name.clone());
+                mod_api::TabListPlayer::new(tab_list_entry(p, board), team)
+            })
+            .collect();
+        self.native_tab_list_players(&mut entries);
+        let mut listed: std::collections::HashMap<_, _> =
+            players.drain(..).map(|p| (p.uuid, p)).collect();
+        players.extend(entries.iter().filter_map(|e| listed.remove(&e.player.uuid)));
+        let count = players.len() as i32;
+        for (at, p) in players.iter_mut().enumerate() {
+            p.list_order = count - at as i32;
+        }
+    }
+
     /// The locator bar's tracked waypoints ([`waypoints`]); None outside a logged-in
     /// client world.
     pub(super) fn native_client_waypoints(&self) -> Option<mod_api::ClientWaypoints> {
@@ -865,6 +892,28 @@ fn dialog_view(dialog: &horizon_client::dialog::Dialog) -> mod_api::ClientDialog
     mod_api::ClientDialogView::new(text(&dialog.title), body, inputs, buttons)
 }
 
+/// A text too deep for the API reads as its plain words rather than dropping the entry.
+fn api_text(text: &horizon_client::text::Text) -> mod_api::Text {
+    use super::api_values::TryIntoApi;
+    text.try_into_api()
+        .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
+}
+
+/// One listed player as mods are told of them.
+fn tab_list_entry(
+    p: &horizon_client::tab_list::TabPlayer,
+    board: &horizon_client::scoreboard::Scoreboard,
+) -> mod_api::ClientTabListEntry {
+    mod_api::ClientTabListEntry::new(
+        p.name.clone(),
+        p.uuid,
+        // `GameType.byId`: an id it lacks is survival.
+        mod_api::GameMode::from_id(p.game_mode).unwrap_or(mod_api::GameMode::Survival),
+        p.latency,
+        api_text(&horizon_client::tab_list::name_for_display(p, board)),
+    )
+}
+
 /// `PlayerTabOverlay`'s list: the overlay's own order and cap (`tab_list::sorted_players`) and
 /// names (`tab_list::name_for_display`), so the read cannot drift from what is drawn.
 fn tab_list(
@@ -873,25 +922,11 @@ fn tab_list(
     header: Option<&horizon_client::text::Text>,
     footer: Option<&horizon_client::text::Text>,
 ) -> mod_api::ClientTabList {
-    use super::api_values::TryIntoApi;
-    use horizon_client::tab_list::{name_for_display, sorted_players};
-    // A text too deep for the API reads as its plain words rather than dropping the entry.
-    let text = |text: &horizon_client::text::Text| {
-        text.try_into_api()
-            .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
-    };
+    use horizon_client::tab_list::sorted_players;
+    let text = api_text;
     let entries = sorted_players(players, board)
         .into_iter()
-        .map(|p| {
-            mod_api::ClientTabListEntry::new(
-                p.name.clone(),
-                p.uuid,
-                // `GameType.byId`: an id it lacks is survival.
-                mod_api::GameMode::from_id(p.game_mode).unwrap_or(mod_api::GameMode::Survival),
-                p.latency,
-                text(&name_for_display(p, board)),
-            )
-        })
+        .map(|p| tab_list_entry(p, board))
         .collect();
     mod_api::ClientTabList::new(entries, header.map(text), footer.map(text))
 }

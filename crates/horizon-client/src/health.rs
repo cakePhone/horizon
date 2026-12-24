@@ -1048,6 +1048,9 @@ pub struct PlayerHealth {
     pub indicated_dir: Option<f32>,
     pub dead: bool,
     pub sync_velocity: bool,
+    /// A damage hook wrote the velocity since a server player's turn began (`apply_hit_writes`):
+    /// that write is what the turn travels with and tells the client.
+    pub velocity_written: bool,
     pub game_time: i64,
     pub tick_count: i32,
     /// A death-protection item (totem) is in either hand.
@@ -1112,6 +1115,7 @@ impl PlayerHealth {
             indicated_dir: None,
             dead: false,
             sync_velocity: false,
+            velocity_written: false,
             game_time: 0,
             tick_count: 0,
             totem_ready: false,
@@ -1611,7 +1615,7 @@ impl PlayerMotion {
             self.wake_pending = true;
         }
         // The two halves of a hit may run on levels of their own: take each one's writes.
-        self.apply_hit_writes(level.take_hit_writes());
+        self.apply_hit_writes(level);
         Ok(result)
     }
     /// Whether `set_health(value, false)` would change nothing: the health already holds exactly `value`

@@ -90,7 +90,7 @@ pub(in crate::gfx) fn written_quad_indices(
     buffer
 }
 
-fn quad_index_data(quads: u32) -> Vec<u32> {
+pub(in crate::gfx) fn quad_index_data(quads: u32) -> Vec<u32> {
     (0..quads)
         .flat_map(|q| {
             let b = q * 4;

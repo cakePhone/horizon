@@ -1,4 +1,5 @@
 use super::*;
+use horizon_client::projectiles::ProjectileKind;
 
 #[test]
 #[ignore = "daily"]
@@ -851,46 +852,108 @@ fn a_melee_hit_knocks_a_flying_dragon_and_not_a_perched_one() {
     assert_eq!(flying.velocity, pushed);
 }
 
+/// What a damage hook writes to the dragon's own velocity comes before the hit's knockback, as on
+/// a mob, and stays when the hook cancels the hit. A write to anyone else is left to the game.
+#[test]
+fn a_hooks_push_comes_before_the_dragons_knockback() {
+    use horizon_client::health::{
+        DamageContainer, DamageHooks, DamageLevel, HitWrite, Hurting, Victim,
+    };
+    fn push(level: &DamageLevel<'_>, entity: u32, delta: [f64; 3]) {
+        let entity = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), entity);
+        level.queue_hit_write(HitWrite::Push { entity, delta });
+    }
+    fn incoming(
+        level: DamageLevel<'_>,
+        hurting: Hurting<'_>,
+        _: Victim,
+        _: &mut DamageContainer,
+    ) -> bool {
+        let Hurting::Dragon(id, _) = hurting else {
+            panic!("only a dragon is hurt here");
+        };
+        push(&level, id as u32, [0.5, 0.25, -0.5]);
+        push(&level, 7, [1.0, 0.0, 0.0]);
+        id == 9101
+    }
+    fn post(level: DamageLevel<'_>, _: Hurting<'_>, _: &DamageContainer) {
+        push(&level, 9100, [0.0, 0.0, 2.0]);
+    }
+    let hooks = DamageHooks {
+        incoming: Some(incoming),
+        post: Some(post),
+        ..DamageHooks::NONE
+    };
+    let mut test_level = horizon_client::health::TestLevel::with_hooks(0, hooks);
+    let level = &mut test_level.level();
+    let from = Vec3::new(3.0, 70.0, 4.0);
+    let power = f64::from(0.4_f32);
+    for (id, full, velocity) in [
+        // The first push is halved with the rest and knocked back; the last one is not.
+        (
+            9100,
+            true,
+            Vec3::new(0.75 - 0.6 * power, 0.75, 0.25 - 0.8 * power + 2.0),
+        ),
+        (9101, false, Vec3::new(1.5, 0.75, 0.5)),
+    ] {
+        let mut d = dragon_as(id);
+        d.velocity = Vec3::new(1.0, 0.5, 1.0);
+        assert_eq!(
+            d.hurt_from(level, 0, 9.0, HIT, false, Some(from), false),
+            Hurt::Landed { full }
+        );
+        assert_eq!(d.velocity, velocity);
+        let left = level.take_hit_writes();
+        assert!(
+            matches!(left[..], [HitWrite::Push { entity, .. }] if entity.id() == 7),
+            "{left:?}"
+        );
+    }
+}
+
 #[test]
 fn a_part_refuses_fire() {
     let mut test_level = horizon_client::health::TestLevel::new(0);
     let level = &mut test_level.level();
     // EnderDragonPart.hurtServer: the dragon is fire immune, so a
     // fireball's hit is refused on the head and on the other parts.
-    let large = ProjectileKind::LargeFireball { power: 1 };
     for part in [0, 2] {
         let mut d = dragon(flying());
-        let hurt = d.hurt_part(level, part, 6.0, HIT, DamageKind::Fireball, Some(&large));
+        let hurt = d.hurt_part(level, part, 6.0, HIT, DamageKind::Fireball);
         assert_eq!(hurt, Hurt::Refused);
         assert_eq!(d.health, MAX_HEALTH);
     }
-    let small = ProjectileKind::SmallFireball;
     let mut d = dragon(flying());
-    let hurt = d.hurt_part(level, 0, 5.0, HIT, DamageKind::Fireball, Some(&small));
+    let hurt = d.hurt_part(level, 0, 5.0, HIT, DamageKind::Fireball);
     assert_eq!(hurt, Hurt::Refused);
     assert_eq!(d.health, MAX_HEALTH);
 }
 
+/// 26.4.1 `AbstractDragonSittingPhase.onHurt` goes by `#cannot_hurt_perching_ender_dragon`: arrows,
+/// tridents, thrown things and every wind charge, whoever shot it. A fist still lands.
 #[test]
-fn a_perched_dragon_shrugs_a_players_wind_charge_off() {
+fn a_perched_dragon_shrugs_off_the_damage_types_of_the_tag() {
     let mut test_level = horizon_client::health::TestLevel::new(0);
     let level = &mut test_level.level();
-    // AbstractDragonSittingPhase.onHurt: a direct WindCharge does
-    // nothing, a breeze's BreezeWindCharge is not one.
-    let charge = ProjectileKind::WindCharge;
+    for kind in [
+        DamageKind::Arrow,
+        DamageKind::Trident,
+        DamageKind::Thrown,
+        DamageKind::WindCharge,
+    ] {
+        let mut d = dragon(Phase::Scanning { time: 0 });
+        assert_eq!(d.hurt_part(level, 0, 1.0, HIT, kind), Hurt::Shrugged);
+        assert_eq!(d.health, MAX_HEALTH, "{kind:?}");
+        // In flight each of them lands.
+        let mut d = dragon(flying());
+        let hurt = d.hurt_part(level, 0, 1.0, HIT, kind);
+        assert_eq!(hurt, Hurt::Landed { full: true });
+        assert_eq!(d.health, MAX_HEALTH - 1.0, "{kind:?}");
+    }
     let mut d = dragon(Phase::Scanning { time: 0 });
-    let hurt = d.hurt_part(level, 0, 1.0, HIT, DamageKind::WindCharge, Some(&charge));
-    assert_eq!(hurt, Hurt::Shrugged);
-    assert_eq!(d.health, MAX_HEALTH);
-    let breeze = ProjectileKind::BreezeWindCharge;
-    let hurt = d.hurt_part(level, 0, 1.0, HIT, DamageKind::WindCharge, Some(&breeze));
+    let hurt = d.hurt_part(level, 0, 1.0, HIT, DamageKind::PlayerAttack);
     assert_eq!(hurt, Hurt::Landed { full: true });
-    assert_eq!(d.health, MAX_HEALTH - 1.0);
-    // In flight the player's charge lands too.
-    let mut d = dragon(flying());
-    let hurt = d.hurt_part(level, 0, 1.0, HIT, DamageKind::WindCharge, Some(&charge));
-    assert_eq!(hurt, Hurt::Landed { full: true });
-    assert_eq!(d.health, MAX_HEALTH - 1.0);
 }
 
 #[test]
@@ -899,21 +962,20 @@ fn only_a_player_owned_wither_skull_takes_the_dragons_health() {
     let level = &mut test_level.level();
     // WitherSkull.onHitEntity: EnderDragon.hurt takes the wither's skull
     // (not a player, not an explosion) but takes no health, even perched.
-    let skull = ProjectileKind::WitherSkull { dangerous: false };
     let wither = super::super::wither::skull_source(Some(Who::Mob(7)), [0.0; 3]);
     assert_eq!((wither.amount, wither.kind), (8.0, DamageKind::WitherSkull));
     let mut d = dragon(Phase::Scanning { time: 0 });
-    let hurt = d.hurt_part(level, 2, wither.amount, None, wither.kind, Some(&skull));
+    let hurt = d.hurt_part(level, 2, wither.amount, None, wither.kind);
     assert_eq!(hurt, Hurt::Landed { full: false });
     assert_eq!(d.health, MAX_HEALTH);
     // A player's skull: 8 on the head, 8 / 4 + 1 on the body.
     let player = super::super::wither::skull_source(Some(Who::Player), [0.0; 3]);
     let mut d = dragon(Phase::Scanning { time: 0 });
-    let hurt = d.hurt_part(level, 0, player.amount, HIT, player.kind, Some(&skull));
+    let hurt = d.hurt_part(level, 0, player.amount, HIT, player.kind);
     assert_eq!(hurt, Hurt::Landed { full: true });
     assert_eq!(d.health, MAX_HEALTH - 8.0);
     let mut d = dragon(flying());
-    d.hurt_part(level, 2, player.amount, HIT, player.kind, Some(&skull));
+    d.hurt_part(level, 2, player.amount, HIT, player.kind);
     assert_eq!(d.health, MAX_HEALTH - 3.0);
 }
 
@@ -1063,7 +1125,6 @@ fn a_hit_that_would_make_the_dragon_take_off_asks_mods_but_dying_is_never_offere
                     None,
                     DamageKind::Generic,
                     DragonHitOrigin {
-                        direct: None,
                         entity_id: None,
                         from: None,
                         invulnerability_checked: false,
@@ -1145,23 +1206,21 @@ fn carry_dragon_dispatches_only_after_phase_and_source_guards() {
     mod_platform::testing::with_mods(mods, || {
         super::super::native_entity_refs::tests::with_game(|game| {
             game.dragon.replace(dragon(Phase::Scanning { time: 0 }));
-            let arrow = ProjectileKind::Trident { critical: false };
-            let hit = |game: &mut Game<'_>, counts, direct| {
+            let hit = |game: &mut Game<'_>, counts, kind| {
                 game.hurt_dragon_part_at(
                     0,
                     2.0,
                     counts,
                     None,
-                    DamageKind::Generic,
+                    kind,
                     DragonHitOrigin {
-                        direct,
                         entity_id: None,
                         from: None,
                         invulnerability_checked: false,
                     },
                 )
             };
-            assert_eq!(hit(game, true, Some(&arrow)), Hurt::Shrugged);
+            assert_eq!(hit(game, true, DamageKind::Trident), Hurt::Shrugged);
             assert_eq!(heard.load(Ordering::SeqCst), 0);
             game.dragon.replace(dragon(flying()));
             let id = game.dragon.as_ref().unwrap().id;
@@ -1173,9 +1232,12 @@ fn carry_dragon_dispatches_only_after_phase_and_source_guards() {
                 (None, None, None)
             ));
             assert_eq!(heard.load(Ordering::SeqCst), 0);
-            assert!(matches!(hit(game, false, None), Hurt::Landed { .. }));
+            assert!(matches!(
+                hit(game, false, DamageKind::Generic),
+                Hurt::Landed { .. }
+            ));
             assert_eq!(heard.load(Ordering::SeqCst), 0);
-            hit(game, true, None);
+            hit(game, true, DamageKind::Generic);
             assert_eq!(heard.load(Ordering::SeqCst), 1);
         });
     });
@@ -1229,11 +1291,11 @@ fn dragon_part_respects_a_hook_override_of_fire_immunity() {
     let level = &mut test_level.level();
     let mut d = dragon(flying());
     assert_eq!(
-        d.hurt_part_from(level, 0, 4.0, HIT, DamageKind::OnFire, None, None, false),
+        d.hurt_part_from(level, 0, 4.0, HIT, DamageKind::OnFire, None, false),
         Hurt::Refused
     );
     assert_eq!(
-        d.hurt_part_from(level, 0, 4.0, HIT, DamageKind::OnFire, None, None, true),
+        d.hurt_part_from(level, 0, 4.0, HIT, DamageKind::OnFire, None, true),
         Hurt::Landed { full: true }
     );
     assert_eq!(d.health, MAX_HEALTH - 4.0);
@@ -1339,7 +1401,6 @@ fn deferred_killing_blow_clamps_health_until_handle_killing_blow() {
             HIT,
             DamageKind::PlayerAttack,
             None,
-            None,
             true,
             false
         ),
@@ -1363,7 +1424,6 @@ fn deferred_killing_blow_clamps_health_until_handle_killing_blow() {
             10.0,
             HIT,
             DamageKind::PlayerAttack,
-            None,
             None,
             true,
             false,

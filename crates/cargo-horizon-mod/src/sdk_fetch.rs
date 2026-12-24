@@ -564,6 +564,11 @@ pub(crate) struct Trust {
     list: Option<Releases>,
     /// Whether this reading has already refreshed Horizon's signed lists from the network.
     refreshed: bool,
+    /// Why a host gave that refresh no good releases list. Another host may still have given one.
+    list_problem: Option<String>,
+    /// The keys Horizon's releases are signed with, whichever the roles name. They never let an
+    /// SDK in: they only tell one the list doesn't name from one nobody at Horizon signed.
+    signers: Vec<PublicKey>,
     /// The trust anchor used when refreshing Horizon's signed lists.
     anchor: Anchor<'static>,
 }
@@ -594,6 +599,9 @@ impl Trust {
         }
         let mut trust = Self::from_snapshot(&snapshot);
         trust.refreshed = refreshed;
+        trust.list_problem = (snapshot.refused.iter().chain(&snapshot.failed))
+            .find(|(kind, _)| *kind == dist::Kind::Releases)
+            .map(|(_, why)| why.clone());
         trust.anchor = anchor;
         Ok(trust)
     }
@@ -679,6 +687,8 @@ impl Trust {
             kept_keys,
             list,
             refreshed: true,
+            list_problem: None,
+            signers: horizon_release_sign::trusted_keys(),
             anchor: Anchor::built_in(),
         }
     }
@@ -690,6 +700,8 @@ impl Trust {
             kept_keys: Vec::new(),
             list: None,
             refreshed: true,
+            list_problem: None,
+            signers: Vec::new(),
             anchor: Anchor::built_in(),
         }
     }
@@ -1268,8 +1280,13 @@ fn by_name(
 ) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), Unread> {
     let sums = (host.read(tag, horizon_release_sign::SUMS, MAX_SUMS)).map_err(|e| Unread {
         why: format!(
-            "game build {build} has no signed SDK (release {tag}): {}",
-            e.why
+            "game build {build} has no signed SDK (release {tag}): {}{}",
+            e.why,
+            if e.missing && matches!(host, Host::Template(_)) {
+                ". If it was only just released, it can take an hour to get there: try again later"
+            } else {
+                ""
+            }
         ),
         ..e
     })?;
@@ -1309,13 +1326,25 @@ fn signed_index(
             "Horizon's signed lists haven't been fetched yet: {how} them"
         ));
     }
-    let listed =
-        horizon_release_sign::verify(tag, sums, &String::from_utf8_lossy(signature), keys)?;
+    let signature = String::from_utf8_lossy(signature);
     let digest = format!("{:x}", Sha256::digest(bytes));
-    if !listed
-        .iter()
-        .any(|(name, sha)| name == sdk::INDEX && *sha == digest)
-    {
+    let names_index = |listed: &[(String, String)]| {
+        (listed.iter()).any(|(name, sha)| name == sdk::INDEX && *sha == digest)
+    };
+    let listed = horizon_release_sign::verify(tag, sums, &signature, keys).map_err(|why| {
+        // Still refused, but an SDK Horizon did sign, with the `sdk.json` it signed, was not
+        // tampered with: the list is behind.
+        let message = horizon_release_sign::message(tag, sums);
+        if horizon_release_sign::signs(&message, &signature, &trust.signers)
+            && horizon_release_sign::parse_sums(&String::from_utf8_lossy(sums))
+                .is_ok_and(|listed| names_index(&listed))
+        {
+            not_listed(trust, tag)
+        } else {
+            why
+        }
+    })?;
+    if !names_index(&listed) {
         return Err(format!(
             "{tag}: its {} is not the one its signed {} list",
             sdk::INDEX,
@@ -1323,6 +1352,26 @@ fn signed_index(
         ));
     }
     Ok(())
+}
+
+/// Why `tag`, an SDK Horizon signed that the releases list at hand doesn't name, is refused, and
+/// what to do about it.
+fn not_listed(trust: &Trust, tag: &str) -> String {
+    let fix = if std::env::var_os("HORIZON_SDK_BASE").is_some_and(|base| !base.is_empty()) {
+        "HORIZON_SDK_BASE keeps the list from being updated: run once without it".to_owned()
+    } else {
+        let problem = (trust.list_problem.as_ref())
+            .map(|why| format!(". One download of the list failed: {why}"))
+            .unwrap_or_default();
+        format!(
+            "A new SDK is added to the list a few minutes after its files: try again then. If \
+             it's an old one, move to a newer build: cargo horizon-mod update{problem}"
+        )
+    };
+    format!(
+        "{tag} is signed by Horizon, but the releases list this computer has doesn't name it, so \
+         it was not installed. {fix}"
+    )
 }
 
 /// Whether the SDK cached in `dir` (its `sdk.json`, `bytes`) is still trusted today: by the

@@ -1,7 +1,11 @@
 //! Landing impacts for falling blocks, before their placement/drop decision,
 //! and `Block.fallOn` for every entity that isn't living.
 use super::{FallingBlock, Game, Landing};
-use horizon_client::falling_block;
+use horizon_client::{
+    block_contact::{FallBreak, FallCell},
+    blocks::Fluid,
+    falling_block,
+};
 use horizon_core::{
     geometry::{Aabb, Vec3, VoxelShape},
     position::BlockPos,
@@ -13,8 +17,9 @@ use horizon_world::{
         BlockLandingWorld, DamageSourceOwner, LandingDamage, LandingEntityKind, LandingEvent,
         LandingSound,
     },
+    entity_move::MovementRecord,
     entity_obstruction::EntityIdentity,
-    level::LevelEvent,
+    level::{LevelEvent, classes::Class},
     registry::BlockStateId,
 };
 
@@ -26,8 +31,9 @@ struct NonLivingLanding<'g, 'a> {
     id: u32,
     at: Vec3,
     bounds: Aabb,
-    /// What `causeFallDamage` was called with: a falling block hurts by it.
-    fall_damage: Option<f64>,
+    /// The distance and modifier `causeFallDamage` was called with: a falling block hurts by it,
+    /// a minecart hands it to its riders.
+    fall_damage: Option<(f64, f32)>,
 }
 impl BlockPushWorld for NonLivingLanding<'_, '_> {
     type Error = String;
@@ -95,9 +101,9 @@ impl BlockLandingWorld for NonLivingLanding<'_, '_> {
         Ok(())
     }
     // `Entity.causeFallDamage` is false for all of these; a falling block's
-    // override hurts what it lands in (the caller does, by this distance).
-    fn cause_fall_damage(&mut self, distance: f64, _: f32, _: ()) -> Result<bool, String> {
-        self.fall_damage = Some(distance);
+    // override hurts what it lands in and a minecart's reaches its riders (the caller does both).
+    fn cause_fall_damage(&mut self, distance: f64, modifier: f32, _: ()) -> Result<bool, String> {
+        self.fall_damage = Some((distance, modifier));
         Ok(false)
     }
     fn known_sound(&self, sound: LandingSound) -> Option<&'static str> {
@@ -164,9 +170,9 @@ impl BlockLandingWorld for NonLivingLanding<'_, '_> {
 impl Game<'_> {
     /// `Block.fallOn` for entity `id`, which isn't living, landing at `at`
     /// (its box `bounds`) after falling `fall`, at `getOnPosLegacy` in its
-    /// supporting column. Returns the distance it called `causeFallDamage`
-    /// with: none on powder snow, the fall plus 2.5 on a stalagmite's tip,
-    /// half on a bed. A client runs none of it.
+    /// supporting column. Returns the distance and modifier it called
+    /// `causeFallDamage` with: none on powder snow, the fall plus 2.5 on a
+    /// stalagmite's tip, half on a bed. A client runs none of it.
     pub(super) fn non_living_fall_on(
         &mut self,
         id: u32,
@@ -174,7 +180,7 @@ impl Game<'_> {
         bounds: Aabb,
         support: Option<BlockPos>,
         fall: f64,
-    ) -> Option<f64> {
+    ) -> Option<(f64, f32)> {
         if self.remote.is_some() || self.options.execution_role.is_client() {
             return None;
         }
@@ -197,17 +203,38 @@ impl Game<'_> {
         }
         landing.fall_damage
     }
+    /// What breaks the fall of an entity that isn't living along `movement`
+    /// (`Entity.checkInsideBlocks`, before the fall is updated and checked).
+    pub(super) fn fall_break(
+        &self,
+        movement: MovementRecord,
+        bounds_at: impl Fn(Vec3) -> Aabb,
+    ) -> FallBreak {
+        let resetting = &self.res.motion().fall_reset;
+        FallBreak::along(movement, bounds_at, |at| {
+            let name = &self
+                .res
+                .facts()
+                .get(self.world.block(at.x, at.y, at.z))
+                .name;
+            FallCell {
+                resets: resetting.contains(&**name),
+                water: self
+                    .fluid_height_of(at.x, at.y, at.z, Some(Fluid::Water))
+                    .map(|(height, _)| FallCell::fluid_box(at, height)),
+            }
+        })
+    }
     /// `FallingBlockEntity.causeFallDamage`: impact damage and anvil wear,
     /// before block effects and portal handling can transfer the entity.
     pub(super) fn falling_block_impact(&mut self, block: &mut FallingBlock, distance: f64) {
-        let name = self.res.facts().get(block.state).name.clone();
         // `FallingBlockEntity.causeFallDamage` asks the block's class
         // (`AnvilBlock`), never its name.
         let anvil = self.res.behaviours().is_anvil(block.state);
-        let stalactite = matches!(
-            &*name,
-            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike"
-        );
+        // `SpeleothemBlock.getFallDamageSource`: pointed dripstone, sulfur spikes and icicles.
+        let stalactite = (self.res.behaviours())
+            .data(block.state)
+            .is(Class::Speleothem);
         if let Some(impact) = block.damage.impact(distance) {
             if impact.amount > 0.0 {
                 let mob_kind = if stalactite {
@@ -297,17 +324,18 @@ impl Game<'_> {
     /// `FallingBlockEntity.tick`: finish a landing, including the placed block
     /// entity and the carried `TileEntityData` applied through loadWithComponents.
     pub(super) fn finish_falling_block(&mut self, block: FallingBlock, pos: [i32; 3]) {
-        let name = self.res.facts().get(block.state).name.clone();
-        // Fallable.onBrokenAfterFall: the anvil's, the pointed dripstone's and
-        // the sulfur spike's level event (AnvilBlock and SpeleothemBlock send
-        // none from a silent entity). The anvil is its class, not its name.
-        let anvil = self.res.behaviours().is_anvil(block.state);
-        let sound_event = match &*name {
-            "minecraft:pointed_dripstone" => Some(1045),
-            "minecraft:sulfur_spike" => Some(1052),
-            _ if anvil => Some(1029),
-            _ => None,
-        };
+        // Fallable.onBrokenAfterFall: the anvil's level event, or a speleothem's
+        // `getStalactiteLandingSound` (AnvilBlock and SpeleothemBlock send none
+        // from a silent entity). Each is its class, not its name.
+        let data = self.res.behaviours().data(block.state);
+        let sound_event = [
+            (Class::PointedDripstone, 1045),
+            (Class::SulfurSpike, 1052),
+            (Class::Icicle, 1055),
+            (Class::Anvil, 1029),
+        ]
+        .into_iter()
+        .find_map(|(class, event)| data.is(class).then_some(event));
         let silent = block.silent();
         if block.damage.cancel_drop {
             if let Some(id) = sound_event {
@@ -319,12 +347,7 @@ impl Game<'_> {
                         source: None,
                     });
                 }
-            } else if self
-                .res
-                .behaviours()
-                .data(block.state)
-                .is(horizon_world::level::classes::Class::Brushable)
-            {
+            } else if data.is(Class::Brushable) {
                 // BrushableBlock.onBrokenAfterFall.
                 let at = BlockPos::new(pos[0], pos[1], pos[2]);
                 self.level_events.push(LevelEvent::LevelEvent {
@@ -558,6 +581,7 @@ mod tests {
                     drop_item: true,
                     fall_distance: 0.0,
                     stuck: Vec3::ZERO,
+                    touched_water: false,
                     damage,
                     saved: Some(Box::new(([0, 0, 0, 1], tag))),
                     size_answer: None,
@@ -633,6 +657,7 @@ mod tests {
                 drop_item: true,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: Default::default(),
                 saved: None,
                 size_answer: None,
@@ -704,6 +729,7 @@ mod tests {
                     drop_item: true,
                     fall_distance: 0.0,
                     stuck: Vec3::ZERO,
+                    touched_water: false,
                     damage: Default::default(),
                     saved: None,
                     size_answer: None,

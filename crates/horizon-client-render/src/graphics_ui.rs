@@ -8,9 +8,9 @@ use crate::{
     gfx::EffectiveOutput,
     graphics::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
-        HdrMode, HdrSetup as Setup, LeafCullingMode, Overlay, Pacing, ParallelTickMode,
-        ParticleCullingMode, PresentMode, Preset, RayTracingMode, SIMPLE_DISTANT_STEPS,
-        TerrainPipelineMode, Upscaling,
+        HdrMode, HdrSetup as Setup, LOD_DISK_CACHE_STEPS, LeafCullingMode, Overlay, Pacing,
+        ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
+        SIMPLE_DISTANT_STEPS, TerrainPipelineMode, Upscaling, lod_disk_cache_label,
     },
     graphics_style::Cost,
     lang,
@@ -113,6 +113,7 @@ pub enum H {
     Window,
     LodDistance,
     FarDetail,
+    LodDiskCache,
     CaveCulling,
     GpuCulling,
     EntityCulling,
@@ -535,6 +536,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             "Farther chunks lose small plants and see-through leaves.",
                         ),
                         e(crate::extras::Item::LodZoomDetail, Low),
+                        h(
+                            H::LodDiskCache,
+                            None,
+                            "Disk space per dimension for distant terrain, from the next world load.",
+                        ),
                     ],
                 ),
                 (
@@ -1047,6 +1053,9 @@ impl H {
                 n => labelled("LOD Distance", lang::tr("%s chunks", &[&n])),
             },
             H::FarDetail => labelled("Far Detail", g.far_detail.label()),
+            H::LodDiskCache => {
+                labelled("LOD Disk Cache", lod_disk_cache_label(g.lod_disk_cache_mib))
+            }
             H::CaveCulling => labelled("Cave Culling", on_off(g.cave_culling)),
             // Greyed out where it isn't offered (`Item::blocked`): Off, as it is there, while
             // the saved value waits.
@@ -1246,6 +1255,9 @@ impl H {
             H::FarDetail => {
                 g.far_detail = step(&[FarDetail::Full, FarDetail::Reduced], g.far_detail, back)
             }
+            H::LodDiskCache => {
+                g.lod_disk_cache_mib = step(&LOD_DISK_CACHE_STEPS, g.lod_disk_cache_mib, back)
+            }
             H::CaveCulling => g.cave_culling = !g.cave_culling,
             H::GpuCulling => g.gpu_culling = step(&GpuCullingMode::ALL, g.gpu_culling, back),
             H::EntityCulling => {
@@ -1398,6 +1410,7 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "preset" => H::Preset,
         "lodDistance" => H::LodDistance,
         "farDetail" => H::FarDetail,
+        "lodDiskCacheMiB" => H::LodDiskCache,
         "caveCulling" => H::CaveCulling,
         "gpuCulling" => H::GpuCulling,
         "entityCulling" => H::EntityCulling,
@@ -3829,6 +3842,37 @@ mod tests {
                 .into_iter()
                 .any(|r| r == Ok(crate::extras::Item::LodZoomDetail))
         );
+    }
+
+    #[test]
+    fn lod_disk_cache_is_in_distant_terrain_settings() {
+        let distant = rows()
+            .into_iter()
+            .find(|(page, _)| *page == Page::Performance)
+            .and_then(|(_, groups)| {
+                groups
+                    .into_iter()
+                    .find(|(name, _)| *name == "Distant terrain")
+                    .map(|(_, items)| items)
+            })
+            .expect("Distant terrain group on Performance page");
+        assert!(
+            distant
+                .iter()
+                .any(|s| s.item == Item::Horizon(H::LodDiskCache))
+        );
+        assert_eq!(graphics_key_item("lodDiskCacheMiB"), Some(H::LodDiskCache));
+        // `options-set` takes every choice, the default too.
+        let mut s = Settings::default();
+        for (value, mib) in [
+            ("2048", 2048),
+            ("512", 512),
+            ("0", 0),
+            ("unlimited", u32::MAX),
+        ] {
+            set_key(&mut s, "lodDiskCacheMiB", value).expect(value);
+            assert_eq!(s.horizon.lod_disk_cache_mib, mib);
+        }
     }
 }
 

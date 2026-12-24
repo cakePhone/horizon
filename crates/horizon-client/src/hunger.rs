@@ -190,6 +190,7 @@ impl PlayerMotion {
         let shoulders = world.shoulders_to_remove;
         // The same hit gets a starving sleeper up.
         self.wake_pending |= world.stopped_sleeping && self.sleeping;
+        self.apply_hit_writes(level);
         result?;
         if shoulders {
             self.shoulder_removal_pending = true;

@@ -267,6 +267,7 @@ fn a_server_camera_takes_carts_falling_blocks_paintings_and_crystals() {
         on_ground: false,
         support: Default::default(),
         stuck: Vec3::ZERO,
+        touched_water: false,
         damage: horizon_client::falling_block::Damage::default(),
         saved: None,
     };

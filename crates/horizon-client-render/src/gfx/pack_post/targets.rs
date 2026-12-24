@@ -64,7 +64,7 @@ impl PackPost {
         let picture = self.final_target.take_if(|t| t.size != size).is_some();
         if images || buffers || targets || picture {
             self.forget_groups();
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let _ = crate::gfx::gpu_wait::wait(device, None, None);
         }
         let missing = self.missing();
         let images = pack_images::resize_images(device, &mut self.images, size);

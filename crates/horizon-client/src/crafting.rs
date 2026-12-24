@@ -36,7 +36,7 @@ pub use ingredient::{Ingredient, IngredientData, Shape};
 use serde_json::Value;
 use shapeless_matching::matches_all;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::Path,
     sync::Arc,
 };
@@ -1759,7 +1759,7 @@ impl ResolvedSources {
                         );
                     }
                 }
-                let file = Arc::new(file);
+                let file = shared_file(&name, file);
                 let resolved = if changed {
                     Arc::new(resolved)
                 } else {
@@ -1778,6 +1778,46 @@ impl ResolvedSources {
             property_additions: PropertyAdditions::ask(context),
             ..Self::default()
         })
+    }
+}
+
+/// `file`, or the copy another live load already holds: an integrated game
+/// loads the recipes for its window and for its server.
+fn shared_file(name: &str, file: Value) -> Arc<Value> {
+    static FILES: std::sync::Mutex<BTreeMap<String, std::sync::Weak<Value>>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(held) = files.get(name).and_then(std::sync::Weak::upgrade)
+        && same_file(&held, &file)
+    {
+        return held;
+    }
+    let file = Arc::new(file);
+    // Now and then, forget the names that nothing holds any more.
+    if files.len().is_power_of_two() {
+        files.retain(|_, held| held.strong_count() > 0);
+    }
+    files.insert(name.to_owned(), Arc::downgrade(&file));
+    file
+}
+
+/// `==`, but telling `0.0` from `-0.0`, which some components refuse.
+fn same_file(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let sign = |n: &serde_json::Number| n.as_f64().map(f64::is_sign_negative);
+            x == y && sign(x) == sign(y)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_file(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((k, x), (l, y))| k == l && same_file(x, y))
+        }
+        _ => a == b,
     }
 }
 
@@ -4084,5 +4124,23 @@ mod crafting_remainder_tests {
                 .to_string();
         assert!(err.contains("alpha/recipe/bad_one.json"), "{err}");
         assert!(err.contains("beta/recipe/bad_two.json"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod shared_file_tests {
+    use super::*;
+
+    /// A second load shares an unchanged file, and keeps its own when it differs.
+    #[test]
+    fn loads_share_unchanged_recipe_files() {
+        let first = shared_file("test:shared", serde_json::json!({"type": "a"}));
+        let same = shared_file("test:shared", serde_json::json!({"type": "a"}));
+        let other = shared_file("test:shared", serde_json::json!({"type": "b"}));
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!((&first["type"], &other["type"]), (&"a".into(), &"b".into()));
+        let zero = shared_file("test:zero", serde_json::json!({"seconds": [0.0]}));
+        let negative = shared_file("test:zero", serde_json::json!({"seconds": [-0.0]}));
+        assert!(!Arc::ptr_eq(&zero, &negative));
     }
 }

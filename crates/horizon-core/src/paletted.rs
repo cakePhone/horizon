@@ -739,16 +739,50 @@ impl PalettedContainer {
         }
         match &self.palette {
             Palette::Single(value) => out.fill(*value),
-            Palette::List(list) => {
+            Palette::List(list) => self.run_of(start, out, |id| list[id]),
+            Palette::Global => self.run_of(start, out, |id| id as u32),
+        }
+    }
+    /// `out[k] = map(raw(start + k))`, each stored word read once, for the widths
+    /// [`Self::raw_other`] specialises: an entry at a time, that call was most of the
+    /// cost of copying a mesher's border rows.
+    #[inline]
+    fn run_of(&self, start: usize, out: &mut [u32], map: impl Fn(usize) -> u32) {
+        match self.bits {
+            4 => self.run_fixed::<4, 16>(start, out, map),
+            5 => self.run_fixed::<5, 12>(start, out, map),
+            6 => self.run_fixed::<6, 10>(start, out, map),
+            7 => self.run_fixed::<7, 9>(start, out, map),
+            8 => self.run_fixed::<8, 8>(start, out, map),
+            15 => self.run_fixed::<15, 4>(start, out, map),
+            16 => self.run_fixed::<16, 4>(start, out, map),
+            _ => {
                 for (k, cell) in out.iter_mut().enumerate() {
-                    *cell = list[self.raw(start + k)];
+                    *cell = map(self.raw(start + k));
                 }
             }
-            Palette::Global => {
-                for (k, cell) in out.iter_mut().enumerate() {
-                    *cell = self.raw(start + k) as u32;
-                }
+        }
+    }
+    #[inline]
+    fn run_fixed<const BITS: u32, const PER: usize>(
+        &self,
+        start: usize,
+        out: &mut [u32],
+        map: impl Fn(usize) -> u32,
+    ) {
+        if out.is_empty() {
+            return;
+        }
+        let (mut at, mut slot) = (start / PER, start % PER);
+        let mut word = self.word(at) >> (slot as u32 * BITS);
+        for cell in out {
+            if slot == PER {
+                (at, slot) = (at + 1, 0);
+                word = self.word(at);
             }
+            *cell = map((word & ((1 << BITS) - 1)) as usize);
+            word >>= BITS;
+            slot += 1;
         }
     }
     /// The single stored value when the palette holds only one entry, without

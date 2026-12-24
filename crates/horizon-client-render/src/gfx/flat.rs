@@ -534,8 +534,9 @@ impl Flat {
             Option<wgpu::BlendState>,
             Option<wgpu::Face>,
             bool,
-        ) -> wgpu::RenderPipeline,
-        solid: impl Fn(&wgpu::PipelineLayout, &str, &str, &str, wgpu::Face) -> SolidPipeline,
+        ) -> wgpu::RenderPipeline
+        + Sync,
+        solid: impl Fn(&wgpu::PipelineLayout, &str, &str, &str, wgpu::Face) -> SolidPipeline + Sync,
     ) -> Option<Self> {
         let vertex = wgpu::ShaderStages::VERTEX;
         let compute = wgpu::ShaderStages::COMPUTE;
@@ -610,68 +611,72 @@ impl Flat {
             return None;
         }
         let storage_usage = wgpu::BufferUsages::STORAGE;
-        let back = Some(wgpu::Face::Back);
-        Some(Self {
-            looks: Vec::new(),
-            // The solid draws read either layout of the solid quads (`mesher::packed`) from
-            // the page; translucent ones keep their vertex buffer.
-            solid: solid(
-                &layout,
-                "Terrain solid (flat)",
-                "vs_section_flat",
-                "fs_solid",
-                wgpu::Face::Back,
-            ),
-            solid_opaque: solid(
+        let (back, front) = (wgpu::Face::Back, wgpu::Face::Front);
+        // The solid draws read either layout of the solid quads (`mesher::packed`) from
+        // the page; translucent ones keep their vertex buffer.
+        let blend = Some(wgpu::BlendState::ALPHA_BLENDING);
+        super::reuse::together! { super::reuse::side_by_side(device);
+            let all = solid(&layout, "Terrain solid (flat)", "vs_section_flat", "fs_solid", back);
+            let opaque = solid(
                 &layout,
                 "Terrain solid opaque (flat)",
                 "vs_section_flat_opaque",
                 "fs_opaque",
-                wgpu::Face::Back,
-            ),
-            solid_cutout: solid(
+                back,
+            );
+            let cutout = solid(
                 &layout,
                 "Terrain solid cutout (flat)",
                 "vs_section_flat_cutout",
                 "fs_solid",
-                wgpu::Face::Back,
-            ),
+                back,
+            );
             // The mirror flips the winding: its solid terrain culls the front.
-            solid_mirror: pipeline(
+            let mirror = pipeline(
                 &layout,
                 "Terrain solid mirrored (flat)",
                 "vs_section_flat",
                 "fs_solid_mirror",
                 None,
-                Some(wgpu::Face::Front),
+                Some(front),
                 true,
-            ),
-            translucent: pipeline(
+            );
+            let translucent = pipeline(
                 &layout,
                 "Terrain translucent (flat)",
                 "vs_terrain_flat",
                 "fs_translucent",
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                back,
+                blend,
+                Some(back),
                 false,
-            ),
+            );
+            let flipped_solid = solid(
+                &layout,
+                "Terrain solid flipped (flat)",
+                "vs_section_flat",
+                "fs_solid",
+                front,
+            );
+            let flipped_translucent = pipeline(
+                &layout,
+                "Terrain translucent flipped (flat)",
+                "vs_terrain_flat",
+                "fs_translucent",
+                blend,
+                Some(front),
+                false,
+            );
+        }
+        Some(Self {
+            looks: Vec::new(),
+            solid: all,
+            solid_opaque: opaque,
+            solid_cutout: cutout,
+            solid_mirror: mirror,
+            translucent,
             flipped: super::world_views::Flipped {
-                solid: solid(
-                    &layout,
-                    "Terrain solid flipped (flat)",
-                    "vs_section_flat",
-                    "fs_solid",
-                    wgpu::Face::Front,
-                ),
-                translucent: pipeline(
-                    &layout,
-                    "Terrain translucent flipped (flat)",
-                    "vs_terrain_flat",
-                    "fs_translucent",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    Some(wgpu::Face::Front),
-                    false,
-                ),
+                solid: flipped_solid,
+                translucent: flipped_translucent,
             },
             flatten,
             compute_layout,

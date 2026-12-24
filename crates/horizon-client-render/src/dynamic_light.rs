@@ -55,6 +55,18 @@ const REACH: f64 = 96.0;
 pub struct Luminance(HashMap<String, u8>);
 
 impl Luminance {
+    /// What HDR output does with `item` in a hand or on the ground: its glow tier
+    /// and, with HDR on, the block light it is drawn with. `(0, 0)` for the dark.
+    pub fn item_hdr(&self, item: &str, hdr_on: bool) -> (u8, u8) {
+        let level = self.of(item);
+        if level == 0 {
+            return (0, 0);
+        }
+        let tier = self.hdr_tier(item);
+        let hdr_light = if tier > 0 && hdr_on { level } else { 0 };
+        (tier, hdr_light)
+    }
+
     /// A block item glows like its block's default state (`getLightEmission`): torches 14,
     /// lanterns and glowstone 15, a lit redstone torch 7; a furnace's item, unlit, not at all.
     pub fn new(facts: &BlockFacts, registry: &BlockRegistry) -> Self {

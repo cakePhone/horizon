@@ -144,16 +144,9 @@ impl Game<'_> {
                     &mut family(post, &self.creatures.projectiles, || {
                         self.projectile_drawer(camera, alpha)
                     }),
-                    &mut family_with_state(
-                        post,
-                        &self.dropped,
-                        || {
-                            self.pack.item_renderer.static_cache_for(
-                                horizon_assets::item_model::DisplayContext::Ground,
-                            )
-                        },
-                        || self.dropped_item_geometry(camera, alpha, &mut scratch.layers),
-                    ),
+                    &mut family(post, &self.dropped, || {
+                        self.dropped_item_geometry(camera, alpha, &mut scratch.layers)
+                    }),
                     &mut family(post, &self.orbs, || {
                         let game = &*self;
                         let draw = game.orb_drawer(camera, view, true);

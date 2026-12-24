@@ -2,5 +2,8 @@
 # PACKAGE TEST TARGET daily REASON, sorted.
 horizon-client game::native_hit_writes_tests::a_canceled_hit_keeps_what_its_hook_wrote lib daily resources
 horizon-client game::native_hit_writes_tests::a_canceled_hit_on_a_player_applies_what_its_hook_wrote lib daily resources
+horizon-client game::native_hit_writes_tests::a_gliding_players_movement_does_not_replace_the_push lib daily resources
 horizon-client game::native_hit_writes_tests::a_hit_on_a_player_applies_what_its_incoming_hook_wrote lib daily resources
 horizon-client game::native_hit_writes_tests::a_landed_hits_writes_reach_the_attacking_player lib daily resources
+horizon-client game::native_hit_writes_tests::a_push_in_the_turn_is_told_over_an_earlier_hits_velocity lib daily resources
+horizon-client game::native_hit_writes_tests::a_starving_player_gets_what_the_hook_wrote lib daily resources

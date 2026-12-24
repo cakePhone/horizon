@@ -200,6 +200,46 @@ fn emergency_save_registry_calls_once_replaces_and_unregisters() {
     drop(latest);
 }
 
+/// Ends the process, so it runs in a child: this test again, with the folder in the environment.
+#[test]
+#[ignore = "daily"]
+fn a_fatal_end_reports_and_saves_without_unwinding_the_caller() {
+    const CHILD: &str = "HORIZON_TEST_FATAL_END";
+    struct Stalled(PathBuf);
+    impl Drop for Stalled {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("unwound"), "");
+        }
+    }
+    if let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) {
+        install(home.clone(), "client");
+        let saved = home.join("saved");
+        let _save = on_emergency_save(move || std::fs::write(&saved, "").unwrap());
+        let _surface = Stalled(home);
+        end_from_worker("the driver stopped answering".into());
+        unreachable!("the hook ends the process");
+    }
+    let home = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--include-ignored",
+            "--exact",
+            "crash::tests::a_fatal_end_reports_and_saves_without_unwinding_the_caller",
+        ])
+        .env(CHILD, home.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(101), "{output:?}");
+    assert!(home.path().join("saved").exists(), "{output:?}");
+    assert!(!home.path().join("unwound").exists());
+    let reports: Vec<_> = std::fs::read_dir(home.path().join("crash-reports"))
+        .unwrap()
+        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].contains("the driver stopped answering"));
+}
+
 #[test]
 fn an_emulated_build_names_both_architectures() {
     // A Windows ARM64 PC playing the x64 build: its reports say so (#7513 read "x86_64").

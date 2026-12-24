@@ -502,8 +502,9 @@ fn arena_vertex(v: u32) -> ArenaCorner {
 }
 // Exact integer `(g * ch) / 255u` for bytes `g` and `ch` in 0..=255 without integer division.
 fn mul_div_255(g: u32, ch: u32) -> u32 {
-    let x = g * ch;
-    return (x + 1u + (x >> 8u)) >> 8u;
+    // Not `(x + 1 + (x >> 8)) >> 8`: AMD's Vulkan compiler (LLPC, RDNA 3 and later) folds that
+    // in the mesh shader into `v_dot4_u32_u8 .., 8`, which is `2x + 8`, and the tint's blue is lost.
+    return ((g * ch + 1u) * 257u) >> 16u;
 }
 // `packed::packed_vertex`: corner `corner` of the record whose words are lo (0 to 2) and
 // hi (3 to 5).

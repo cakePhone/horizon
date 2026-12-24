@@ -594,13 +594,7 @@ impl Game<'_> {
             let Some(t) = t else {
                 continue;
             };
-            if !local_player && horizon_client::mobs::gear::enchanted(mob, slot) {
-                // The gear's enchantments are not tracked, only that it has some.
-                stack.enchant("minecraft:unbreaking", 1);
-            }
-            if &**item == "minecraft:crossbow" && mob.extra.flag2 {
-                stack.data_mut().charged = vec![ItemStack::new("minecraft:arrow", 1)];
-            }
+            horizon_client::mobs::held::dress(mob, slot, !local_player, &mut stack);
             let mut owner = super::item_draw::owner_at(
                 [mob.position.x, mob.position.y, mob.position.z],
                 mob.body_yaw,
@@ -622,16 +616,10 @@ impl Game<'_> {
                 owner.crossbow_charge_duration = 25;
             }
             use horizon_assets::item_model::DisplayContext as Context;
-            // PandaHoldsItemLayer, FoxHeldItemLayer and DolphinCarryingItemLayer
-            // show the item as it lies on the ground.
-            let (context, ordinal) = match (mob.species(), left) {
+            let (context, ordinal) = match spyglass_to_eye {
                 // The spyglass held to the eye is the HEAD display.
-                _ if spyglass_to_eye => (Context::Head, 5),
-                (Species::Panda | Species::Fox | Species::Witch | Species::Dolphin, _) => {
-                    (Context::Ground, 7)
-                }
-                (_, true) => (Context::ThirdPersonLeftHand, 1),
-                (_, false) => (Context::ThirdPersonRightHand, 2),
+                true => (Context::Head, 5),
+                false => horizon_client::mobs::held::context(mob.species(), left),
             };
             // `updateForLiving`: seeded by the entity id plus the context ordinal.
             let seed = mob.id as i32 + ordinal;

@@ -19,6 +19,10 @@ hidapi = { version = "2.6.7", default-features = false, features = ["linux-stati
 # HD haptics through the pad's own audio device (USB).
 cpal = "0.16"
 
+# `FF_RUMBLE` on an event device: the kernel's structs and ioctls.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
 # GameInput drives all four motors of a wired Xbox One pad in one state. WGI remains the
 # fallback on Windows versions without GameInput.
 [target.'cfg(target_os = "windows")'.dependencies]

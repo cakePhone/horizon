@@ -2,7 +2,7 @@
 //! armour and chests, mounting, the rider's control and jump bar
 //! (`LocalPlayer.aiStep`'s riding jump), positioning, dismounting, and the
 //! mount's health and jump bar on the HUD.
-use super::Game;
+use super::{Game, minecarts::FallRiders};
 use horizon_client::actions::Action;
 use horizon_client::{
     blocks::Fluid,
@@ -1094,27 +1094,47 @@ impl Game<'_> {
     /// player, the server players and the mob on its back each get it, with
     /// their own safe distance and armour.
     pub(super) fn fall_to_passengers(&mut self, mob: u32, distance: f64, modifier: f32) {
-        if self.riding == Some(mob) {
+        let riders = self.fall_riders(mob);
+        self.fall_to(&riders, distance, modifier);
+    }
+    /// `Entity.getPassengers` of `vehicle` now, for a fall that reaches them later in the tick.
+    pub(super) fn fall_riders(&self, vehicle: u32) -> FallRiders {
+        let seated = self.riding == Some(vehicle);
+        // In a guest's turn that guest stands in the host player's place.
+        let mut guests: Vec<u32> = self.lan_acting.filter(|_| seated).into_iter().collect();
+        if let Some(h) = self.lan.as_ref() {
+            guests.extend(
+                h.hub
+                    .guests
+                    .iter()
+                    .filter(|g| g.vehicle == Some(vehicle) && Some(g.conn) != self.lan_acting)
+                    .map(|g| g.conn),
+            );
+        }
+        FallRiders {
+            player: seated && self.lan_acting.is_none(),
+            guests,
+            mobs: self
+                .mobs
+                .iter()
+                .filter(|m| m.extra.mount == Some(vehicle))
+                .map(|m| m.id)
+                .collect(),
+        }
+    }
+    /// `causeFallDamage` on each of `riders`.
+    pub(super) fn fall_to(&mut self, riders: &FallRiders, distance: f64, modifier: f32) {
+        if riders.player {
             self.rider_fall_damage(distance, modifier);
         }
-        let guests: Vec<u32> = self.lan.as_ref().map_or_else(Vec::new, |h| {
-            h.hub
-                .guests
-                .iter()
-                .filter(|g| g.vehicle == Some(mob) && Some(g.conn) != self.lan_acting)
-                .map(|g| g.conn)
-                .collect()
-        });
-        for conn in guests {
-            self.guest_hit_by(conn, |g| g.rider_fall_damage(distance, modifier));
+        for &conn in &riders.guests {
+            if self.lan_acting == Some(conn) {
+                self.rider_fall_damage(distance, modifier);
+            } else {
+                self.guest_hit_by(conn, |g| g.rider_fall_damage(distance, modifier));
+            }
         }
-        let riders: Vec<u32> = self
-            .mobs
-            .iter()
-            .filter(|m| m.extra.mount == Some(mob))
-            .map(|m| m.id)
-            .collect();
-        for rider in riders {
+        for &rider in &riders.mobs {
             if let Some(r) = self.mobs.iter_mut().find(|m| m.id == rider) {
                 let mut events = Vec::new();
                 r.cause_fall_damage_from(

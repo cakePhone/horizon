@@ -459,6 +459,39 @@ fn an_anvils_wear_leaves_the_level_random_alone() {
         assert_eq!(game.world.random.clone().next_long(), level.next_long());
     });
 }
+/// 26.4.1 `IcicleBlock` is a `SpeleothemBlock`: what it falls on is hurt by
+/// `falling_stalactite`, and it breaks with its own level event, 1055.
+#[test]
+#[ignore = "daily"]
+fn a_falling_icicle_hurts_as_a_stalactite_and_breaks_with_its_own_event() {
+    use horizon_client::mobs::{DamageKind, Species};
+    use horizon_world::level::LevelEvent;
+    with_game(|game| {
+        assert!(game.run_command("summon husk 6.5 200 10.5 {NoAI:1b,Silent:1b}"));
+        assert!(game.run_command(
+            "summon falling_block 6.5 200 10.5 {BlockState:{id:\"minecraft:icicle\"},Time:1,HurtEntities:1b,FallHurtAmount:1f,FallHurtMax:40}"
+        ));
+        let mut icicle = game.falling.last().unwrap().clone();
+        icicle.damage.cancel_drop = true;
+        game.falling_block_impact(&mut icicle, 5.0);
+        let husk = (game.mobs.iter())
+            .find(|m| m.species() == Species::Husk)
+            .unwrap();
+        assert_eq!(
+            husk.last_damage.map(|(damage, _)| damage.kind),
+            Some(DamageKind::FallingStalactite)
+        );
+        game.level_events.clear();
+        game.finish_falling_block(icicle, [6, 200, 10]);
+        let events: Vec<_> = (game.level_events.iter())
+            .filter_map(|event| match event {
+                LevelEvent::LevelEvent { id, pos, .. } => Some((*id, [pos.x, pos.y, pos.z])),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(events, [(1055, [6, 200, 10])]);
+    });
+}
 #[test]
 #[ignore = "daily"]
 fn loaded_arrow_first_tick_dispatches_once_with_its_real_owner() {

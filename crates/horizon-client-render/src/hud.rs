@@ -4287,6 +4287,7 @@ impl HudUniform {
     }
 }
 use crate::gfx::hud_coverage::{self, Pipeline};
+use crate::gfx::reuse::{side_by_side, together};
 
 /// `BlendFunction.INVERT`: ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, ONE, ZERO.
 const GUI_INVERT: wgpu::BlendState = wgpu::BlendState {
@@ -4533,6 +4534,27 @@ impl HudRenderer {
             let source = wgpu::ShaderSource::Wgsl(include_str!("hud.wgsl").into());
             Pipeline::new(device, &desc, source, coverage).expect("the HUD's coverage")
         };
+        let add = GUI_ADD;
+        let channel_delta = |label, operation| {
+            create(
+                label,
+                wgpu::BlendState {
+                    color: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::SrcAlpha,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation,
+                    },
+                    alpha: wgpu::BlendComponent {
+                        src_factor: wgpu::BlendFactor::Zero,
+                        dst_factor: wgpu::BlendFactor::One,
+                        operation: wgpu::BlendOperation::Add,
+                    },
+                },
+                "fs_channel_delta",
+                None,
+            )
+        };
+        together! { side_by_side(device);
         let pipeline = create("HUD", wgpu::BlendState::ALPHA_BLENDING, "fs_main", None);
         let picture_pipeline = create(
             "HUD picture",
@@ -4566,26 +4588,6 @@ impl HudRenderer {
         );
         let invert_pipeline = create("HUD crosshair", GUI_INVERT, "fs_crosshair", None);
         let additive_pipeline = create("HUD text highlight", GUI_ADDITIVE, "fs_main", None);
-        let add = GUI_ADD;
-        let channel_delta = |label, operation| {
-            create(
-                label,
-                wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::SrcAlpha,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation,
-                    },
-                    alpha: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                },
-                "fs_channel_delta",
-                None,
-            )
-        };
         let alpha_add_pipeline = channel_delta("HUD add channels", wgpu::BlendOperation::Add);
         let alpha_subtract_pipeline = channel_delta(
             "HUD subtract channels",
@@ -4627,6 +4629,7 @@ impl HudRenderer {
             "fs_end_portal",
             None,
         );
+        }
         let capacity = 1 << 16;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("HUD vertices"),

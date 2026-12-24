@@ -1,0 +1,2 @@
+horizon-client game::creatures::chorus_projectile_drop_tests::a_thrown_trident_breaks_an_icicle_and_an_arrow_does_not lib daily resources
+horizon-client game::creatures::loaded_arrow_shot_tests::a_falling_icicle_hurts_as_a_stalactite_and_breaks_with_its_own_event lib daily resources

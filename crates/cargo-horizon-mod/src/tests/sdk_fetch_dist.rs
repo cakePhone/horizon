@@ -1288,3 +1288,69 @@ fn a_missing_sdk_tag_refresh_preserves_signature_and_rollback_checks() {
     assert!(err.contains("signature doesn't match"), "{err}");
     assert_eq!(hits.load(Ordering::SeqCst), 3);
 }
+
+/// Right after a release, the SDK's files are on the host before the list that names them: the SDK
+/// is refused until then, and the reason is the list, not tampering. An SDK signed by anyone else
+/// still counts as tampered with, and the refused list copy is named when that is what's wrong.
+#[test]
+fn a_signed_sdk_the_list_does_not_name_yet_is_refused_without_a_tampering_alarm() {
+    let chain = TestChain::new();
+    let forger = horizon_release_sign::SigningKey::generate().unwrap().0;
+    let anchor = chain.anchor();
+    let host = tempfile::tempdir().unwrap();
+    // The release key, which the roles don't name for new downloads.
+    let signer = release_in(host.path(), BUILD, None);
+    let port = serve(vec![host.path().to_owned()]);
+    let tag = format!("sdk-{BUILD}");
+    fs::create_dir_all(host.path().join("dist")).unwrap();
+    let publish_list = |seq, tags: &[&str], key| {
+        let list = chain.signed_releases(1, seq, host.path(), tags, &[], key);
+        fs::write(host.path().join("dist/releases.json"), list).unwrap();
+    };
+    let home = tempfile::tempdir().unwrap();
+    let base = Base::Dist {
+        bases: vec![format!("http://127.0.0.1:{port}/0/{{tag}}/{{file}}")],
+        records: home.path().join("dist"),
+    };
+    let project = tempfile::tempdir().unwrap();
+    let dir = project.path().join(DIR);
+    let attempt = |signers: Vec<PublicKey>| {
+        let mut trust = Trust::read_with(&base, anchor.clone(), true).unwrap();
+        trust.signers = signers;
+        fetch(&base, &trust, BUILD, &dir, true)
+    };
+
+    publish_list(1, &[], &chain.releases);
+    let error = attempt(vec![signer]).unwrap_err();
+    assert!(error.contains("is signed by Horizon, but"), "{error}");
+    assert!(error.contains("a few minutes after its files"), "{error}");
+    assert!(!error.contains("tampered"), "{error}");
+    assert!(!dir.exists());
+
+    let (_other, stranger) = release(None);
+    let error = attempt(vec![stranger]).unwrap_err();
+    assert!(error.contains("may have been tampered with"), "{error}");
+    assert!(!dir.exists());
+
+    // Horizon's own signed sums, served with another `sdk.json` than the one they list.
+    let index = host.path().join(&tag).join(sdk::INDEX);
+    let genuine = fs::read_to_string(&index).unwrap();
+    fs::write(&index, genuine.replacen("\"ab\"", "\"cd\"", 1)).unwrap();
+    let error = attempt(vec![signer]).unwrap_err();
+    assert!(error.contains("may have been tampered with"), "{error}");
+    assert!(!error.contains("is signed by Horizon"), "{error}");
+    assert!(!dir.exists());
+    fs::write(&index, genuine).unwrap();
+
+    publish_list(2, &[&tag], &forger);
+    let error = attempt(vec![signer]).unwrap_err();
+    assert!(
+        error.contains("One download of the list failed: "),
+        "{error}"
+    );
+    assert!(!dir.exists());
+
+    publish_list(2, &[&tag], &chain.releases);
+    attempt(vec![signer]).unwrap();
+    assert!(dir.join("api/deps/a.rmeta").is_file());
+}

@@ -1103,11 +1103,11 @@ mod tests {
                 .contains("item_picked_up: needs a #[hook(...)] attribute")
         );
         std::fs::write(&declared, shipped_declarations).unwrap();
-        let second = root.join("crates/horizon-client/src/game/native_hooks/client_tick_pre.rs");
+        let second = root.join("crates/horizon-client/src/game/native_hooks/client_tick_post.rs");
         let second_shipped = std::fs::read_to_string(&second).unwrap();
         std::fs::write(
             &second,
-            second_shipped.replace("self.fire_client_tick_pre();", "let _ = ();"),
+            second_shipped.replace("self.fire_client_tick_post();", "let _ = ();"),
         )
         .unwrap();
         let decoy = hooks.with_file_name("decoy.rs");

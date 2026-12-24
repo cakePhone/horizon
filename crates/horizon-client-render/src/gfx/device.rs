@@ -281,7 +281,7 @@ pub(super) const DEVICE_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const DEVICE_OPEN_GRACE: Duration = Duration::from_secs(1);
 /// `HORIZON_DEVICE_OPEN_TIMEOUT` in seconds when it is a positive whole number, else
 /// `DEVICE_OPEN_TIMEOUT`.
-fn device_open_timeout() -> Duration {
+pub(super) fn device_open_timeout() -> Duration {
     parse_device_open_timeout(std::env::var("HORIZON_DEVICE_OPEN_TIMEOUT").ok().as_deref())
 }
 pub(super) fn parse_device_open_timeout(seconds: Option<&str>) -> Duration {

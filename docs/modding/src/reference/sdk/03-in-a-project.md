@@ -76,6 +76,10 @@ lines, such as `2.x`, can coexist. This does not repin the project's existing lo
 
 ## Mirrors and offline use
 
+Leave `HORIZON_SDK_BASE` unset for normal use: the tool finds Horizon's download server and keeps its list of
+releases current by itself. The variable is only for an offline copy or a mirror of your own. While it is set, the
+stored list is not updated, so a newer SDK is refused, even when the variable names Horizon's own server.
+
 `HORIZON_SDK_BASE` replaces the releases' base for the SDK fetches of the tool and the launcher alike:
 
 - a URL: a mirror with the same layout, `<base>/sdk-<build id>/<file>`;

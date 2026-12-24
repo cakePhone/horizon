@@ -107,6 +107,12 @@ fn item_count_text(&self, _: &dyn ClientHost, event: &mut ItemCountTextEvent<'_>
 }
 ```
 
+## Slot highlight
+
+`slot_highlight_draw(menu, slot, bounds, front, draw, canceled)` runs for the hovered slot of a container screen,
+once for the part behind the item and once for the part over it. Draw your own with `draw` and return
+`Flow::Cancel` to hide vanilla's sprite for that part.
+
 ## Replace the ping bars in the player list
 
 Use the client hooks `tab_list_latency_width` and `tab_list_latency_draw` together. The first runs
@@ -430,3 +436,8 @@ the timer. Fade times default to 10, 70 and 20 ticks; a negative value in
 `set_title_times` keeps the current time for that part, and
 `set_title_times(10, 70, 20)` restores the defaults. Read what is showing with
 `client_titles()`.
+
+## Who the Tab list shows
+
+`tab_list_players(entries)` runs while the player list is held up, with every listed player in vanilla's order. Reorder
+`entries` or remove some, and the rows, faces and narration follow. The list still stops at 80 rows.

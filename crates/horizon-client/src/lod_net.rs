@@ -143,10 +143,16 @@ impl Caches {
     }
 }
 static CACHES: std::sync::OnceLock<Caches> = std::sync::OnceLock::new();
-/// The server's settings of what it keeps (`Caches::default` where nothing set them: a client's
-/// own single-player world is baked as the default says).
+/// What this process keeps: a dedicated server's settings, or in a client the defaults with the
+/// player's own disk limit (`lod::bake::client_limit`) for single-player worlds.
 pub fn caches() -> Caches {
-    CACHES.get().copied().unwrap_or_default()
+    caches_of(CACHES.get().copied(), crate::lod::bake::client_limit())
+}
+fn caches_of(server: Option<Caches>, client_disk: u64) -> Caches {
+    server.unwrap_or(Caches {
+        disk: client_disk,
+        ..Caches::default()
+    })
 }
 /// A dedicated server's settings, read once as it starts.
 pub fn configure(caches: Caches) {
@@ -649,6 +655,14 @@ mod tests {
             Caches::from_properties(None, Some("999999999")).disk,
             MAX_CACHE_MIB << 20
         );
+    }
+
+    #[test]
+    fn a_servers_disk_limit_goes_before_the_graphics_setting() {
+        // A dedicated server loads the graphics settings too: its owner's 0 stays 0.
+        let server = Caches::from_properties(None, Some("0"));
+        assert_eq!(caches_of(Some(server), 512 << 20), server);
+        assert_eq!(caches_of(None, 2048 << 20).disk, 2048 << 20);
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub fn level_event_except(id: i32, acting: Option<u32>, collateral_break: bool) 
             | 1030
             | 1045
             | 1052
+            | 1055
             | 2019
             | 2020
             | 3000

@@ -150,8 +150,19 @@ struct PreparedFrameCacheKey {
     models: [(usize, usize); 4],
 }
 
+/// A frame model stored on the GPU (`SkinModels::append`) with one backing.
+#[derive(Clone, Copy)]
+struct StoredFrame {
+    epoch: u32,
+    first: u32,
+    count: u32,
+    bounds: (glam::Vec3, glam::Vec3),
+}
+
 struct PreparedFrameCache {
     key: PreparedFrameCacheKey,
+    /// Per variant and facing, with and without the faces against an opaque backing.
+    stored: [[[Option<StoredFrame>; 2]; 6]; 4],
     /// Lazily prepared quads per `[variant: 0..4][facing: 0..6]`.
     variants: [[Option<Vec<PreparedFrameQuad>>; 6]; 4],
 }
@@ -161,6 +172,7 @@ impl PreparedFrameCache {
         Self {
             key,
             variants: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            stored: [[[None; 2]; 6]; 4],
         }
     }
 
@@ -240,9 +252,14 @@ fn prepare_frame_quads(
                 f64::from(c[2]) - 0.5,
             ))
         });
-        let n = (rotated[1] - rotated[0])
+        let mut n = (rotated[1] - rotated[0])
             .cross(rotated[2] - rotated[0])
             .normalize_or_zero();
+        // A facing's quarter turns leave an axis normal a rounding short of 1, which packs to
+        // 126 and would keep the model off the GPU path (`gpu_frame_axis`).
+        if (n - n.round()).abs().max_element() < 1.0e-9 {
+            n = n.round();
+        }
         let normal = [
             (n.x.clamp(-1.0, 1.0) * 127.0) as i8,
             (n.y.clamp(-1.0, 1.0) * 127.0) as i8,
@@ -262,6 +279,95 @@ fn prepare_frame_quads(
         });
     }
     out
+}
+
+/// The axis of a packed axis normal (`SkinVertex::axis`), `None` for a turned face.
+fn gpu_frame_axis(normal: [i8; 4]) -> Option<u32> {
+    match normal {
+        [127, 0, 0, -127] => Some(0),
+        [0, 127, 0, -127] => Some(1),
+        [0, 0, 127, -127] => Some(2),
+        [-127, 0, 0, -127] => Some(3),
+        [0, -127, 0, -127] => Some(4),
+        [0, 0, -127, -127] => Some(5),
+        _ => None,
+    }
+}
+
+impl Game<'_> {
+    /// Draws a frame's model at `origin` from its copy on the GPU: the same vertices the CPU
+    /// would push. `None`, with nothing drawn, when a face is not along an axis.
+    fn skin_frame_model(
+        &self,
+        stored: &mut Option<StoredFrame>,
+        quads: &[PreparedFrameQuad],
+        backing_opaque: bool,
+        (origin, layer, light): (glam::Vec3, u32, u32),
+    ) -> crate::game::creatures::Skinned {
+        use horizon_client::gfx::entity_skin::{SkinJob, SkinPart, SkinVertex};
+        let mut models = self.skin_models.borrow_mut();
+        let mut frame = self.skin_frame.borrow_mut();
+        let epoch = models.generation();
+        if stored.is_none_or(|s| s.epoch != epoch) {
+            let kept = || quads.iter().filter(|q| !(backing_opaque && q.back_face));
+            if kept().any(|q| gpu_frame_axis(q.normal).is_none()) {
+                return None;
+            }
+            let mut lo = glam::Vec3::INFINITY;
+            let mut hi = glam::Vec3::NEG_INFINITY;
+            let vertices = kept().flat_map(|q| {
+                let axis = gpu_frame_axis(q.normal).unwrap_or_default();
+                q.corners
+                    .into_iter()
+                    .zip(q.uv)
+                    .map(move |(corner, uv)| SkinVertex {
+                        pos: corner.as_vec3().to_array(),
+                        uv,
+                        axis,
+                        part: 0,
+                    })
+            });
+            let (first, count) = models.append(
+                &mut frame,
+                vertices.inspect(|v| {
+                    lo = lo.min(v.pos.into());
+                    hi = hi.max(v.pos.into());
+                }),
+            );
+            *stored = Some(StoredFrame {
+                epoch,
+                first,
+                count,
+                bounds: (lo, hi),
+            });
+        }
+        let stored = (*stored)?;
+        if stored.count == 0 {
+            return None;
+        }
+        let mark = frame.mark();
+        let job = SkinJob {
+            first: stored.first,
+            count: stored.count,
+            part: frame.parts.len() as u32,
+            dst: frame.vertices,
+            // The stored UVs are the atlas's already.
+            rect: [0.0, 0.0, 1.0, 1.0],
+            color: 0xFFFF_FFFF,
+            light,
+            overlay: layer,
+            mode: SkinJob::MODEL,
+            ..Default::default()
+        };
+        frame.jobs.push(job);
+        frame.parts.push(SkinPart {
+            matrix: glam::Mat4::from_translation(origin).to_cols_array(),
+            normal: glam::Mat3::IDENTITY.to_cols_array(),
+        });
+        frame.vertices += stored.count;
+        let (lo, hi) = stored.bounds;
+        Some((mark, Some((origin + lo, origin + hi))))
+    }
 }
 
 /// `ItemFrameRenderer.extractRenderState`'s `ItemOwner` (`updateForNonLiving`
@@ -1050,7 +1156,6 @@ impl Game<'_> {
         }
         let facing_rotations = frame_facing_rotations();
         let item_rotations = frame_item_rotations();
-        let can_use_static = self.pack.item_renderer.cit.is_none();
         // Each with its frame's type: a pack tells a glow frame and what it holds apart by its
         // `entityId` (`glow_item_frame` in entity.properties), the item drawn within its frame.
         // ItemFrame.shouldRenderAtSqrDistance: 1024 blocks at a view scale
@@ -1060,10 +1165,15 @@ impl Game<'_> {
         let skinning = self.skinning();
         let lights = horizon_client::block_entity_render::diffuse_lights(self.nether_lighting());
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
-        let mut static_cache = self
-            .pack
-            .item_renderer
-            .static_cache_for(horizon_assets::item_model::DisplayContext::Fixed);
+        let mut plain_items = super::item_draw::PlainItems::default();
+        // A pack that draws entities reads the CPU's vertices, as ray tracing does.
+        let core = self.gui.atlas.core_models();
+        let gpu_models = skinning
+            && self.pack_ids.is_none()
+            && self.native_shaders.picked.is_empty()
+            && self.native_shaders.ray_reach.is_none()
+            && !core.item
+            && !core.entity;
         move |f, out| {
             // LevelExtractor: the camera entity is not drawn from its own eyes.
             if self.hides_as_camera(f.id) {
@@ -1182,28 +1292,55 @@ impl Game<'_> {
                         f.pos[2] - s[2],
                     )),
                 );
-                let quads = frame_cache.quads(variant, facing_idx, model, sprites);
-                out.reserve(quads.len() * 4);
-                for q in quads {
-                    if backing_opaque && q.back_face {
-                        continue;
+                frame_cache.quads(variant, facing_idx, model, sprites);
+                let PreparedFrameCache {
+                    variants, stored, ..
+                } = &mut *frame_cache;
+                let quads = variants[variant][facing_idx].as_deref().unwrap_or_default();
+                let posed = self.posed_vertices();
+                let skinned = (gpu_models && !culling.rays_only())
+                    .then(|| {
+                        self.skin_frame_model(
+                            &mut stored[variant][facing_idx][usize::from(backing_opaque)],
+                            quads,
+                            backing_opaque,
+                            (origin.as_vec3(), layer, frame_packed),
+                        )
+                    })
+                    .flatten();
+                if skinned.is_some() {
+                    if culling.checks_vertices()
+                        && !super::entity::RenderEntityBounds::render_glowing(f, self)
+                    {
+                        self.cull_skinned(out, entity_start, skinned);
                     }
-                    for (corner, uv) in q.corners.into_iter().zip(q.uv) {
-                        out.push(Vertex {
-                            normal: q.normal,
-                            pos: (origin + corner).as_vec3().to_array(),
-                            uv,
-                            layer,
-                            color: 0xFFFF_FFFF,
-                            light: frame_packed,
-                            glint_uv: [0.0, 0.0],
-                        });
+                } else {
+                    out.reserve(quads.len() * 4);
+                    for q in quads {
+                        if backing_opaque && q.back_face {
+                            continue;
+                        }
+                        for (corner, uv) in q.corners.into_iter().zip(q.uv) {
+                            out.push(Vertex {
+                                normal: q.normal,
+                                pos: (origin + corner).as_vec3().to_array(),
+                                uv,
+                                layer,
+                                color: 0xFFFF_FFFF,
+                                light: frame_packed,
+                                glint_uv: [0.0, 0.0],
+                            });
+                        }
                     }
+                    self.finish_lit_entity(culling, f, out, entity_start);
                 }
+                // The frame; what it shows is an item or a map, Horizon's to light: not the
+                // layer's.
+                self.lit_posed_entity(entity_start..out.len(), posed);
+            } else {
+                self.finish_lit_entity(culling, f, out, entity_start);
+                self.lit_entity(entity_start..out.len());
             }
-            self.finish_lit_entity(culling, f, out, entity_start);
-            // The frame; what it shows is an item or a map, Horizon's to light: not the layer's.
-            self.lit_entity(entity_start..out.len());
             if culling.rays_only() {
                 return;
             }
@@ -1235,11 +1372,7 @@ impl Game<'_> {
                 * glam::DMat4::from_translation(glam::DVec3::new(0.0, 0.0, depth))
                 * rot_z
                 * glam::DMat4::from_scale(glam::DVec3::splat(0.5));
-            let use_static = can_use_static
-                && stack.count > 0
-                && stack.damage == 0
-                && stack.data().is_none()
-                && self.pack.item_renderer.is_static_item(&stack.item);
+            let use_static = stack.count > 0 && stack.damage == 0 && stack.data().is_none();
             let matrix = m.as_mat4();
             let entity_start = out.len();
             self.mark_entity(entity_start, f.kind());
@@ -1248,12 +1381,19 @@ impl Game<'_> {
             let posed = self.posed_vertices();
             let light = horizon_client::block_entity_render::vertex_light(item_light);
             let mut dynamic_state: Option<horizon_client::item_render::ItemRenderState> = None;
-            let (state, hdr) = if use_static
-                && let Some(cached) = static_cache
-                    .as_mut()
-                    .and_then(|cache| cache.get(&stack.item))
-            {
-                (&cached.state, self.item_hdr(&stack.item, hdr_on))
+            let mut plain_item = use_static
+                .then(|| {
+                    self.plain_item(
+                        &mut plain_items,
+                        &stack.item,
+                        horizon_assets::item_model::DisplayContext::Fixed,
+                        hdr_on,
+                    )
+                })
+                .flatten()
+                .map(|kind| kind.draw_parts());
+            let (state, hdr) = if let Some((cached, hdr, _)) = &plain_item {
+                (&cached.state, *hdr)
             } else {
                 let owner = frame_owner(f);
                 let resolved = self.resolve_item_uncached_into(
@@ -1270,7 +1410,12 @@ impl Game<'_> {
             };
             // Posed on the GPU when every layer can be.
             let skinned = skinning
-                .then(|| self.submit_item_skinned_hdr(state, hdr, &[matrix], light, lights))
+                .then(|| match &mut plain_item {
+                    Some((_, _, plan)) => {
+                        self.submit_plain_item_skinned((state, hdr, plan), &[matrix], light, lights)
+                    }
+                    None => self.submit_item_skinned_hdr(state, hdr, &[matrix], light, lights),
+                })
                 .flatten();
             if skinned.is_none() {
                 self.submit_item_world_hdr(state, hdr, matrix, light, out);

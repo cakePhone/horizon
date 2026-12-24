@@ -3,7 +3,7 @@
 struct Vec3 { x: f64, y: f64, z: f64 }
 impl Vec3 { fn new(x: f64, y: f64, z: f64) -> Self { Self { x, y, z } } }
 #[derive(PartialEq)]
-enum Species { SulfurCube, Ordinary }
+enum Species { SulfurCube, Shulker, Ordinary }
 struct Attributes { knockback_resistance: f64 }
 struct Random;
 impl Random { fn next_double(&self) -> f64 { panic!("nonzero fixture direction must not draw randomness") } }
@@ -36,7 +36,7 @@ use health::{Knock, Hurting};
 #[derive(Clone, Copy)]
 struct HurtSource<'a>(&'a str);
 struct Attack { attacker: i32 }
-enum Who { Mob(u32) }
+mod mobs { pub enum HurtWho { Mob(u32) } }
 struct Ground { on_ground: bool }
 mod motion {
     use super::*;
@@ -45,7 +45,7 @@ mod motion {
 }
 struct Game<'a> { player: Option<motion::PlayerMotion>, level: DamageLevel<'a> }
 impl Game<'_> {
-    fn player_hurt_by(&self) -> Option<(Who, ())> { None }
+    fn player_hurt_by(&self) -> Option<(mobs::HurtWho, ())> { None }
     fn attack_of(&self, _: i32) -> Attack { Attack { attacker: 0 } }
     fn legacy_rules(&self) -> bool { false }
 }
@@ -55,7 +55,7 @@ mod legacy_combat {
     pub fn knockback(_: [f64; 3], _: f64, _: (f64, f64)) -> [f64; 3] { panic!("modern fixture") }
 }
 #[macro_export]
-macro_rules! damage_level_of { ($game:ident, $attack:ident) => { &mut $game.level }; }
+macro_rules! damage_level_of { ($game:ident, $attack:ident, on $player:ident) => { &mut $game.level }; }
 mod game { pub mod entity { pub(crate) use crate::damage_level_of; } }
 mod creaking {
     pub fn is_creaking(_: &super::Mob) -> bool { false }

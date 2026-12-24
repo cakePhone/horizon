@@ -472,6 +472,7 @@ impl Game<'_> {
                 on_ground: false,
                 support: Default::default(),
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: Default::default(),
                 saved: None,
                 size_answer: None,

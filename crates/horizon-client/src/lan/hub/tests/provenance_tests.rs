@@ -702,9 +702,9 @@ fn provenance_disabled_command_packet_is_byte_identical_and_enabled_tools_are_re
     use super::*;
     use horizon_protocol::packets::play::Clientbound;
     let mut sync = SyncData::empty();
-    sync.commands = Some(crate::lan::commands::CommandTree {
-        root: serde_json::json!({"type":"root","children":{"help":{"type":"literal","executable":true}}}),
-    });
+    sync.commands = Some(crate::lan::commands::CommandTree::from_report(
+        serde_json::json!({"type":"root","children":{"help":{"type":"literal","executable":true}}}),
+    ));
     let (mut hub, _) = hub_with_sync(sync);
     let tree = hub.sync.commands.as_ref().unwrap();
     for level in 0..=4 {

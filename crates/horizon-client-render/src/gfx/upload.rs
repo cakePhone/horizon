@@ -402,6 +402,8 @@ fn create_banded(
     desc.usage |= wgpu::TextureUsages::COPY_DST;
     let texture = device.create_texture(&desc);
     let (mut offset, mut staged, mut previous) = (0, 0, None);
+    // A driver that stopped answering is waited for once, not once a band.
+    let mut answering = true;
     // The order `create_texture_with_data` reads `LayerMajor` data in.
     for layer in 0..desc.array_layer_count() {
         for mip in 0..desc.mip_level_count {
@@ -440,11 +442,9 @@ fn create_banded(
                 if staged >= band {
                     if let Some(index) = queue.submit([])
                         && let Some(earlier) = previous.replace(index)
+                        && answering
                     {
-                        let _ = device.poll(wgpu::PollType::Wait {
-                            submission_index: Some(earlier),
-                            timeout: None,
-                        });
+                        answering = super::gpu_wait::wait(device, Some(earlier), None).is_ok();
                     }
                     staged = 0;
                 }

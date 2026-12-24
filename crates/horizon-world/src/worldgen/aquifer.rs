@@ -1,11 +1,13 @@
 //! Global fluid selection and the 26.3 aquifer terrain paths.
 mod config;
 mod noise_based;
+mod surface_levels;
 use crate::registry::BlockStateId;
 pub use config::{AquiferConfig, AquiferField, AquiferSamplers};
 pub use noise_based::{
     AquiferBlockStates, AquiferError, NoiseBasedAquifer, RegistryAquiferBlockStates,
 };
+pub use surface_levels::SurfaceLevels;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FluidStatus {

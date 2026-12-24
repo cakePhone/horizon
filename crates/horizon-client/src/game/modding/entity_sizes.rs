@@ -1958,6 +1958,7 @@ mod tests {
                     fall_distance: 0.0,
                     on_ground: false,
                     stuck: Vec3::ZERO,
+                    touched_water: false,
                     damage: Default::default(),
                     saved: None,
                     support: Default::default(),

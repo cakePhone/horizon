@@ -125,7 +125,7 @@ impl Game<'_> {
     fn falling_block_landed(&mut self, f: &mut FallingBlock) {
         if f.fall_distance > 0.0 {
             let bounds = f.bounds();
-            if let Some(distance) = self.non_living_fall_on(
+            if let Some((distance, _)) = self.non_living_fall_on(
                 f.id,
                 f.position,
                 bounds,
@@ -255,9 +255,6 @@ impl Game<'_> {
             f.position.y + movement.y,
             f.position.z + movement.z,
         );
-        if movement.y < 0.0 {
-            f.fall_distance -= f64::from(movement.y as f32);
-        }
         let from = f.position;
         f.position = next;
         if !gate.skipped() {
@@ -282,9 +279,6 @@ impl Game<'_> {
         }
         if movement.z != wanted.z {
             f.velocity.z = 0.0;
-        }
-        if on_ground {
-            self.falling_block_landed(f);
         }
         // applyEffectsFromBlocks: WebBlock.entityInside makes it stuck
         // (Entity.makeStuckInBlock), BubbleColumnBlock.entityInside lifts or
@@ -377,6 +371,29 @@ impl Game<'_> {
             self.bubble_column_particles(pos);
         }
         self.entity_powder_snow_particles(from, f.position, f.bounds(), f.velocity, false);
+        // The end of applyEffectsFromBlocks: `updateFallDistanceAndCheckFallDamage`, after the
+        // blocks of the move, so what it fell through counts in the tick it lands too.
+        if !f.touched_water && (f.fall_distance > 0.0 || movement.y < 0.0) {
+            let record = MovementRecord {
+                from,
+                to: f.position,
+                original: recorded.then_some(wanted),
+            };
+            let broken = self.fall_break(record, |at| dims.bounds(at));
+            if broken.reset {
+                f.fall_distance = 0.0;
+            }
+            f.touched_water = broken.water;
+        }
+        if movement.y < 0.0 {
+            f.fall_distance -= movement.y;
+        }
+        if f.touched_water {
+            f.fall_distance = 0.0;
+        }
+        if on_ground {
+            self.falling_block_landed(f);
+        }
         // FallingBlockEntity.tick handles its portal after the move's block
         // effects, before placing/dropping on the floor under an End portal.
         let teleported = self.falling_through_portal(f);

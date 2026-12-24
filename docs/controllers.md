@@ -93,9 +93,11 @@ The read is main-thread-only, which the game's poll already is.
   and "Xbox One and DualShock 4 output" below). The log says `Controller
   output off` when the reader starts. Gilrs' force feedback is not part of
   it: vibration still plays through the system's driver, and the Vibration
-  option turns that off. It is for a pad whose input stops after a press or
-  two: with the switch set and Vibration off the game only reads the pad, so
-  a pad that then keeps working was stopped by the game's writes, and one
+  option turns that off. A pad gilrs can't vibrate (Steam Input's on Linux,
+  "Rumble" below) doesn't vibrate with the switch set. It is for a pad whose
+  input stops after a press or two: with the switch set and Vibration off the
+  game only reads the pad, so a pad that then keeps working was stopped by
+  the game's writes, and one
   that still stops was not.
 
 ## Default mapping
@@ -868,9 +870,17 @@ its level still spins at well over half its speed and is felt near full force
 (a slider at 50% played like 100%), so halfway on the slider is a quarter of
 the level and is felt as a quarter. 1 is the full pulse, 0 silences it.
 The split's tick only plays when the pad's own cursor made the click: the
-mouse never buzzes. Other pads go through gilrs force feedback: Linux (evdev
-force feedback, including Steam Input's virtual pad) and Windows support it;
-macOS gilrs has no force feedback, so it is silently skipped there.
+mouse never buzzes. Other pads go through gilrs force feedback, which Linux
+(evdev) and Windows support and macOS doesn't. On Linux gilrs only takes a pad
+that also lists the periodic effects and a gain, as every kernel driver's does.
+Steam Input's virtual pad (28de:11ff) lists `FF_RUMBLE` alone, so
+`horizon-dualsense`'s `evdev` writes such a pad's effect to its event device
+itself, and the stop at its end, since Steam
+[ignores the effect's length](https://github.com/ValveSoftware/steam-for-linux/issues/13997).
+A newer vibration replaces the one playing. Turning vibration off, playing on
+with another pad and quitting stop it at once.
+A pad's first vibration logs `Controller vibration:` with the way it takes or
+why there is none; a write that fails is logged once.
 
 ## DualSense output
 

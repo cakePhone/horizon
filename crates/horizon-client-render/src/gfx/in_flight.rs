@@ -2,7 +2,7 @@
 //! submitted, keeping frames no swapchain paces at most two ahead of the GPU, and a
 //! screenshot's copy.
 
-use super::{Renderer, ScreenshotRequest, copy_frame, submit};
+use super::{Renderer, ScreenshotRequest, copy_frame, gpu_wait, submit};
 
 impl Drop for Renderer {
     fn drop(&mut self) {
@@ -12,6 +12,13 @@ impl Drop for Renderer {
         // `surface` is declared before `queue` in `Renderer`: drain any in-flight
         // submission/present on the submit thread before `surface` destroys the swapchain.
         self.queue.wait();
+        let spare = self
+            .spare_surface
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.surface.is_some() || spare.is_some() {
+            gpu_wait::before_surface_change(&self.device);
+        }
     }
 }
 

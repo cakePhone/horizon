@@ -323,6 +323,16 @@ fn plan(outputs: &[Option<Writes>]) -> Vec<PassPlan> {
         .collect()
 }
 
+/// How many of the chain's two targets `plan`'s passes draw into: none for one pass, one for
+/// two, since the last draws the picture.
+fn chain_targets(plan: &[PassPlan]) -> usize {
+    let slot = |p: &PassPlan| match p.writes {
+        Writes::Chain(slot) => Some(slot + 1),
+        _ => None,
+    };
+    plan.iter().filter_map(slot).max().unwrap_or(0)
+}
+
 /// A pack target's size: `scale` of the world's `size`, at least a texel.
 pub(super) fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
     size.map(|s| ((s as f32 * scale).ceil() as u32).max(1))
@@ -354,7 +364,7 @@ pub struct NativePost {
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
     /// Two targets of the world's size, written in turn (none with a single pass).
-    targets: Option<([u32; 2], [wgpu::TextureView; 2])>,
+    targets: Option<([u32; 2], Vec<wgpu::TextureView>)>,
     /// The frame's shadow map, its comparison sampler (bindings 6 and 7), the translucent map
     /// and its colour (bindings 9 and 10).
     shadow: (
@@ -1992,11 +2002,8 @@ impl NativePost {
             self.named = Some((size, views));
             self.groups = None;
         }
-        let chain = self
-            .plan
-            .iter()
-            .any(|p| matches!(p.writes, Writes::Chain(_)));
-        if chain && self.targets.as_ref().is_none_or(|t| t.0 != size) {
+        let slots = chain_targets(&self.plan);
+        if slots > 0 && self.targets.as_ref().is_none_or(|t| t.0 != size) {
             let target = |label| {
                 device
                     .create_texture(&wgpu::TextureDescriptor {
@@ -2017,13 +2024,9 @@ impl NativePost {
                     })
                     .create_view(&Default::default())
             };
-            self.targets = Some((
-                size,
-                [
-                    target("Native shader pack A"),
-                    target("Native shader pack B"),
-                ],
-            ));
+            let labels = ["Native shader pack A", "Native shader pack B"];
+            let views = labels[..slots].iter().map(|&label| target(label)).collect();
+            self.targets = Some((size, views));
             self.groups = None;
         }
         // The scene's TLAS and store are replaced as they grow: groups holding old ones go.
@@ -2877,6 +2880,14 @@ mod tests {
         assert!(writes[4] == Writes::Picture);
         let reads: Vec<_> = p.iter().map(|p| p.reads).collect();
         assert_eq!(reads, [None, None, Some(0), Some(0), Some(1)]);
+    }
+    #[test]
+    fn a_chain_makes_only_the_targets_its_passes_draw_into() {
+        use super::{Writes, chain_targets, plan};
+        assert_eq!(chain_targets(&plan(&[None])), 0);
+        assert_eq!(chain_targets(&plan(&[None, None])), 1);
+        assert_eq!(chain_targets(&plan(&[None, None, None])), 2);
+        assert_eq!(chain_targets(&plan(&[Some(Writes::Target(0)), None])), 0);
     }
     /// `[sky] sun_path_rotation` turns the sun and moon the stages read with the shadow light,
     /// and without it the path stays overhead, in the X-Y plane.

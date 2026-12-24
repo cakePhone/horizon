@@ -1886,6 +1886,11 @@ mod tests {
                 })
                 .collect();
             meshes.push((99, mesh((0, 0), 64, 0)));
+            // A range no mesh holds (the renderer's shared quad indices), which the
+            // caller moves itself: it must not keep the page from shrinking.
+            let loose = indices.then(|| arena.alloc(&device, &mut encoder, len).unwrap());
+            let held_loose = loose.map(|(page, _)| (page, len));
+            let extra = if indices { span } else { 0 };
             // Grown past `SHRINK_MIN_BYTES` in the same encoder (the writes before
             // reach the grown buffer), then mostly freed, as after a teleport.
             let big = (64u64 << 20).div_ceil(stride);
@@ -1899,7 +1904,14 @@ mod tests {
             arena.video_memory_full = true;
             let held = meshes.iter_mut().map(|(_, s)| s);
             assert_eq!(
-                begin_shrink(&mut arena, &device, held, part, Arena::oversized),
+                begin_shrink(
+                    &mut arena,
+                    &device,
+                    held,
+                    part,
+                    held_loose,
+                    Arena::oversized
+                ),
                 Some(false)
             );
             assert_eq!((arena.closing(), arena.pages.len()), (None, 1));
@@ -1907,12 +1919,23 @@ mod tests {
             arena.video_memory_full = false;
             let held = meshes.iter_mut().map(|(_, s)| s);
             assert_eq!(
-                begin_shrink(&mut arena, &device, held, part, Arena::oversized),
+                begin_shrink(
+                    &mut arena,
+                    &device,
+                    held,
+                    part,
+                    held_loose,
+                    Arena::oversized
+                ),
                 Some(true)
             );
             assert_eq!(arena.closing(), Some(0));
-            // Half as much again as the five meshes' ranges, rounded up to `GRAIN`.
-            let target = (5 * span + (5 * span) / 2).next_multiple_of(GRAIN);
+            // Half as much again as the ranges in use, rounded up to `GRAIN`.
+            let used = 5 * span + extra;
+            let target = (used + used / 2).next_multiple_of(GRAIN);
+            if let Some((page, start)) = loose {
+                arena.release(page, start, len);
+            }
             assert_eq!(arena.pages[1].as_ref().unwrap().capacity, target);
             // New ranges go to the new page meanwhile.
             let upload = arena.alloc(&device, &mut encoder, GRAIN).unwrap();

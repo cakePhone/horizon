@@ -1,6 +1,6 @@
 pub use client::client_session::{
     BlockBreakingState, ClientBossBarEntry, ClientFrameStats, ClientPlayerSkin, ClientPlayerSkins,
-    ClientServer, ClientTabList, ClientTabListEntry, ClientTitles, ItemUse,
+    ClientServer, ClientTabList, ClientTabListEntry, ClientTitles, ItemUse, TabListPlayer,
 };
 pub use client::client_session::{ClientDialogInput, ClientDialogInputKind, ClientDialogView};
 pub use client::client_session::{ClientDisconnect, ClientDisconnectKind};

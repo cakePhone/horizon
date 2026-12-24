@@ -59,7 +59,7 @@ impl Atlases {
         // sprites. The GPU may still be using them, and what the last pack drew into, so wait
         // for it; this is rare.
         self.materials = None;
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = crate::gfx::gpu_wait::wait(device, None, None);
         // Submitted inside the scopes too: the copies can find no room as well.
         let Some((colour, materials)) = made(device, Kind::PackAtlas, || {
             let (colour, materials, commands) = Self::make(device, sprites);

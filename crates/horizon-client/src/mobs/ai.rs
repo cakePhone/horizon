@@ -205,7 +205,9 @@ mod inside_walk_tests {
                 install_walk_hooks();
             },
             |w, types| {
+                // A zombie is `#immune_to_freezing` since 26.4.
                 let mut mob = mob_at_move(types);
+                mob.kind = Arc::new(types.types["minecraft:pig"].clone());
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 crate::block_contact::in_level(Some("minecraft:overworld"), || {

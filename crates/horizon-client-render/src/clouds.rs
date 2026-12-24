@@ -387,107 +387,85 @@ pub(crate) struct Mesh {
     mask: Option<CloudMask>,
     wrap_x: Vec<usize>,
     wrap_z: Vec<usize>,
-    pub vertices: Vec<crate::mesher::Vertex>,
+    quads: Vec<Quad>,
+    uv: [f32; 2],
     pub tile_indices: Vec<u32>,
     tiles: Vec<CloudTile>,
     quad_tile: Vec<u8>,
 }
 
-#[inline(always)]
-fn push_quad(
-    vertices: &mut Vec<crate::mesher::Vertex>,
-    p: [[f32; 3]; 4],
-    shade: u32,
-    normal: [i8; 4],
-    uv: [f32; 2],
-) {
-    let make = |pos| crate::mesher::Vertex {
-        normal,
-        pos,
-        uv,
-        layer: 4,
-        color: u32::MAX,
-        light: shade,
-        glint_uv: [0.0, 0.0],
-    };
-    vertices.extend_from_slice(&[make(p[0]), make(p[1]), make(p[2]), make(p[3])]);
+/// One quad of the mesh: the cell it is in, from the snapped origin, and which of
+/// [`FACES`] it is. [`Quad::vertices`] writes out the four vertices at upload, so the
+/// mesh keeps 6 bytes a quad on the CPU instead of the 176 the GPU holds.
+#[derive(Clone, Copy)]
+pub(crate) struct Quad {
+    x: i16,
+    z: i16,
+    face: u8,
 }
 
-#[cold]
-fn emit_inward_faces(vertices: &mut Vec<crate::mesher::Vertex>, x0: f32, z0: f32, uv: [f32; 2]) {
-    let x1 = x0 + 12.0;
-    let z1 = z0 + 12.0;
-    const Y0: f32 = 0.0;
-    const Y1: f32 = 4.0;
-    // Vanilla inward emission order is directions 0..6 with reversed winding and inverted normals.
-    let faces = [
-        (
-            [[x0, Y0, z0], [x0, Y0, z1], [x1, Y0, z1], [x1, Y0, z0]],
-            1,
-            [0, 127, 0, 0],
-        ),
-        (
-            [[x1, Y1, z0], [x1, Y1, z1], [x0, Y1, z1], [x0, Y1, z0]],
-            0,
-            [0, -127, 0, 0],
-        ),
-        (
-            [[x1, Y0, z0], [x1, Y1, z0], [x0, Y1, z0], [x0, Y0, z0]],
-            2,
-            [0, 0, 127, 0],
-        ),
-        (
-            [[x0, Y0, z1], [x0, Y1, z1], [x1, Y1, z1], [x1, Y0, z1]],
-            2,
-            [0, 0, -127, 0],
-        ),
-        (
-            [[x0, Y0, z0], [x0, Y1, z0], [x0, Y1, z1], [x0, Y0, z1]],
-            3,
-            [127, 0, 0, 0],
-        ),
-        (
-            [[x1, Y0, z1], [x1, Y1, z1], [x1, Y1, z0], [x1, Y0, z0]],
-            3,
-            [-127, 0, 0, 0],
-        ),
-    ];
-    for (p, shade, normal) in faces {
-        push_quad(vertices, p, shade, normal, uv);
+/// Each face's corners, from the cell's low corner, its shade and normal.
+type Face = ([[f32; 3]; 4], u32, [i8; 4]);
+/// 0 and 1: top and bottom. 2..6: the sides, north, south, west, east. 6..12: the inward
+/// faces, in vanilla's emission order (directions 0..6, reversed winding, inverted
+/// normals). 12 and 13: the flat cell, seen from below and above.
+#[rustfmt::skip]
+const FACES: [Face; 14] = {
+    const X: f32 = 12.0;
+    const Y: f32 = 4.0;
+    const O: f32 = 0.0;
+    [
+        ([[O, Y, O], [O, Y, X], [X, Y, X], [X, Y, O]], 0, [0, 127, 0, 0]),
+        ([[X, O, O], [X, O, X], [O, O, X], [O, O, O]], 1, [0, -127, 0, 0]),
+        ([[O, O, O], [O, Y, O], [X, Y, O], [X, O, O]], 2, [0, 0, -127, 0]),
+        ([[X, O, X], [X, Y, X], [O, Y, X], [O, O, X]], 2, [0, 0, 127, 0]),
+        ([[O, O, X], [O, Y, X], [O, Y, O], [O, O, O]], 3, [-127, 0, 0, 0]),
+        ([[X, O, O], [X, Y, O], [X, Y, X], [X, O, X]], 3, [127, 0, 0, 0]),
+        ([[O, O, O], [O, O, X], [X, O, X], [X, O, O]], 1, [0, 127, 0, 0]),
+        ([[X, Y, O], [X, Y, X], [O, Y, X], [O, Y, O]], 0, [0, -127, 0, 0]),
+        ([[X, O, O], [X, Y, O], [O, Y, O], [O, O, O]], 2, [0, 0, 127, 0]),
+        ([[O, O, X], [O, Y, X], [X, Y, X], [X, O, X]], 2, [0, 0, -127, 0]),
+        ([[O, O, O], [O, Y, O], [O, Y, X], [O, O, X]], 3, [127, 0, 0, 0]),
+        ([[X, O, X], [X, Y, X], [X, Y, O], [X, O, O]], 3, [-127, 0, 0, 0]),
+        ([[X, O, O], [X, O, X], [O, O, X], [O, O, O]], 0, [0; 4]),
+        ([[O, O, O], [O, O, X], [X, O, X], [X, O, O]], 0, [0; 4]),
+    ]
+};
+const INWARD: u8 = 6;
+const FLAT: u8 = 12;
+
+impl Quad {
+    #[inline(always)]
+    fn vertices(self, uv: [f32; 2]) -> [crate::mesher::Vertex; 4] {
+        let (corners, light, normal) = FACES[usize::from(self.face)];
+        let (x0, z0) = (f32::from(self.x) * 12.0, f32::from(self.z) * 12.0);
+        corners.map(|[x, y, z]| crate::mesher::Vertex {
+            normal,
+            pos: [x0 + x, y, z0 + z],
+            uv,
+            layer: 4,
+            color: u32::MAX,
+            light,
+            glint_uv: [0.0, 0.0],
+        })
     }
 }
 
 #[inline(always)]
 fn emit_fancy_cell(
-    vertices: &mut Vec<crate::mesher::Vertex>,
+    quads: &mut Vec<Quad>,
     vert_mask: u8,
     side_bits: u8,
     rel: [i32; 2],
-    pos: [f32; 2],
-    uv: [f32; 2],
+    cell: (i16, i16),
 ) {
-    let [x0, z0] = pos;
-    let x1 = x0 + 12.0;
-    let z1 = z0 + 12.0;
-    const Y0: f32 = 0.0;
-    const Y1: f32 = 4.0;
+    let (x, z) = cell;
+    let mut push = |face| quads.push(Quad { x, z, face });
     if vert_mask & (1 << 1) != 0 {
-        push_quad(
-            vertices,
-            [[x0, Y1, z0], [x0, Y1, z1], [x1, Y1, z1], [x1, Y1, z0]],
-            0,
-            [0, 127, 0, 0],
-            uv,
-        );
+        push(0);
     }
     if vert_mask & 1 != 0 {
-        push_quad(
-            vertices,
-            [[x1, Y0, z0], [x1, Y0, z1], [x0, Y0, z1], [x0, Y0, z0]],
-            1,
-            [0, -127, 0, 0],
-            uv,
-        );
+        push(1);
     }
     let [rel_x, rel_z] = rel;
     let vis = (u8::from(rel_z > 0) << 2)
@@ -496,66 +474,29 @@ fn emit_fancy_cell(
         | (u8::from(rel_x < 0) << 5);
     let sides = side_bits & vis;
     if sides != 0 {
-        if sides & (1 << 2) != 0 {
-            push_quad(
-                vertices,
-                [[x0, Y0, z0], [x0, Y1, z0], [x1, Y1, z0], [x1, Y0, z0]],
-                2,
-                [0, 0, -127, 0],
-                uv,
-            );
-        }
-        if sides & (1 << 3) != 0 {
-            push_quad(
-                vertices,
-                [[x1, Y0, z1], [x1, Y1, z1], [x0, Y1, z1], [x0, Y0, z1]],
-                2,
-                [0, 0, 127, 0],
-                uv,
-            );
-        }
-        if sides & (1 << 4) != 0 {
-            push_quad(
-                vertices,
-                [[x0, Y0, z1], [x0, Y1, z1], [x0, Y1, z0], [x0, Y0, z0]],
-                3,
-                [-127, 0, 0, 0],
-                uv,
-            );
-        }
-        if sides & (1 << 5) != 0 {
-            push_quad(
-                vertices,
-                [[x1, Y0, z0], [x1, Y1, z0], [x1, Y1, z1], [x1, Y0, z1]],
-                3,
-                [127, 0, 0, 0],
-                uv,
-            );
+        for face in 2..6 {
+            if sides & (1 << face) != 0 {
+                push(face);
+            }
         }
     }
     if rel_x.abs() <= 1 && rel_z.abs() <= 1 {
-        emit_inward_faces(vertices, x0, z0, uv);
+        for face in INWARD..FLAT {
+            push(face);
+        }
     }
 }
 
 #[inline(always)]
-fn emit_flat_cell(vertices: &mut Vec<crate::mesher::Vertex>, x0: f32, z0: f32, uv: [f32; 2]) {
-    let x1 = x0 + 12.0;
-    let z1 = z0 + 12.0;
-    let make = |pos| crate::mesher::Vertex {
-        normal: [0; 4],
-        pos,
-        uv,
-        layer: 4,
-        color: u32::MAX,
-        light: 0,
-        glint_uv: [0.0, 0.0],
-    };
-    let v0 = make([x1, 0.0, z0]);
-    let v1 = make([x1, 0.0, z1]);
-    let v2 = make([x0, 0.0, z1]);
-    let v3 = make([x0, 0.0, z0]);
-    vertices.extend_from_slice(&[v0, v1, v2, v3, v3, v2, v1, v0]);
+fn emit_flat_cell(quads: &mut Vec<Quad>, (x, z): (i16, i16)) {
+    quads.extend_from_slice(&[
+        Quad { x, z, face: FLAT },
+        Quad {
+            x,
+            z,
+            face: FLAT + 1,
+        },
+    ]);
 }
 
 impl Mesh {
@@ -565,6 +506,25 @@ impl Mesh {
     /// reach the GPU.
     pub fn forget(&mut self) {
         self.key = None;
+    }
+
+    /// How many vertices [`Self::write_vertices`] writes.
+    pub fn vertex_count(&self) -> usize {
+        self.quads.len() * 4
+    }
+
+    /// Each quad's four vertices, in the order [`Self::tile_indices`] counts them.
+    pub fn write_vertices(&self, mut out: impl FnMut(&[crate::mesher::Vertex; 4])) {
+        for quad in &self.quads {
+            out(&quad.vertices(self.uv));
+        }
+    }
+
+    #[cfg(test)]
+    fn vertices(&self) -> Vec<crate::mesher::Vertex> {
+        let mut out = Vec::with_capacity(self.vertex_count());
+        self.write_vertices(|quad| out.extend_from_slice(quad));
+        out
     }
 
     /// Spatial tiles partitioning [`Self::tile_indices`], ordered nearest-first from the slab center.
@@ -584,7 +544,7 @@ impl Mesh {
     fn rebuild_tiles(&mut self, _radius: i32) {
         self.tiles.clear();
         self.tile_indices.clear();
-        let quads = self.vertices.len() / 4;
+        let quads = self.quads.len();
         if quads == 0 {
             self.tile_indices.shrink_to_fit();
             self.quad_tile.clear();
@@ -599,24 +559,12 @@ impl Mesh {
         let mut max_z = [f32::NEG_INFINITY; SECTOR_COUNT];
         self.quad_tile.clear();
         self.quad_tile.reserve(quads);
-        for q in 0..quads {
-            let v = &self.vertices[q * 4..q * 4 + 4];
-            let qmin_x = v[0].pos[0]
-                .min(v[1].pos[0])
-                .min(v[2].pos[0])
-                .min(v[3].pos[0]);
-            let qmax_x = v[0].pos[0]
-                .max(v[1].pos[0])
-                .max(v[2].pos[0])
-                .max(v[3].pos[0]);
-            let qmin_z = v[0].pos[2]
-                .min(v[1].pos[2])
-                .min(v[2].pos[2])
-                .min(v[3].pos[2]);
-            let qmax_z = v[0].pos[2]
-                .max(v[1].pos[2])
-                .max(v[2].pos[2])
-                .max(v[3].pos[2]);
+        for quad in &self.quads {
+            let v = quad.vertices([0.0; 2]);
+            let [qmin_x, qmin_z] =
+                [0, 2].map(|a| v.iter().map(|v| v.pos[a]).fold(f32::INFINITY, f32::min));
+            let [qmax_x, qmax_z] =
+                [0, 2].map(|a| v.iter().map(|v| v.pos[a]).fold(f32::NEG_INFINITY, f32::max));
             let cx = 0.5 * (qmin_x + qmax_x);
             let cz = 0.5 * (qmin_z + qmax_z);
             // Map angle in [-PI, PI] into clockwise sector 0..SECTOR_COUNT so
@@ -672,9 +620,10 @@ impl Mesh {
             self.mask = Some(CloudMask::build(input.texture));
         }
         let mask = self.mask.as_ref().expect("cloud mask built");
-        self.vertices.clear();
+        self.quads.clear();
+        self.uv = input.uv;
         if mask.filled_count == 0 {
-            self.vertices.shrink_to_fit();
+            self.quads.shrink_to_fit();
             self.rebuild_tiles(key.radius);
             self.key = Some(key);
             return (true, uniform);
@@ -695,24 +644,23 @@ impl Mesh {
         }
 
         // Pre-size on cold builds using the texture's actual cloud fill ratio so
-        // `vertices` avoids repeated doubling reallocations and 2x capacity overshoot.
-        if self.vertices.capacity() == 0 {
+        // `quads` avoids repeated doubling reallocations and 2x capacity overshoot.
+        if self.quads.capacity() == 0 {
             let total = (mask.w as usize).saturating_mul(mask.h as usize).max(1);
             let est_filled =
                 (self.cells.len() as u64 * u64::from(mask.filled_count) / total as u64) as usize;
-            let verts_per_cell = if !input.fast && key.top && key.bottom {
-                12
+            let per_cell = if !input.fast && key.top && key.bottom {
+                3
             } else {
-                8
+                2
             };
-            self.vertices
-                .reserve((est_filled * verts_per_cell + est_filled * 2).max(256));
+            self.quads
+                .reserve((est_filled * per_cell + est_filled / 2).max(64));
         }
 
         let (w, h) = (mask.w, mask.h);
         let mask_bits = &mask.bits;
         let (cell_x, cell_z) = (key.cell_x, key.cell_z);
-        let uv = input.uv;
         let vert_mask = u8::from(key.bottom) | (u8::from(key.top) << 1);
         let (sub_x, sub_z) = (key.sub_x, key.sub_z);
         // Each cell's quads come from its own texel alone: a large range's cells are shared with
@@ -726,7 +674,7 @@ impl Mesh {
             let base_x = cell_x.rem_euclid(i64::from(w)) as usize;
             let base_z = cell_z.rem_euclid(i64::from(h)) as usize;
             if input.fast {
-                crate::par::extend_frame(&self.cells, share, &mut self.vertices, |cells, out| {
+                crate::par::extend_frame(&self.cells, share, &mut self.quads, |cells, out| {
                     for &(dx, dz) in cells {
                         let (dx, dz) = (i32::from(dx), i32::from(dz));
                         let tx = base_x.wrapping_add(dx as isize as usize) & w_mask;
@@ -734,11 +682,11 @@ impl Mesh {
                         if mask_bits[(tz << w_shift) | tx] == 0 {
                             continue;
                         }
-                        emit_flat_cell(out, dx as f32 * 12.0, dz as f32 * 12.0, uv);
+                        emit_flat_cell(out, (dx as i16, dz as i16));
                     }
                 });
             } else {
-                crate::par::extend_frame(&self.cells, share, &mut self.vertices, |cells, out| {
+                crate::par::extend_frame(&self.cells, share, &mut self.quads, |cells, out| {
                     for &(dx, dz) in cells {
                         let (dx, dz) = (i32::from(dx), i32::from(dz));
                         let tx = base_x.wrapping_add(dx as isize as usize) & w_mask;
@@ -747,14 +695,8 @@ impl Mesh {
                         if bits == 0 {
                             continue;
                         }
-                        emit_fancy_cell(
-                            out,
-                            vert_mask,
-                            bits,
-                            [dx - sub_x, dz - sub_z],
-                            [dx as f32 * 12.0, dz as f32 * 12.0],
-                            uv,
-                        );
+                        let rel = [dx - sub_x, dz - sub_z];
+                        emit_fancy_cell(out, vert_mask, bits, rel, (dx as i16, dz as i16));
                     }
                 });
             }
@@ -784,18 +726,18 @@ impl Mesh {
             }
             let (wrap_x, wrap_z) = (&self.wrap_x, &self.wrap_z);
             if input.fast {
-                crate::par::extend_frame(&self.cells, share, &mut self.vertices, |cells, out| {
+                crate::par::extend_frame(&self.cells, share, &mut self.quads, |cells, out| {
                     for &(dx, dz) in cells {
                         let (dx, dz) = (i32::from(dx), i32::from(dz));
                         let idx = wrap_z[(dz + r) as usize] + wrap_x[(dx + r) as usize];
                         if mask_bits[idx] == 0 {
                             continue;
                         }
-                        emit_flat_cell(out, dx as f32 * 12.0, dz as f32 * 12.0, uv);
+                        emit_flat_cell(out, (dx as i16, dz as i16));
                     }
                 });
             } else {
-                crate::par::extend_frame(&self.cells, share, &mut self.vertices, |cells, out| {
+                crate::par::extend_frame(&self.cells, share, &mut self.quads, |cells, out| {
                     for &(dx, dz) in cells {
                         let (dx, dz) = (i32::from(dx), i32::from(dz));
                         let idx = wrap_z[(dz + r) as usize] + wrap_x[(dx + r) as usize];
@@ -803,27 +745,21 @@ impl Mesh {
                         if bits == 0 {
                             continue;
                         }
-                        emit_fancy_cell(
-                            out,
-                            vert_mask,
-                            bits,
-                            [dx - sub_x, dz - sub_z],
-                            [dx as f32 * 12.0, dz as f32 * 12.0],
-                            uv,
-                        );
+                        let rel = [dx - sub_x, dz - sub_z];
+                        emit_fancy_cell(out, vert_mask, bits, rel, (dx as i16, dz as i16));
                     }
                 });
             }
         }
 
-        if self.vertices.is_empty() {
-            self.vertices.shrink_to_fit();
+        if self.quads.is_empty() {
+            self.quads.shrink_to_fit();
         } else {
-            let len = self.vertices.len();
+            let len = self.quads.len();
             // Release excess capacity if cloud distance shrank or growth overshot,
             // leaving 25% headroom so normal snap-to-snap density shifts don't reallocate.
-            if self.vertices.capacity() > (len + len / 2).max(4096) {
-                self.vertices.shrink_to(len + len / 4);
+            if self.quads.capacity() > (len + len / 2).max(1024) {
+                self.quads.shrink_to(len + len / 4);
             }
         }
 
@@ -852,8 +788,8 @@ mod tests {
         };
         let mut mesh = Mesh::default();
         assert!(mesh.prepare(&input).0);
-        let vertices = bytemuck::cast_slice::<_, u8>(&mesh.vertices).to_vec();
-        let pointer = mesh.vertices.as_ptr();
+        let vertices = bytemuck::cast_slice::<_, u8>(&mesh.vertices()).to_vec();
+        let pointer = mesh.quads.as_ptr();
         for tick in 0..100 {
             input.time = tick;
             input.partial_tick = 0.5;
@@ -862,8 +798,8 @@ mod tests {
             input.color = [0.8, 0.7, 0.6, 0.5];
             let (rebuilt, uniform) = mesh.prepare(&input);
             assert!(!rebuilt);
-            assert_eq!(mesh.vertices.as_ptr(), pointer);
-            assert_eq!(bytemuck::cast_slice::<_, u8>(&mesh.vertices), vertices);
+            assert_eq!(mesh.quads.as_ptr(), pointer);
+            assert_eq!(bytemuck::cast_slice::<_, u8>(&mesh.vertices()), vertices);
             assert_eq!(
                 uniform.offset[1],
                 (f64::from(192.33_f32) - input.camera.y) as f32
@@ -894,8 +830,8 @@ mod tests {
             let mut fresh = Mesh::default();
             fresh.prepare(&input);
             assert_eq!(
-                bytemuck::cast_slice::<_, u8>(&mesh.vertices),
-                bytemuck::cast_slice::<_, u8>(&fresh.vertices)
+                bytemuck::cast_slice::<_, u8>(&mesh.vertices()),
+                bytemuck::cast_slice::<_, u8>(&fresh.vertices())
             );
             assert!(!mesh.prepare(&input).0);
         }
@@ -913,7 +849,7 @@ mod tests {
         let empty = (1, 1, vec![false]);
         input.texture = &empty;
         assert!(reloaded.prepare(&input).0);
-        assert!(reloaded.vertices.is_empty());
+        assert!(reloaded.quads.is_empty());
         assert!(!reloaded.prepare(&input).0);
     }
 
@@ -947,8 +883,8 @@ mod tests {
                     });
                     assert!(rebuilt);
                     assert_eq!(
-                        bytemuck::cast_slice::<_, u8>(&shared.vertices),
-                        bytemuck::cast_slice::<_, u8>(&serial.vertices),
+                        bytemuck::cast_slice::<_, u8>(&shared.vertices()),
+                        bytemuck::cast_slice::<_, u8>(&serial.vertices()),
                         "{}x{} texture, fast {fast}, camera at y {y}",
                         texture.0,
                         texture.1
@@ -987,7 +923,7 @@ mod tests {
             assert_eq!(input.camera.x as f32 + uniform.offset[0], 0.0);
             // The trailing origin still covers the whole range past the camera.
             let far = mesh
-                .vertices
+                .vertices()
                 .iter()
                 .map(|v| v.pos[0] + uniform.offset[0])
                 .fold(f32::MIN, f32::max);
@@ -1103,6 +1039,24 @@ mod tests {
 
     #[test]
     fn optimized_prepare_matches_reference_for_pow2_and_non_pow2_textures() {
+        fn push_quad(
+            vertices: &mut Vec<crate::mesher::Vertex>,
+            p: [[f32; 3]; 4],
+            shade: u32,
+            normal: [i8; 4],
+            uv: [f32; 2],
+        ) {
+            vertices.extend(p.map(|pos| crate::mesher::Vertex {
+                normal,
+                pos,
+                uv,
+                layer: 4,
+                color: u32::MAX,
+                light: shade,
+                glint_uv: [0.0, 0.0],
+            }));
+        }
+
         fn reference_vertices(input: &Input<'_>) -> Vec<crate::mesher::Vertex> {
             let (key, uniform) = input.state();
             let (w, h, tex_cells) = input.texture;
@@ -1119,7 +1073,12 @@ mod tests {
                 }
                 let (x0, z0) = (dx as f32 * 12.0, dz as f32 * 12.0);
                 if input.fast {
-                    emit_flat_cell(&mut out, x0, z0, input.uv);
+                    let x1 = x0 + 12.0;
+                    let z1 = z0 + 12.0;
+                    let down = [[x1, 0.0, z0], [x1, 0.0, z1], [x0, 0.0, z1], [x0, 0.0, z0]];
+                    let up = [down[3], down[2], down[1], down[0]];
+                    push_quad(&mut out, down, 0, [0; 4], input.uv);
+                    push_quad(&mut out, up, 0, [0; 4], input.uv);
                     continue;
                 }
                 let mask = face_mask(
@@ -1213,7 +1172,7 @@ mod tests {
                         mesh.prepare(&input);
                         let expected = reference_vertices(&input);
                         assert_eq!(
-                            bytemuck::cast_slice::<_, u8>(&mesh.vertices),
+                            bytemuck::cast_slice::<_, u8>(&mesh.vertices()),
                             bytemuck::cast_slice::<_, u8>(&expected),
                             "mismatch for {}x{} fast={fast} pos=({x},{y},{z})",
                             texture.0,
@@ -1241,8 +1200,8 @@ mod tests {
         };
         let mut mesh = Mesh::default();
         assert!(mesh.prepare(&input).0);
-        let big_cap = mesh.vertices.capacity();
-        assert!(big_cap > 4096);
+        let big_cap = mesh.quads.capacity();
+        assert!(big_cap > 1024);
         // The flat plane also moves with the sampled layer without changing its quads.
         input.height = -12.25;
         for y in [-13.0, -12.25, -10.0, -8.25, 250.0] {
@@ -1254,7 +1213,7 @@ mod tests {
         // Shrinking cloud range releases excess vertex buffer capacity.
         input.range = 2;
         assert!(mesh.prepare(&input).0);
-        assert!(mesh.vertices.capacity() < big_cap / 2);
+        assert!(mesh.quads.capacity() < big_cap / 2);
     }
 
     #[test]
@@ -1277,7 +1236,8 @@ mod tests {
         };
         let mut mesh = Mesh::default();
         assert!(mesh.prepare(&input).0);
-        let quads = mesh.vertices.len() / 4;
+        let vertices = mesh.vertices();
+        let quads = vertices.len() / 4;
         assert!(quads > 0);
         assert_eq!(mesh.tile_indices.len(), quads * 6);
         let mut seen = vec![false; quads];
@@ -1295,7 +1255,7 @@ mod tests {
                 let q = (b / 4) as usize;
                 assert!(!seen[q], "quad {q} emitted twice");
                 seen[q] = true;
-                for v in &mesh.vertices[q * 4..q * 4 + 4] {
+                for v in &vertices[q * 4..q * 4 + 4] {
                     assert!(v.pos[0] >= tile.min_x && v.pos[0] <= tile.max_x);
                     assert!(v.pos[2] >= tile.min_z && v.pos[2] <= tile.max_z);
                 }
