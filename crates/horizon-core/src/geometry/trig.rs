@@ -63,11 +63,11 @@ pub fn atan2(mut y: f64, mut x: f64) -> f64 {
             .map(|i| {
                 let a = fdlibm_asin(f64::from(i) / 256.0);
                 // HotSpot's x86-64 cosine intrinsic rounds entry 61 one ulp
-                // above the correctly rounded value the platform cos gives.
-                let c = if i == 61 {
+                // above the correctly rounded value `jmath::cos` gives.
+                let c = if i == 61 && cfg!(not(target_arch = "aarch64")) {
                     f64::from_bits(0x3fef_140a_0a08_6af1)
                 } else {
-                    a.cos()
+                    crate::jmath::cos(a)
                 };
                 (a, c)
             })
@@ -386,6 +386,32 @@ mod tests {
         }
         assert_eq!(fdlibm_asin(60.0 / 256.0).to_bits(), 0x3fce_481c_0fce_7134);
         assert_eq!(fdlibm_asin(61.0 / 256.0).to_bits(), 0x3fce_cbd7_5b6c_d8f0);
+    }
+    /// What 26.4.1 computes on x86-64 HotSpot for angles whose cosine in the
+    /// table an Intel Mac's libm rounds the other way (as HotSpot's own does
+    /// on AArch64).
+    #[cfg(not(target_arch = "aarch64"))]
+    #[test]
+    fn atan2_builds_its_table_with_javas_cosine() {
+        for (y, x, r) in [
+            (
+                0xc012_8229_2bad_12dc_u64,
+                0x4020_4033_4078_7c7a_u64,
+                0xbfe0_90b4_a39d_11a1_u64,
+            ),
+            (
+                0xbfef_c046_9b42_7eca,
+                0xbfec_51f6_1504_5416,
+                0xc002_64a3_4a32_ee22,
+            ),
+            (
+                0x4029_c801_a88f_9084,
+                0xc028_1d97_56e1_e572,
+                0x4002_9524_f0c2_329a,
+            ),
+        ] {
+            assert_eq!(atan2(f64::from_bits(y), f64::from_bits(x)).to_bits(), r);
+        }
     }
     /// An off-rail minecart summoned at (4103.5, 300, 4103.5) with Motion
     /// [0.1, 0.25, -0.3] saves Rotation 108.43497 after one tick and 108.43496

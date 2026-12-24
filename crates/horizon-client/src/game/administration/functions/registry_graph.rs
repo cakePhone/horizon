@@ -500,7 +500,7 @@ impl Graph {
             let Some(ModFile { owner, path, entries }) = self.mods.remove(key) else {
                 continue;
             };
-            log::error!("mod {owner}: invalid data file {path} skipped: {problem}");
+            horizon_mod_package::skipped_data::report(&owner, &path, problem);
             if key.tag {
                 if let Some(all) = self.tags.get_mut(key) {
                     let mods: Vec<_> = all.splice(entries, []).collect();

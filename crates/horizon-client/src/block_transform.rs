@@ -3,7 +3,7 @@
 //! provider is evaluated against the clicked block and the block above.
 //! `tools/test_block_transformer_parity.py` compares every block state with
 //! vanilla.
-use crate::{Result, items::Items};
+use crate::{Result, items::Items, lan::data::world::Refused};
 use horizon_client_core::identifier::parse_identifier;
 use horizon_core::{
     noise::{Noise, NoiseStack},
@@ -952,11 +952,11 @@ impl Transformers {
         let overlay = &horizon_world::loot::PackOverlay::NONE;
         let transforms = read(root, overlay, "block_transformer")?;
         let providers = read(root, overlay, "worldgen/block_state_provider")?;
-        Self::from_entries(
+        Ok(Self::from_entries(
             registry,
             transforms.iter().map(|(id, v, _)| (id.as_str(), v)),
             providers.iter().map(|(id, v, _)| (id.as_str(), v)),
-        )
+        )?)
     }
 
     /// Resolve every branch before publishing the transform table. A missing
@@ -965,18 +965,19 @@ impl Transformers {
         registry: &BlockRegistry,
         entries: impl Iterator<Item = (&'a str, &'a Value)>,
         providers: impl Iterator<Item = (&'a str, &'a Value)>,
-    ) -> Result<Self> {
+    ) -> std::result::Result<Self, Refused> {
         let named = providers.collect();
         let mut transformers = HashMap::new();
         for (id, list) in entries {
-            validate(list).map_err(|why| format!("block_transformer {id}: {why}"))?;
+            validate(list).map_err(|why| Refused::new("block_transformer", id, why))?;
             let mut transforms = Vec::new();
             for (i, t) in list.as_array().unwrap().iter().enumerate() {
                 let text = |k: &str, d: &str| t[k].as_str().unwrap_or(d).to_owned();
                 let provider =
                     provider(&t["block_state_provider"], registry, &named, &mut 65536, 0)
                         .ok_or_else(|| {
-                            format!("block_transformer {id}[{i}]: invalid block_state_provider")
+                            let why = format!("invalid block_state_provider in entry {i}");
+                            Refused::new("block_transformer", id, why)
                         })?;
                 transforms.push(Transform {
                     provider,

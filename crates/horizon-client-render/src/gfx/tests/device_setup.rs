@@ -300,23 +300,6 @@ fn tiled_solid_passes_are_for_apple_gpus_on_metal_only() {
     assert!(!tiled(&vulkan));
 }
 
-/// #18478: translucent sections read the arena page only on OpenGL without indirect
-/// multi-draws (a Radeon HD 5500's last driver), with the page groups they bind; every
-/// other device keeps its vertex buffer draws.
-#[test]
-fn translucent_sections_read_the_page_on_opengl_without_indirect_multi_draws() {
-    let vulkan = adapter(wgpu::DeviceType::DiscreteGpu);
-    let mut gl = adapter(wgpu::DeviceType::DiscreteGpu);
-    gl.backend = wgpu::Backend::Gl;
-    let pulled = super::translucent_pulled;
-    assert!(pulled(&gl, false, true));
-    assert!(!pulled(&gl, true, true));
-    assert!(!pulled(&gl, false, false));
-    assert!(!pulled(&vulkan, false, true));
-    // Their quads are in the section arena there: Translucent Batching is not offered.
-    assert!(!super::translucent_batchable(&gl, false));
-}
-
 /// GPU culling is offered where the device draws counts the GPU wrote and runs compute
 /// shaders with storage buffers enough, where Translucent Batching is (indirect
 /// multi-draws that aren't OpenGL's) and vanilla frames are never drawn flat, and never

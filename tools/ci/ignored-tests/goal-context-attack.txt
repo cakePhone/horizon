@@ -1,0 +1,2 @@
+# GoalContext::attack deals the ticking mob's blow: the test game reads the prepared data.
+horizon-client game::native_goal_ticks::tests::a_goal_strikes_with_the_ticking_mobs_own_blow lib daily resources

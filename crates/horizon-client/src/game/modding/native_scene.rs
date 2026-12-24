@@ -376,7 +376,7 @@ fn scene_block_entity_context<'a>(
         banner,
         skull,
         glyph,
-        glyphs: game.gui.atlas.font.epoch(),
+        glyphs: (game.gui.atlas.font.epoch(), horizon_client::lang::generation()),
         font: Some(&game.gui.atlas.font),
         dynamic_visible: None,
     }

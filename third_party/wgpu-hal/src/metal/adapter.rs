@@ -1542,9 +1542,10 @@ impl super::CapabilitiesQuery {
 
         features.set(F::SHADER_PER_VERTEX, self.shader_per_vertex);
 
-        if self.supports_simd_scoped_operations {
-            features.insert(F::SUBGROUP | F::SUBGROUP_BARRIER);
-        }
+        features.set(
+            F::SUBGROUP | F::SUBGROUP_BARRIER,
+            offers_subgroups(self.supports_simd_scoped_operations, self.msl_version),
+        );
 
         features.set(
             F::EXPERIMENTAL_MESH_SHADER | F::EXPERIMENTAL_MESH_SHADER_POINTS,
@@ -1565,7 +1566,10 @@ impl super::CapabilitiesQuery {
             features.insert(F::MULTIVIEW);
         }
 
-        features.set(F::EXPERIMENTAL_RAY_QUERY, self.supports_raytracing);
+        features.set(
+            F::EXPERIMENTAL_RAY_QUERY,
+            offers_ray_queries(self.supports_raytracing, self.msl_version),
+        );
 
         features.set(F::MULTISAMPLE_ARRAY, self.supports_multisample_array);
         features.set(F::DEBUG_PRINTF, self.supports_debug_printf);
@@ -1864,12 +1868,12 @@ fn is_legacy_intel(name: &str, supports_metal3: bool) -> bool {
 /// Any other value is ignored.
 ///
 /// The path is a set of workarounds that only mean something together: MSL 2.0 at most (so
-/// no mesh shaders, `offers_mesh_shaders`), no indirect draws (which also turns occlusion
-/// culling off, as its second phase draws indirectly), and rewritten compute shaders
-/// (`device::legacy_intel_compute`). They are decided once, here, so a run is wholly on the
-/// path or wholly off it. That makes `1` show what an old Intel Mac draws on any other Mac,
-/// up to its driver's own faults, and `0` show an old Intel Mac's owner whether a fault on
-/// screen comes from the path (#23303).
+/// nothing that needs a newer one: no mesh shaders, ray queries or subgroups), no indirect
+/// draws (which also turns occlusion culling off, as its second phase draws indirectly), and
+/// rewritten compute shaders (`device::legacy_intel_compute`). They are decided once, here,
+/// so a run is wholly on the path or wholly off it. That makes `1` show what an old Intel Mac
+/// draws on any other Mac, up to its driver's own faults, and `0` show an old Intel Mac's
+/// owner whether a fault on screen comes from the path (#23303).
 fn legacy_intel_path(switch: Option<&str>, detected: bool) -> bool {
     match switch {
         Some("0") => false,
@@ -1882,6 +1886,17 @@ fn legacy_intel_path(switch: Option<&str>, detected: bool) -> bool {
 /// (forced on a Metal 3 Mac by `HORIZON_METAL_LEGACY_INTEL=1`) caps below.
 fn offers_mesh_shaders(metal3: bool, is_virtual: bool, legacy_intel: bool) -> bool {
     metal3 && !is_virtual && !legacy_intel
+}
+
+/// `simd_sum` and most other subgroup functions appeared in MSL 2.1, above the legacy Intel
+/// path's cap: below it Metal's compiler doesn't know them.
+fn offers_subgroups(simd_scoped: bool, msl: MTLLanguageVersion) -> bool {
+    simd_scoped && msl >= MTLLanguageVersion::Version2_1
+}
+
+/// Naga's MSL writer refuses ray queries below MSL 2.4.
+fn offers_ray_queries(raytracing: bool, msl: MTLLanguageVersion) -> bool {
+    raytracing && msl >= MTLLanguageVersion::Version2_4
 }
 
 fn cap_msl_version(version: MTLLanguageVersion, legacy_intel: bool) -> MTLLanguageVersion {
@@ -1937,7 +1952,8 @@ mod compatibility_tests {
     use super::super::OsType;
     use super::{
         cap_msl_version, is_legacy_intel, legacy_intel_path, offers_mesh_shaders,
-        select_supported_msl_version, should_probe_msl_version, MTLLanguageVersion,
+        offers_ray_queries, offers_subgroups, select_supported_msl_version,
+        should_probe_msl_version, MTLLanguageVersion,
     };
 
     #[test]
@@ -1964,6 +1980,15 @@ mod compatibility_tests {
         assert!(!offers_mesh_shaders(true, false, true));
         assert!(!offers_mesh_shaders(true, true, false));
         assert!(!offers_mesh_shaders(false, false, false));
+    }
+
+    #[test]
+    fn the_legacy_intel_path_offers_no_subgroups_or_ray_queries() {
+        let newest = MTLLanguageVersion::Version3_2;
+        assert!(offers_subgroups(true, newest) && offers_ray_queries(true, newest));
+        assert!(!offers_subgroups(false, newest) && !offers_ray_queries(false, newest));
+        let capped = cap_msl_version(newest, true);
+        assert!(!offers_subgroups(true, capped) && !offers_ray_queries(true, capped));
     }
 
     #[test]

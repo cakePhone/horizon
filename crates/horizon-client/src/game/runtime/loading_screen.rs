@@ -5,6 +5,7 @@ use super::*;
 #[path = "loading_screen/app_hook.rs"]
 pub(in crate::game) mod app_hook;
 use app_hook::GameApp;
+use horizon_client::graphics::GraphicsApi;
 
 /// The window system ended the event loop with a failure (on Linux, a compositor dropping the
 /// connection after a protocol error) while fullscreen was on: the next start opens windowed, so a
@@ -83,11 +84,74 @@ pub(super) struct Loading {
     pub(super) ui_at: Option<Instant>,
     pub(super) title_drawn: bool,
     pub(super) menu: startup_menu::StartupMenu,
+    /// How often this start has rebuilt its renderer after a device loss (`recover_device`).
+    pub(super) device_recoveries: u8,
     pub(super) error: Option<Box<dyn std::error::Error>>,
 }
 /// How long the handoff waits for the first title frame before building the
 /// world renderer anyway (a hidden window may never be asked to redraw).
 pub(super) const TITLE_FRAME_WAIT: Duration = Duration::from_secs(1);
+
+/// The API to rebuild the loading screen's renderer with after its device was lost on `lost`
+/// (`None`: a software adapter), `recoveries` rebuilds into this start: the same one first, then
+/// the next one of `os`, unless the player picked theirs. `None` gives up.
+fn api_after_loss(
+    recoveries: u8,
+    lost: Option<GraphicsApi>,
+    picked: GraphicsApi,
+    os: &str,
+) -> Option<GraphicsApi> {
+    match recoveries {
+        0 => Some(lost.unwrap_or(picked)),
+        1 | 2 if picked == GraphicsApi::Auto => {
+            horizon_client::gfx::safe_start::fallback_api_for_hang(lost?, os)
+        }
+        _ => None,
+    }
+}
+
+/// `api_after_loss` for `recover_renderer_with_retry`: the API to insist on (`None`: whichever
+/// opens, as Auto names none) and its fallback.
+fn recovery_apis(
+    recoveries: u8,
+    lost: Option<GraphicsApi>,
+    picked: GraphicsApi,
+) -> Result<(Option<GraphicsApi>, GraphicsApi)> {
+    let api = api_after_loss(recoveries, lost, picked, std::env::consts::OS)
+        .ok_or("the graphics device was lost again after recovery")?;
+    // A repeated loss moves on for good: falling back to `picked` would return to the API
+    // that keeps losing it.
+    let fallback = if recoveries == 0 { picked } else { api };
+    Ok(((api != GraphicsApi::Auto).then_some(api), fallback))
+}
+
+/// The window the game opens in, `size` in winit's units.
+fn create_window(
+    event_loop: &ActiveEventLoop,
+    size: winit::dpi::Size,
+    fullscreen: bool,
+    offscreen: bool,
+) -> Result<Arc<Window>> {
+    let attributes =
+        horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
+    // Wayland names the window by its app id, which the horizon.desktop entry matches.
+    #[cfg(target_os = "linux")]
+    let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+        attributes, "horizon", "horizon",
+    );
+    // `--offscreen` renders into a texture: its window would only show white.
+    let attributes = attributes
+        .with_inner_size(size)
+        .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
+        .with_visible(!offscreen);
+    let window = Arc::new(event_loop.create_window(attributes)?);
+    horizon_client::window::settle_created_fullscreen(&window, fullscreen);
+    #[cfg(windows)]
+    if let Some(hwnd) = hwnd(&window) {
+        horizon_threads::system_menu::suppress(hwnd);
+    }
+    Ok(window)
+}
 impl Loading {
     /// The world renderer is built on the main thread, so building it before
     /// the title is on the screen holds the title back by that build. Wait for
@@ -122,29 +186,10 @@ impl Loading {
             .map_or([1280, 720], |o| o.window_size)
             .map(f64::from);
         self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
-        let attributes =
-            horizon_client::window::with_icon(Window::default_attributes().with_title("Horizon"));
-        // Wayland names the window by its app id, which the horizon.desktop entry matches.
-        #[cfg(target_os = "linux")]
-        let attributes = winit::platform::wayland::WindowAttributesExtWayland::with_name(
-            attributes, "horizon", "horizon",
-        );
-        // `--offscreen` renders into a texture: its window would only show white.
         let window_step = startup::step("window.create");
         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
-        let attributes = attributes
-            .with_inner_size(winit::dpi::LogicalSize::new(size[0], size[1]))
-            .with_fullscreen(fullscreen.then_some(winit::window::Fullscreen::Borderless(None)))
-            .with_visible(!offscreen);
-        let create = || -> Result<Arc<Window>> {
-            let window = Arc::new(event_loop.create_window(attributes.clone())?);
-            horizon_client::window::settle_created_fullscreen(&window, fullscreen);
-            #[cfg(windows)]
-            if let Some(hwnd) = hwnd(&window) {
-                horizon_threads::system_menu::suppress(hwnd);
-            }
-            Ok(window)
-        };
+        let size = winit::dpi::LogicalSize::new(size[0], size[1]).into();
+        let create = || create_window(event_loop, size, fullscreen, offscreen);
         let window = match create() {
             Ok(w) => w,
             Err(e) => {
@@ -231,6 +276,79 @@ impl Loading {
             event_loop.exit();
         }
     }
+    /// Rebuilds the renderer on a new device after its own was lost, as `Game::recover_device`
+    /// does once the game runs.
+    fn recover_device(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        if !self.renderer.as_ref().is_some_and(Renderer::device_lost) {
+            return Ok(());
+        }
+        let old_window = self
+            .window
+            .clone()
+            .ok_or("no window for graphics recovery")?;
+        // Drop the old surface and device before opening another on this window.
+        let lost = self.renderer.take().and_then(|old| old.graphics_api());
+        let picked = self.settings.horizon.effective_api().with_env();
+        let (preferred, fallback) = recovery_apis(self.device_recoveries, lost, picked)?;
+        self.device_recoveries += 1;
+        log::warn!(
+            "Horizon: rebuilding the loading screen on {} after graphics device loss",
+            preferred.unwrap_or(fallback).name()
+        );
+        let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
+        let ray_tracing_pack = shader_packs::picked_pack_shape(&self.settings).ray_tracing;
+        let fullscreen = old_window.fullscreen().is_some();
+        let (atlas, panorama) = match &self.gui {
+            Some(gui) => (&gui.atlas, Some(&gui.panorama)),
+            None => (&self.boot, None),
+        };
+        // Another API can refuse a window the lost one presented to (#25592).
+        #[cfg(windows)]
+        let mut recreate = || {
+            let size = old_window.inner_size().into();
+            create_window(event_loop, size, fullscreen, offscreen)
+        };
+        #[cfg(not(windows))]
+        let _ = event_loop;
+        let renderer = recover_renderer_with_retry(
+            preferred,
+            fallback,
+            &DEVICE_RECOVERY_RETRY_DELAYS,
+            std::thread::sleep,
+            Renderer::graphics_api,
+            |api| {
+                #[cfg(windows)]
+                let window =
+                    horizon_client::gfx::RendererWindow::startup(old_window.clone(), &mut recreate);
+                #[cfg(not(windows))]
+                let window = old_window.clone().into();
+                loading_renderer(
+                    window,
+                    offscreen,
+                    Some(atlas),
+                    panorama,
+                    None,
+                    api,
+                    ray_tracing_pack,
+                    self.settings.horizon.ray_tracing,
+                )
+            },
+        )?;
+        let window = renderer.surface_window().clone();
+        if window.id() != old_window.id() {
+            self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+            // The old window's key releases don't arrive any more.
+            self.menu.release_keys();
+        }
+        self.window = Some(window);
+        self.renderer = Some(renderer);
+        self.apply_menu_settings();
+        // The handoff waits for a frame of the new device.
+        self.title_drawn = false;
+        self.ui_at = self.gui.is_some().then(Instant::now);
+        log::info!("Horizon: graphics device recovered on the loading screen");
+        Ok(())
+    }
     /// The menu bundle arrived: rebuild the loading screen with the real atlas
     /// and title panorama.
     pub(super) fn set_ui(
@@ -286,6 +404,10 @@ impl Loading {
                     gui.atlas.pack_pixels();
                 }
             }
+            // `recover_device` builds it again, with this bundle, on a new device.
+            Err(e) if self.renderer.as_ref().is_some_and(Renderer::device_lost) => {
+                log::warn!("Horizon: the title artwork did not load: {e}");
+            }
             Err(e) => self.error = Some(e),
         }
         // The title frame's wait starts once its renderer is built.
@@ -303,7 +425,10 @@ impl Loading {
             event_loop.exit();
             return;
         }
-        if let Err(error) = self.poll_menu_resources() {
+        if let Err(error) = self
+            .poll_menu_resources()
+            .and_then(|()| self.recover_device(event_loop))
+        {
             self.error = Some(error);
             event_loop.exit();
             return;
@@ -390,28 +515,51 @@ impl Loading {
             }
         }
         let renderer_at = Instant::now();
-        let renderer = startup::time("renderer.world", || {
+        let api = self.settings.horizon.effective_api();
+        let display = previous
+            .as_ref()
+            .map(|r| r.display_reading())
+            .unwrap_or_default();
+        let build = |previous: Option<&Renderer>, prepared, api| {
             build_renderer(
                 window.clone(),
                 options.offscreen,
                 &loaded.pack,
                 &gui,
-                previous.as_ref(),
-                loaded.renderer_cpu,
-                self.settings.horizon.effective_api(),
+                previous,
+                prepared,
+                api,
                 self.settings.horizon.translucent_batching,
                 self.settings.vsync,
                 &self.settings.horizon,
                 shader_packs::picked_pack_shape(&self.settings),
-                previous
-                    .as_ref()
-                    .map(|r| r.display_reading())
-                    .unwrap_or_default(),
+                display,
                 (
                     self.settings.file.int("textureFiltering"),
                     self.settings.file.int("maxAnisotropyBit"),
                 ),
             )
+        };
+        let renderer = startup::time("renderer.world", || -> Result<Renderer> {
+            match build(previous.as_ref(), loaded.renderer_cpu.take(), api) {
+                // The loading screen's device was lost under it: start over on a new one.
+                Err(e) if previous.as_ref().is_some_and(Renderer::device_lost) => {
+                    log::warn!("Horizon: rebuilding the world renderer: {e}");
+                    let lost = previous.take().and_then(|old| old.graphics_api());
+                    let (preferred, fallback) =
+                        recovery_apis(self.device_recoveries, lost, api.with_env())?;
+                    self.device_recoveries += 1;
+                    recover_renderer_with_retry(
+                        preferred,
+                        fallback,
+                        &DEVICE_RECOVERY_RETRY_DELAYS,
+                        std::thread::sleep,
+                        Renderer::graphics_api,
+                        |api| build(None, None, api),
+                    )
+                }
+                built => built,
+            }
         })?;
         log::info!(
             "Horizon: world renderer ready after {} ms",
@@ -651,6 +799,30 @@ pub(super) fn unclean_start_recovery(settings: &mut Settings) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_lost_again_while_loading_moves_to_the_next_api() {
+        use GraphicsApi::{Auto, Dx12, OpenGl, Vulkan};
+        let windows = |n, lost, picked| api_after_loss(n, Some(lost), picked, "windows");
+        assert_eq!(windows(0, Vulkan, Auto), Some(Vulkan));
+        assert_eq!(windows(1, Vulkan, Auto), Some(Dx12));
+        assert_eq!(windows(2, Dx12, Auto), Some(OpenGl));
+        assert_eq!(windows(3, OpenGl, Auto), None);
+        assert_eq!(api_after_loss(1, Some(Vulkan), Auto, "linux"), Some(OpenGl));
+        // The player's own pick is retried, never replaced.
+        assert_eq!(windows(0, Vulkan, Vulkan), Some(Vulkan));
+        assert_eq!(windows(1, Vulkan, Vulkan), None);
+        // Auto is no API a renderer can match, so the first one that opens is taken.
+        assert_eq!(recovery_apis(0, None, Auto).unwrap(), (None, Auto));
+        assert_eq!(
+            recovery_apis(0, Some(Vulkan), Auto).unwrap(),
+            (Some(Vulkan), Auto)
+        );
+        // The API that keeps losing its device is not the fallback.
+        let (preferred, fallback) = recovery_apis(1, Some(Vulkan), Auto).unwrap();
+        assert_eq!(preferred, Some(fallback));
+        assert_ne!(fallback, Vulkan);
+    }
 
     #[test]
     fn unclean_start_recovery_resets_msaa4x() {

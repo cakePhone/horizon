@@ -292,6 +292,10 @@ How the game loads them, without touching vanilla's path:
   recipe, `oritech:assembler` before its port exists — is logged and skipped the same way; one
   whose namespace is vanilla's or an installed code mod's is refused whole, as that code was to
   register it.
+  Any other data file of a mod that the game can't use (a loot table, an advancement, a biome, a
+  damage type) is left out too. The log names each file with the reason, and so does the mod's
+  entry on the Mods page, except for worldgen files other than biomes. The same file in a world's
+  data pack stops the world from opening, as in vanilla.
 - Multiplayer works when the server and its players run the same content mods: a client whose
   mods add different blocks, items, effects, entity types or menus is refused when it joins.
 - Not in 0.2: worlds opened without a mod they used (vanilla turns unknown blocks into air; we

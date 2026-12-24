@@ -4,7 +4,13 @@
 //! same identities/change stamps (or open archive contents) and format version; anything
 //! else (missing, corrupt, stale, unwritable) means the normal decoding path.
 use crate::{mipmap::Strategy, resource_source::ResourceRoot, sprites::MAX_SPRITE_FRAMES};
-use std::{collections::HashMap, fs, io::Read, path::PathBuf, sync::Arc};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Write},
+    path::PathBuf,
+    sync::Arc,
+};
 
 const MAGIC: &[u8; 4] = b"HSPR";
 /// Bump when `Decoded` or the decoding in `Sprites::decode` changes. (4: a sprite of more than
@@ -102,8 +108,14 @@ impl SpriteCache {
         let temporary = self
             .path
             .with_extension(format!("{}.tmp", std::process::id()));
-        if fs::write(&temporary, serialize(self.fingerprint, &self.entries)).is_ok()
-            && fs::rename(&temporary, &self.path).is_err()
+        // Synced before the rename, so a power cut can't leave zeros under the final name.
+        let written = fs::File::create(&temporary).and_then(|mut file| {
+            file.write_all(&serialize(self.fingerprint, &self.entries))?;
+            file.sync_all()
+        });
+        if written
+            .and_then(|()| fs::rename(&temporary, &self.path))
+            .is_err()
         {
             let _ = fs::remove_file(&temporary);
         }

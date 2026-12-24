@@ -117,7 +117,7 @@ impl Sections {
             for (i, v) in visible.iter().enumerate().rev() {
                 let s = resident.get(v.slot);
                 if s.translucent > 0 {
-                    let (page, first) = s.translucent_at;
+                    let (page, first) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
                         Some((p, off)) => (p, off as u32),
                         None if s.translucent <= index_quads => {
@@ -126,7 +126,7 @@ impl Sections {
                         None => continue,
                     };
                     let i = instance + i as u32;
-                    draws.push([s.translucent * 6, 1, index_start, first as u32, i]);
+                    draws.push([s.translucent * 6, 1, index_start, first, i]);
                     pages.push((page, Some(index_page)));
                 }
             }

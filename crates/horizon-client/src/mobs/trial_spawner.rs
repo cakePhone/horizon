@@ -244,11 +244,14 @@ static CURRENT: RwLock<Weak<Configs>> = RwLock::new(Weak::new());
 static PREPARED: OnceLock<Arc<Configs>> = OnceLock::new();
 
 impl Configs {
-    pub fn bind(files: &crate::lan::data::world::Definitions) -> Result<Self, String> {
+    pub fn bind(
+        files: &crate::lan::data::world::Definitions,
+    ) -> Result<Self, crate::lan::data::world::Refused> {
+        use crate::lan::data::world::Refused;
         let mut out = Self::default();
         for (id, value) in files.entries("trial_spawner") {
             let config = registry_entry(value)
-                .ok_or_else(|| format!("trial_spawner {id}: invalid config"))?;
+                .ok_or_else(|| Refused::new("trial_spawner", id, "invalid config"))?;
             out.0.insert(id.to_owned(), config);
         }
         Ok(out)

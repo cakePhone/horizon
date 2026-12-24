@@ -38,7 +38,7 @@ use std::{
 };
 pub mod block_entity_transform;
 
-pub use template::{BlockInfo, EntityInfo, JigsawInfo, StructureTemplate, save_nbt};
+pub use template::{BlockInfo, BlockRef, EntityInfo, JigsawInfo, StructureTemplate, save_nbt};
 use {
     crate::registry::{BlockRegistry, BlockStateId},
     horizon_core::nbt::Limits,

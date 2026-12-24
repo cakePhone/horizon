@@ -17,9 +17,10 @@ fn biome_modifier_climate_rejects_malformed_ranges() {
             r#"{{"type":"neoforge:add_features","biomes":{climate},"features":"zinc:ore_zinc","step":"underground_ores"}}"#
         );
         let m = zinc_mod(&scratch.join("zinc"), &[("bad", &modifier)]);
+        let warnings = build_fixture(&base, Path::new(""), &[m], &scratch.join("out")).unwrap();
         assert!(
-            build_fixture(&base, Path::new(""), &[m], &scratch.join("out")).is_err(),
-            "{climate}"
+            warnings.iter().any(|w| w.ends_with(": left out")),
+            "{climate}: {warnings:?}"
         );
         fs::remove_dir_all(&scratch).unwrap();
     }
@@ -418,9 +419,9 @@ fn mod_biomes_join_the_biome_bundle() {
 }
 
 /// An unknown biome, biome tag, feature, entity type, step or modifier type is
-/// skipped with a warning or fails the build with the mod and file named.
+/// skipped with a warning that names the mod and file, as a malformed modifier is.
 #[test]
-fn biome_modifiers_refuse_unknown_names() {
+fn biome_modifiers_skip_unknown_names_and_malformed_files() {
     let base = biome_base("biome-modifiers-errors");
     let scratch = base.parent().unwrap().to_owned();
     // A name the root doesn't have, or a type not read yet: that modifier is
@@ -473,7 +474,7 @@ fn biome_modifiers_refuse_unknown_names() {
             "{warnings:?}"
         );
     }
-    // A malformed modifier of a type Horizon reads is the mod's error.
+    // A malformed modifier of a type Horizon reads is left out.
     for (i, (modifier, err)) in [
         (
             r#"{"type":"neoforge:add_features","biomes":"minecraft:plains",
@@ -495,18 +496,13 @@ fn biome_modifiers_refuse_unknown_names() {
     .enumerate()
     {
         let m = zinc_mod(&scratch.join(format!("zinc-err{i}")), &[("bad", modifier)]);
-        let e = build_fixture(
-            &base,
-            Path::new(""),
-            &[m],
-            &scratch.join(format!("out-err{i}")),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(e.contains(err), "{e}");
+        let out = scratch.join(format!("out-err{i}"));
+        let warnings = build_fixture(&base, Path::new(""), &[m], &out).unwrap();
         assert!(
-            e.contains("mod zinc: data/zinc/neoforge/biome_modifier/bad.json"),
-            "{e}"
+            warnings.iter().any(|w| w.contains(err)
+                && w.contains("mod zinc: data/zinc/neoforge/biome_modifier/bad.json")
+                && w.ends_with(": left out")),
+            "{warnings:?}"
         );
     }
     let _ = fs::remove_dir_all(&scratch);

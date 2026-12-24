@@ -72,8 +72,8 @@ struct TaaResources {
 }
 
 /// One frame handed to an upscaler backend: the jittered world at `render_size` and what
-/// it needs to rebuild it at `output_size`. The motion is the camera's alone (`reproject`);
-/// objects that move on their own carry no motion vectors yet.
+/// it needs to rebuild it at `output_size`: the camera's motion (`reproject`), and per pixel
+/// (`motion_field`) for a native mod's upscaler.
 // Only TAA reads it so far; a vendor backend reads the rest (#12918).
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
@@ -96,6 +96,11 @@ pub(super) struct UpscaleFrame<'a> {
     pub reset: bool,
     /// Frames jittered so far.
     pub index: u32,
+    /// Per-pixel motion at `render_size` (`motion_field`): xy the top-left UV each surface had
+    /// last frame less the one it has now, without the jitter (the sky's from the pixel's
+    /// centre, a sub-pixel error while the view turns); z 1 on an entity; w 1 where nothing
+    /// matches last frame. Only for a hooked `native_upscale`: TAA reads `reproject` alone.
+    pub motion_field: Option<&'a wgpu::TextureView>,
 }
 
 struct ExternalUpscaler<'a> {
@@ -148,6 +153,7 @@ impl UpscalerBackend for ExternalUpscaler<'_> {
             frame.reproject,
             frame.reset,
             frame.index,
+            frame.motion_field,
             1.0,
         );
         (self.listener)(&mut hook_frame);
@@ -265,6 +271,9 @@ pub struct Post {
     light_key: Option<LightKey>,
     /// Whether the previous upscaled frame was handled by an external native mod.
     external_was_active: Cell<bool>,
+    /// This frame's per-pixel motion (`resolve_motion`), and the pass that writes it.
+    motion: Option<wgpu::TextureView>,
+    motion_field: Option<super::motion_field::MotionField>,
 }
 
 /// What the colour TAA's history keeps was drawn under: a change makes the history unusable.
@@ -471,6 +480,8 @@ impl Post {
             taa_this_frame: bytemuck::Zeroable::zeroed(),
             light_key: None,
             external_was_active: Cell::new(false),
+            motion: None,
+            motion_field: None,
         }
     }
 
@@ -566,6 +577,7 @@ impl Post {
         warp: Option<WorldWarp>,
     ) -> Mat4 {
         self.taa_on = on && self.taa && self.taa_resources.is_some();
+        self.motion = None;
         self.jitter_on = self.taa_on || pack;
         if !self.jitter_on {
             self.taa_previous = None;
@@ -591,7 +603,10 @@ impl Post {
         }
         let current = view_proj.as_dmat4();
         let warp = warp.filter(WorldWarp::is_valid);
-        let (reproject, motion, reset) = match self.taa_previous {
+        let previous = self
+            .taa_previous
+            .filter(|&(_, c, _)| !camera_cut(c, camera));
+        let (reproject, motion, reset) = match previous {
             Some((previous, previous_camera, previous_warp)) => (
                 reprojection(previous, previous_camera, current, camera),
                 WarpedMotion::new(
@@ -1115,8 +1130,50 @@ impl Post {
             motion: self.taa_this_frame.motion,
             reset: self.taa_this_frame.jitter[2] > 0.5,
             index: self.taa_frame,
+            motion_field: self.motion.as_ref(),
         };
         Some((res, frame, taa))
+    }
+
+    /// Whether this frame's upscaler reads per-pixel motion (a hooked `native_upscale`): the game
+    /// then poses entities on the CPU and draws the motion guide and field.
+    pub(super) fn upscaler_wants_motion(&self) -> bool {
+        self.taa_on && crate::render_slots::upscale::is_installed()
+    }
+
+    /// A frame was given up: its motion target may be one that failed to be made, and what it
+    /// wrote to the history (TAA's or a hooked upscaler's) never ran, so the next one starts again.
+    pub(super) fn drop_motion(&mut self) {
+        self.forget_history();
+        self.motion = None;
+        self.motion_field = None;
+    }
+
+    /// Writes this frame's per-pixel motion from the motion `guide`, for `UpscaleFrame::motion_field`.
+    pub(super) fn resolve_motion(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        guide: &wgpu::TextureView,
+    ) {
+        let Some(target) = &self.target else { return };
+        let jitter = [self.taa_this_frame.jitter[0], self.taa_this_frame.jitter[1]];
+        let field = self
+            .motion_field
+            .get_or_insert_with(|| super::motion_field::MotionField::new(device));
+        self.motion = Some(field.draw(
+            device,
+            queue,
+            encoder,
+            super::motion_field::Inputs {
+                guide,
+                depth: &target.depth,
+                size: target.size,
+                reproject: self.taa_this_frame.reproject,
+                jitter,
+            },
+        ));
     }
 
     /// Draw what `group` binds (`bind`) onto `screen`.
@@ -1234,6 +1291,15 @@ fn halton(mut i: u32, base: u32) -> f32 {
         i /= base;
     }
     r
+}
+
+/// Farther than this between two frames, the camera has cut (a teleport, a respawn, a portal):
+/// what history holds shows another place, so TAA and the motion guide start again. Flying with
+/// rockets moves under 2 blocks a frame even at 20 fps.
+pub(super) const CAMERA_CUT: f64 = 8.0;
+
+pub(super) fn camera_cut(previous: DVec3, camera: DVec3) -> bool {
+    previous.distance_squared(camera) > CAMERA_CUT * CAMERA_CUT
 }
 
 #[cfg(test)]
@@ -1515,6 +1581,31 @@ mod tests {
             post.jitter([32, 32], true, false, Mat4::IDENTITY, DVec3::ZERO, None);
             assert_eq!(post.taa_this_frame.jitter[2], reset, "{key:?}");
         }
+        // A camera cut (a teleport, a respawn) drops the history; walking keeps it.
+        let key = LightKey::engine(false, [0.0; 4]);
+        for (camera, reset) in [
+            (1.0, 0.0),
+            (2.0, 0.0),
+            (2.0 + CAMERA_CUT + 0.1, 1.0),
+            (1000.0, 1.0),
+            (1001.0, 0.0),
+        ] {
+            post.baked_light(key);
+            post.jitter(
+                [32, 32],
+                true,
+                false,
+                Mat4::IDENTITY,
+                DVec3::new(camera, 0.0, 0.0),
+                None,
+            );
+            assert_eq!(post.taa_this_frame.jitter[2], reset, "camera at {camera}");
+        }
+        // A frame given up wrote no history.
+        post.drop_motion();
+        let camera = DVec3::new(1001.0, 0.0, 0.0);
+        post.jitter([32, 32], true, false, Mat4::IDENTITY, camera, None);
+        assert_eq!(post.taa_this_frame.jitter[2], 1.0, "after a frame given up");
         eprintln!(
             "TAA baked-light GPU checked gain, all settings, a pack's display and the first frame after a pack"
         );
@@ -1567,6 +1658,8 @@ mod tests {
         std::sync::atomic::AtomicBool::new(true);
     static EXTERNAL_SEEN_RESET: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(false);
+    static EXTERNAL_SEEN_MOTION: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
     static EXTERNAL_SHOULD_HANDLE: std::sync::atomic::AtomicBool =
         std::sync::atomic::AtomicBool::new(true);
     static EXTERNAL_LISTENER_CALLS: std::sync::atomic::AtomicU32 =
@@ -1575,6 +1668,7 @@ mod tests {
     fn recording_upscale_listener(frame: &mut crate::render_slots::upscale::NativeUpscale<'_>) {
         EXTERNAL_SEEN_LINEAR_LIGHT.store(frame.linear_light, std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_SEEN_RESET.store(frame.reset, std::sync::atomic::Ordering::SeqCst);
+        EXTERNAL_SEEN_MOTION.store(frame.motion.is_some(), std::sync::atomic::Ordering::SeqCst);
         EXTERNAL_LISTENER_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if EXTERNAL_SHOULD_HANDLE.load(std::sync::atomic::Ordering::SeqCst) {
             frame.mark_handled();
@@ -1647,7 +1741,23 @@ mod tests {
         // 1. First handled frame through `resolve_upscaler_with`: requests reset on handoff,
         //    reports 2.2-encoded target (`linear_light == false`), and returns external output.
         {
-            let (taa_res, frame, taa) = post.taa_frame().expect("TAA frame after jitter+prepare");
+            let (taa_res, mut frame, taa) =
+                post.taa_frame().expect("TAA frame after jitter+prepare");
+            // The listener gets the per-pixel motion the frame carries, and none otherwise.
+            let motion = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d::default(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&Default::default());
+            frame.motion_field = Some(&motion);
             let target = post.target.as_ref().unwrap();
             let mut encoder = device.create_command_encoder(&Default::default());
             let mut uploads = crate::gfx::upload::Uploads::new(&device);
@@ -1685,6 +1795,10 @@ mod tests {
                 EXTERNAL_SEEN_RESET.load(std::sync::atomic::Ordering::SeqCst),
                 "first external handoff sets frame.reset = true"
             );
+            assert!(
+                EXTERNAL_SEEN_MOTION.load(std::sync::atomic::Ordering::SeqCst),
+                "the frame's per-pixel motion reaches the listener"
+            );
             assert!(post.external_was_active.get());
         }
 
@@ -1709,6 +1823,7 @@ mod tests {
             );
             assert!(handled);
             assert!(!EXTERNAL_SEEN_RESET.load(std::sync::atomic::Ordering::SeqCst));
+            assert!(!EXTERNAL_SEEN_MOTION.load(std::sync::atomic::Ordering::SeqCst));
         }
 
         // 3. Listener declines: falls back to TAA and clears `external_was_active`.

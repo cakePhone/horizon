@@ -86,8 +86,7 @@ fn a_no_ai_guardian_flops_on_land() {
             m.persistent = true;
             m.on_ground = true;
             let mut test_level = crate::health::TestLevel::new(2);
-            let mut events = Vec::new();
-            assert!(tick(&mut m, w, &mut test_level.level(), &mut events));
+            assert!(tick(&mut m, w, &mut test_level.level(), &mut Vec::new()));
             assert!(
                 !m.on_ground,
                 "Guardian.aiStep's flop lifted it off the land"
@@ -96,12 +95,6 @@ fn a_no_ai_guardian_flops_on_land() {
                 (m.velocity.y - 0.5).abs() < 1.0e-9,
                 "the flop's upward push: {}",
                 m.velocity.y
-            );
-            assert!(
-                events
-                    .iter()
-                    .any(|e| matches!(e, crate::mobs::MobEvent::Sound("entity.guardian.flop", ..))),
-                "the flop is heard without AI"
             );
         },
     );

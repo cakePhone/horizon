@@ -126,7 +126,8 @@ silhouette needs no `"pack"`, and neither do `[vertex]` and `[displacement]`, wh
 A pack that only needs translucent terrain (such as alpha-0 glass) to reach `material` and decide its own opacity
 sets `translucent_coverage = "pack"` beside `coverage = "engine"`: translucent terrain skips the engine's
 alpha pre-cut and cuts on the returned alpha (below 0.01), while solid terrain keeps the engine's coverage and its
-depth pre-pass (so `discard` stays disallowed while `coverage = "engine"`).
+depth pre-pass (so `discard` stays disallowed while `coverage = "engine"`). Horizon times that pre-pass on the
+player's GPU and leaves it out where the frame is clearly faster without it; the picture is the same either way.
 The stage writes no depth of its own either way.
 
 ## `[entity] coverage`

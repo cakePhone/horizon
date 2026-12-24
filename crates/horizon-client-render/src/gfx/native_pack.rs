@@ -100,6 +100,8 @@ pub struct NativePack {
     pub jitter: bool,
     /// With kept resources, what lets a rebuild keep them (`carry`).
     kept: Option<super::native_post::kept::Signature>,
+    /// Whether its solid terrain takes the depth pre-pass, where it has one.
+    pub prepass: super::prepass_tune::PrepassTune,
 }
 
 /// What the game reads of the running pack's manifest beside its executor
@@ -879,6 +881,7 @@ impl NativePack {
             shadow,
             displacement,
             timing: None,
+            prepass: Default::default(),
         };
         Ok((pack, labels))
     }

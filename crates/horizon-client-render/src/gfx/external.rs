@@ -14,6 +14,7 @@
 //! terrain seen from the light. Vanilla's path never asks, so it never computes shadow
 //! visibility.
 
+use super::prepass_tune::Key;
 use glam::{Vec3, Vec4};
 use horizon_shader_api::stages::GROUP;
 
@@ -146,6 +147,14 @@ pub trait ExternalPipeline: Send + std::any::Any {
         _camera: glam::DVec3,
     ) {
     }
+    /// Before a frame that draws its terrain and can be timed: picks whether the solid layers
+    /// take their depth pre-pass. Returns the mark `prepass_sample` gets this frame's GPU time
+    /// with, while the two ways are being compared.
+    fn tune_prepass(&mut self, _key: Key, _now: std::time::Instant) -> Option<u32> {
+        None
+    }
+    /// The GPU milliseconds of the frame `tune_prepass` marked.
+    fn prepass_sample(&mut self, _mark: u32, _ms: f32) {}
     /// The layers its terrain draws with this frame, in place of the engine's.
     fn terrain_layers(&self) -> Option<TerrainLayers<'_>> {
         None
@@ -515,6 +524,8 @@ pub struct SceneHand<'a> {
 pub struct EntityLayers<'a> {
     pub entities: &'a wgpu::RenderPipeline,
     pub retained: &'a wgpu::RenderPipeline,
+    /// `retained`, blended: the sections holding sign text.
+    pub retained_text: &'a wgpu::RenderPipeline,
     /// `entities` writing the colour alone (the same pipeline without `[entity] surface`).
     pub colour: &'a wgpu::RenderPipeline,
     /// The first-person hand's colour-only pipeline, and the overlay format it was built in.
@@ -536,6 +547,14 @@ pub struct EntityLayers<'a> {
 }
 
 impl EntityLayers<'_> {
+    /// As the retained sections draw: `blended` ones take the blending pipeline.
+    pub fn for_retained(mut self, blended: bool) -> Self {
+        if blended {
+            self.retained = self.retained_text;
+        }
+        self
+    }
+
     /// As drawn after the entities, where the pass has the colour target alone: the
     /// translucent items and particles.
     pub fn colour_only(self) -> Self {

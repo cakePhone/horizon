@@ -48,6 +48,12 @@ pub struct NativeUpscale<'a> {
     pub reset: bool,
     /// Monotonic jitter frame index.
     pub index: u32,
+    /// Per-pixel motion at `render_size` (`Rgba16Float`): xy the top-left UV each surface had
+    /// last frame less the one it has now, without the jitter (scale by `render_size` and flip
+    /// y as the upscaler needs); z 1 on an entity; w 1 where nothing matches last frame. It
+    /// follows moving entities, not the camera alone (`reproject`). `None` when no motion guide
+    /// was drawn this frame.
+    pub motion: Option<&'a wgpu::TextureView>,
     /// Pre-exposure scale (`1.0` baseline).
     pub exposure: f32,
     handled: bool,
@@ -74,6 +80,7 @@ impl<'a> NativeUpscale<'a> {
         reproject: [[f32; 4]; 4],
         reset: bool,
         index: u32,
+        motion: Option<&'a wgpu::TextureView>,
         exposure: f32,
     ) -> Self {
         Self {
@@ -95,6 +102,7 @@ impl<'a> NativeUpscale<'a> {
             reproject,
             reset,
             index,
+            motion,
             exposure,
             handled: false,
             skip_sharpen: false,

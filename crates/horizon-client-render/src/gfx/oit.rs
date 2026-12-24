@@ -412,7 +412,9 @@ impl Oit {
                     buffers,
                 },
                 primitive: wgpu::PrimitiveState {
-                    cull_mode: vertex.starts_with("vs_terrain").then_some(wgpu::Face::Back),
+                    cull_mode: (vertex.starts_with("vs_terrain")
+                        || vertex.starts_with("vs_section"))
+                    .then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
                 depth_stencil,
@@ -430,57 +432,79 @@ impl Oit {
                 cache: None,
             })
         };
-        let terrain_pipeline = |label, vertex, fragment, stage| {
+        // Where flat page groups exist, the section draws read the arena page (`vs_section`).
+        let pulled_buffers = [None, buffers[1].clone()];
+        let terrain_pipeline = |label, vertex, fragment, stage: Stage| {
+            let layout = match flat {
+                Some(draw) => device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Improved transparency pulled terrain"),
+                    bind_group_layouts: &[
+                        Some(terrain),
+                        Some(draw),
+                        Some(&layouts[stage as usize]),
+                    ],
+                    ..Default::default()
+                }),
+                None => pipeline_layout(Some(terrain), stage as usize),
+            };
             pipeline(
                 label,
-                &pipeline_layout(Some(terrain), stage as usize),
+                &layout,
                 vertex,
                 fragment,
-                buffers,
+                if flat.is_some() {
+                    &pulled_buffers[..]
+                } else {
+                    buffers
+                },
                 &stage_targets(stage),
                 depth(false),
             )
         };
+        let (alpha, color) = if flat.is_some() {
+            ("vs_section_oit_alpha", "vs_section")
+        } else {
+            ("vs_terrain_oit_alpha", "vs_terrain")
+        };
         let terrain_pipelines = [
             terrain_pipeline(
                 "OIT depth bounds",
-                "vs_terrain_oit_alpha",
+                alpha,
                 "fs_oit_bounds",
                 Stage::DepthBounds,
             ),
             terrain_pipeline(
                 "OIT transmittance",
-                "vs_terrain_oit_alpha",
+                alpha,
                 "fs_oit_transmittance",
                 Stage::Transmittance,
             ),
             terrain_pipeline(
                 "OIT accumulate",
-                "vs_terrain",
+                color,
                 "fs_oit_accumulate",
                 Stage::Accumulate,
             ),
         ];
-        // The same fragments over `vs_terrain_flat` / `vs_terrain_flat_oit_alpha`:
-        // one vertex buffer, and the draw table at group 1.
+        // The same fragments over `vs_section_flat` / `vs_section_flat_oit_alpha`:
+        // no vertex buffers, and the draw table at group 1.
         let flat_pipelines = flat.map(|draw| {
-            let flat_buffers = &buffers[..1];
             [
                 (
                     "OIT depth bounds (flat)",
-                    "vs_terrain_flat_oit_alpha",
+                    "vs_section_flat_oit_alpha",
                     "fs_oit_bounds",
                     Stage::DepthBounds,
                 ),
                 (
                     "OIT transmittance (flat)",
-                    "vs_terrain_flat_oit_alpha",
+                    "vs_section_flat_oit_alpha",
                     "fs_oit_transmittance",
                     Stage::Transmittance,
                 ),
                 (
                     "OIT accumulate (flat)",
-                    "vs_terrain_flat",
+                    "vs_section_flat",
                     "fs_oit_accumulate",
                     Stage::Accumulate,
                 ),
@@ -500,7 +524,7 @@ impl Oit {
                     &layout,
                     vertex,
                     fragment,
-                    flat_buffers,
+                    &[],
                     &stage_targets(stage),
                     depth(false),
                 )
@@ -1267,7 +1291,8 @@ mod tests {
                 &(crate::gfx::terrain_shader() + include_str!("../oit.wgsl") + &world),
                 &[
                     "vs_terrain_oit_alpha",
-                    "vs_terrain_flat_oit_alpha",
+                    "vs_section_oit_alpha",
+                    "vs_section_flat_oit_alpha",
                     "fs_oit_bounds",
                     "fs_oit_transmittance",
                     "fs_oit_accumulate",

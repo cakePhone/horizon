@@ -5,7 +5,11 @@
 //! This module covers the cached branch only; uncached states remain explicit.
 use crate::collision_context::EntityContextKind;
 use horizon_core::geometry::{Axis, VoxelShape};
-use std::{collections::HashMap, io};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
 use {
     crate::{
         DATA_VERSION,
@@ -58,9 +62,64 @@ struct GridKey {
     max: [i32; 3],
 }
 
+/// One copy of each table's shapes for the process. The window, the server's
+/// behaviours and world generation each load the collision table (and the
+/// block support table, nearly the same shapes), about 2.5 MB apiece.
+///
+/// A table equal to a live one takes its whole list; one that has nine tenths
+/// of its entries in step with a live one (the support table has a few rows of
+/// its own) takes those shapes. Either way, entries that were distinct
+/// identities stay distinct.
+pub(crate) fn share_shapes(mut shapes: Vec<VoxelShape>) -> Arc<[VoxelShape]> {
+    static LIVE: Mutex<Vec<Weak<[VoxelShape]>>> = Mutex::new(Vec::new());
+    /// How far ahead an entry is looked for, past rows only one table has.
+    const AHEAD: usize = 8;
+    let (empty, block) = (VoxelShape::empty(), VoxelShape::block());
+    let same = |a: &VoxelShape, b: &VoxelShape| {
+        a.same_identity(&empty) == b.same_identity(&empty)
+            && a.same_identity(&block) == b.same_identity(&block)
+            && a.same_grid(b)
+    };
+    let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
+    live.retain(|table| table.strong_count() > 0);
+    // Reuse comes from one table only: one source hands each identity out once.
+    let mut best: Option<(usize, Vec<VoxelShape>)> = None;
+    for table in live.iter().filter_map(Weak::upgrade) {
+        let mut taken = shapes.clone();
+        let (mut next, mut matched) = (0, 0);
+        let mut whole = table.len() == shapes.len();
+        for (index, shape) in taken.iter_mut().enumerate() {
+            let ahead = table.iter().skip(next).take(AHEAD);
+            match ahead.enumerate().find(|(_, other)| same(shape, other)) {
+                Some((skipped, other)) => {
+                    *shape = other.clone();
+                    matched += 1;
+                    next += skipped + 1;
+                    whole &= next == index + 1;
+                }
+                None => whole = false,
+            }
+        }
+        if whole {
+            return table;
+        }
+        // A table that is mostly its own keeps the storage its entries share.
+        if matched * 10 >= shapes.len() * 9 && best.as_ref().is_none_or(|(most, _)| matched > *most)
+        {
+            best = Some((matched, taken));
+        }
+    }
+    if let Some((_, taken)) = best {
+        shapes = taken;
+    }
+    let shapes: Arc<[VoxelShape]> = shapes.into();
+    live.push(Arc::downgrade(&shapes));
+    shapes
+}
+
 pub struct CachedCollisionRegistry<'r> {
     pub(crate) registry: &'r BlockRegistry,
-    pub(crate) shapes: Vec<VoxelShape>,
+    pub(crate) shapes: Arc<[VoxelShape]>,
     pub(crate) state_shapes: Vec<i32>,
     pub(crate) grid_count: usize,
     pub(crate) canonical_identities: bool,
@@ -313,7 +372,7 @@ impl<'r> CachedCollisionRegistry<'r> {
         }
         Ok(Self {
             registry,
-            shapes,
+            shapes: share_shapes(shapes),
             state_shapes: state_shapes.clone(),
             grid_count: grids.len(),
             canonical_identities,
@@ -464,5 +523,46 @@ mod pipe_tests {
             checked += 1;
         }
         assert_eq!(checked, 64);
+    }
+}
+
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+    use horizon_core::geometry::{Aabb, Vec3};
+
+    fn cube(height: f64) -> VoxelShape {
+        VoxelShape::from_box(Aabb::new(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, height, 1.0),
+        ))
+        .unwrap()
+    }
+
+    /// `first`, then twenty rows every table here has.
+    fn table(first: &[f64]) -> Arc<[VoxelShape]> {
+        let rows = (1..=20).map(|row| f64::from(row) / 64.0);
+        share_shapes(first.iter().copied().chain(rows).map(cube).collect())
+    }
+
+    #[test]
+    fn equal_tables_share_shapes_and_keep_identities_apart() {
+        let first = table(&[0.5, 0.75, 0.75]);
+        assert!(!first[1].same_identity(&first[2]));
+        assert!(Arc::ptr_eq(&first, &table(&[0.5, 0.75, 0.75])));
+        // A table with a row of its own shares the others in step.
+        let other = table(&[0.5, 0.875, 0.75, 0.75]);
+        for (mine, theirs) in [(0, 0), (2, 1), (3, 2), (4, 3)] {
+            assert!(other[mine].same_identity(&first[theirs]));
+        }
+        assert_eq!(other[1].bounds().unwrap().max(Axis::Y), 0.875);
+    }
+
+    #[test]
+    fn several_live_tables_never_give_two_entries_one_identity() {
+        let _first = table(&[0.4, 0.6, 0.4]);
+        let _second = table(&[0.6, 0.4]);
+        let third = table(&[0.4, 0.4]);
+        assert!(!third[0].same_identity(&third[1]));
     }
 }

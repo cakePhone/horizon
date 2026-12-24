@@ -36,6 +36,16 @@ impl Game<'_> {
                 .geometry()
                 .is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
     }
+    /// [`Self::shooter_may_interact_at`] for the player `uuid`, whom another region holds.
+    pub(super) fn far_player_may_interact_at(&self, uuid: u128, pos: BlockPos) -> bool {
+        let radius = (self.lan.as_ref()).and_then(|host| self.spawn_protection_for(host, uuid));
+        let at = [pos.x, pos.y, pos.z];
+        !radius.is_some_and(|radius| self.spawn_protects(radius, self.dim.id(), at))
+            && self
+                .border
+                .geometry()
+                .is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
+    }
     /// `Entity.applyEffectsFromBlocks` along a server player's moves: the
     /// blocks that put the fire out (`PowderSnowBlock.entityInside`'s
     /// runBefore EXTINGUISH, `LayeredCauldronBlock.entityInside`) change

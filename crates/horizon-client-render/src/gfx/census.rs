@@ -60,7 +60,7 @@ impl Renderer {
     /// compact layouts can be seen working.
     pub fn vertex_bytes_split(&self) -> [u64; 2] {
         let stride = std::mem::size_of::<TerrainVertex>() as u64;
-        let used = |s: &SectionGpu| (s.solid_slots + u64::from(s.translucent) * 4) * stride;
+        let used = |s: &SectionGpu| (s.solid_slots + s.translucent_slots) * stride;
         [
             self.sections.values().map(used).sum(),
             self.lods.values().map(|tile| used(&tile.mesh)).sum(),
@@ -74,7 +74,7 @@ impl Renderer {
             .sections
             .values()
             .chain(self.lods.values().map(|tile| &*tile.mesh))
-            .map(|s| s.solid_slots + u64::from(s.translucent) * 4)
+            .map(|s| s.solid_slots + s.translucent_slots)
             .sum();
         let translucent = self.translucent_arena.as_ref();
         let arenas = self.arena.bytes() + translucent.map_or(0, arena::Arena::bytes);
@@ -86,7 +86,7 @@ impl Renderer {
     /// draws' buffers, the visibility buffer's and 4x MSAA's targets.
     pub fn gpu_census(&self) -> Vec<(&'static str, u64)> {
         let stride = std::mem::size_of::<TerrainVertex>() as u64;
-        let used = |s: &SectionGpu| (s.solid_slots + u64::from(s.translucent) * 4) * stride;
+        let used = |s: &SectionGpu| (s.solid_slots + s.translucent_slots) * stride;
         let textures = |t: &[wgpu::Texture]| t.iter().map(texture_bytes).sum::<u64>();
         let translucent = self.translucent_arena.as_ref();
         vec![

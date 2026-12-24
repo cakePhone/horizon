@@ -170,6 +170,9 @@ impl Renderer {
         }
         // `[frame] jitter` advances TAA's Halton phase: a restarted pack starts it again.
         self.world_post.reset_temporal_sequence();
+        if let Some(guide) = &mut self.motion_guide {
+            guide.forget();
+        }
     }
     /// Whether the running Horizon pack moves the world by TAA's offset under its own post
     /// chain (`[frame] jitter`), the player's TAA on or off.

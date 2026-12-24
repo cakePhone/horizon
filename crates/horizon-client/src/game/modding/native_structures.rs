@@ -145,7 +145,6 @@ fn placements<'a>(
         .unwrap_or(0) as usize;
     let blocks = palettes[palette]
         .blocks()
-        .iter()
         .map(|block| {
             let relative = StructureTemplate::transform(block.pos, mirror, rotation, [0; 3]);
             let pos = std::array::from_fn(|i| relative[i].wrapping_add(at[i]));
@@ -156,7 +155,7 @@ fn placements<'a>(
                     pos,
                     rotation,
                 ),
-                nbt: block.nbt.as_deref(),
+                nbt: block.nbt,
             }
         })
         .collect();

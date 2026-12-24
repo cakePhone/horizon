@@ -10,6 +10,7 @@ fn snapshot(key: Key, revision: u64, quads: usize) -> StaticSectionSnapshot {
         section: key,
         origin: [key[0] * 16, -64 + key[1] * 16, key[2] * 16],
         revision,
+        blended: false,
         entities: 1,
         vertices: vec![<Vertex as bytemuck::Zeroable>::zeroed(); quads * 4].into(),
     }

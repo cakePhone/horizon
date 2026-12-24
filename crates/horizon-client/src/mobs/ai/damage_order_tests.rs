@@ -22,9 +22,11 @@ fn floor_chunks(
     }
 }
 
+/// Java's `Random` starts neighbouring small seeds alike (the first `nextInt(4)`, cramming's roll,
+/// is 2 for all of 0 to 39), so `seed` is spread out.
 fn mob_with_seed(types: &super::super::MobTypes, id: u32, kind: &str, at: Vec3, seed: i64) -> Mob {
     let mut m = Mob::new(id, Arc::new(types.types[kind].clone()), at, 0.0);
-    m.random = EntityRandom::own(LegacyRandom::new(seed));
+    m.random = EntityRandom::own(LegacyRandom::new(seed * 1_000_000_007));
     m
 }
 
@@ -76,36 +78,28 @@ fn a_wet_or_crammed_frozen_enderman_is_hurt_by_the_freeze_first() {
             for no_ai in [false, true] {
                 let mut teleported_before_cram = false;
                 for seed in 0..40 {
-                    let mut m = mob_with_seed(
-                        types,
-                        2,
-                        "minecraft:enderman",
-                        Vec3::new(0.5, 64.0, 0.5),
-                        seed,
-                    );
-                    m.no_ai = no_ai;
-                    m.ai.ai_paused = true;
-                    m.ticks_frozen = crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE;
-                    m.age = 40;
-                    let start = m.position;
-                    let mut level = crate::health::TestLevel::new(0);
-                    let mut events = Vec::new();
-                    ai_and_finish_tick(
-                        &mut m,
-                        &crammed_world,
-                        &mut level.level(),
-                        false,
-                        &mut events,
-                    );
-                    assert_eq!(m.extra.counter2, 0, "teleport settled inline");
-                    if m.position != start {
+                    let start = Vec3::new(0.5, 64.0, 0.5);
+                    let step = |w: &MobWorld| {
+                        let mut m = mob_with_seed(types, 2, "minecraft:enderman", start, seed);
+                        m.no_ai = no_ai;
+                        m.ai.ai_paused = true;
+                        m.ticks_frozen = crate::motion::PlayerMotion::TICKS_REQUIRED_TO_FREEZE;
+                        m.age = 40;
+                        let mut level = crate::health::TestLevel::new(0);
+                        ai_and_finish_tick(&mut m, w, &mut level.level(), false, &mut Vec::new());
+                        assert_eq!(m.extra.counter2, 0, "teleport settled inline");
+                        (m.position, m.last_damage.map(|(d, _)| d.kind))
+                    };
+                    // Where the freeze alone takes it out of the crowd, the crowd changes nothing.
+                    let alone = step(w);
+                    if alone.0 != start {
+                        assert_eq!(alone.1, Some(DamageKind::Freeze));
                         assert_eq!(
-                            m.last_damage.map(|(d, _)| d.kind),
-                            Some(DamageKind::Freeze),
+                            step(&crammed_world),
+                            alone,
                             "freeze must precede cramming (no_ai={no_ai}, seed={seed})"
                         );
                         teleported_before_cram = true;
-                        break;
                     }
                 }
                 assert!(

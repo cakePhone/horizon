@@ -36,7 +36,7 @@ returning machine/vendor/OS identification:
 - `LibmRounding`: platform libm for all seven.
 - `CorrectlyRounded`: only `sin`, `cos` and `log` use the correctly rounded path;
   `tan`, `exp`, `log10` and `pow` still use platform libm. This is the
-  selection on Windows other than AArch64.
+  selection on Windows and macOS other than AArch64.
 - `Aarch64Fma`: fdlibm with fused multiply-adds for `sin` and `cos`, fdlibm for
   `log` and `log10`, and the Rust `libm` crate for `tan`, `exp` and `pow`.
   Those last three are not advertised as StrictMath. This branch wins on all

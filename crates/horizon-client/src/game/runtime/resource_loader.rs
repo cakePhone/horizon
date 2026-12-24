@@ -386,6 +386,7 @@ pub(super) fn run_loading(
         ui_at: None,
         title_drawn: false,
         menu,
+        device_recoveries: 0,
         error: None,
     };
     // As in `run_event_loop`, which only automated runs go through: before AppKit's loop runs.

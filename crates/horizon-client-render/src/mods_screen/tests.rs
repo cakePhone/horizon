@@ -521,6 +521,33 @@ fn a_loading_warning_shows_in_the_players_language_without_failing_the_row() {
 }
 
 #[test]
+fn a_mods_left_out_data_files_are_named_and_the_rest_counted() {
+    for i in 0..8 {
+        let file = format!("data/holed/recipe/{i}.json");
+        horizon_mod_package::skipped_data::report("holed, other", &file, "no type");
+    }
+    let language = crate::lang::Language::of(
+        "en_us",
+        [("skipped_data", "%s: %s"), ("skipped_data_more", "%s more")]
+            .map(|(key, text)| (format!("horizon.mods.warning.{key}"), text.to_owned())),
+    );
+    let _ = crate::lang::scoped(language, || {
+        let rows = ["holed", "whole"].map(|id| installed(id, id, None));
+        let screen = ModsScreen::new(427, 240, false, &mods(&rows));
+        let note = |id| {
+            let entry = screen.entries.iter().find(|entry| entry.id == id).unwrap();
+            entry.note.as_ref().map(Text::plain)
+        };
+        let shown = note("holed").unwrap();
+        let lines: Vec<_> = shown.split("\n\n").collect();
+        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[0], "data/holed/recipe/0.json: no type");
+        assert_eq!(lines[5], "3 more");
+        assert_eq!(note("whole"), None);
+    });
+}
+
+#[test]
 fn all_loading_notices_remain_visible_beside_failed_and_off_status() {
     let language = crate::lang::Language::of(
         "en_us",

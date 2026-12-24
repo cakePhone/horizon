@@ -40,6 +40,7 @@ pub mod runtime_leases;
 pub mod scan;
 pub mod sdk;
 pub mod selection;
+pub mod skipped_data;
 
 pub use content::Content;
 pub use manifest::{Capability, Manifest, Package, find};

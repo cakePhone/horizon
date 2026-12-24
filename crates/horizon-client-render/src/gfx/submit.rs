@@ -84,6 +84,12 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// The queue itself, without waiting for a frame on the submit thread: for writes into
+    /// buffers no frame has used, which may land before or after it.
+    pub(crate) fn unordered(&self) -> wgpu::Queue {
+        self.queue.clone()
+    }
+
     /// `threaded`: frames may go to a submit thread (the renderer asks [`wanted`]).
     pub fn new(queue: wgpu::Queue, threaded: bool) -> Self {
         let mut this = Self {

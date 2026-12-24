@@ -3713,6 +3713,7 @@ impl Overlay<'_> {
         if fs::symlink_metadata(&path).is_ok() {
             fs::remove_file(&path)?;
         }
+        // Synced once the whole root is built (`root_check::publish`).
         fs::write(path, bytes)?;
         self.written
             .lock()
@@ -3759,10 +3760,19 @@ fn link_file(
     if !symlink && hard_link(target, at).is_ok() {
         return Ok(());
     }
-    fs::copy(target, at).map(|_| ())
+    // The root's own bytes, not the base's: they too reach the disk before the root counts.
+    // Flushed through the writing handle, before a read-only file's permissions are copied.
+    let mut from = fs::File::open(target)?;
+    // Never through an existing name, which may be a link to the base's own file.
+    let mut copy = fs::File::create_new(at)?;
+    std::io::copy(&mut from, &mut copy)?;
+    copy.sync_all()?;
+    copy.set_permissions(from.metadata()?.permissions())
 }
 
+mod root_check;
 mod root_lifetime;
+pub use root_check::discard_if_named;
 use root_lifetime::prune_roots;
 
 pub use root_lifetime::{RootHold, retain_root};
@@ -4129,8 +4139,10 @@ pub fn resolved_resources(
             }
         }
     }
+    horizon_mod_package::skipped_data::clear();
     data_repair::drop_invalid(&mut changes);
     old_names::update(&mut changes);
+    data_repair::drop_refused(&mut changes);
     let mut assets_base = base_source.clone();
     if prepared != base {
         // Held before the first read: a prune in another game can't retire it meanwhile.

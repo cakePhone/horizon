@@ -509,6 +509,8 @@ pub struct MaterialMeshPipelines {
     pub solid: wgpu::RenderPipeline,
     pub depth: Option<wgpu::RenderPipeline>,
     pub uses_prepass: bool,
+    /// `solid` without the pre-pass, writing depth itself, where there is one.
+    pub plain: Option<wgpu::RenderPipeline>,
 }
 
 /// The pack's terrain pipelines: solid (with the cutout test) and translucent, for the
@@ -526,10 +528,23 @@ pub struct MaterialPipelines {
     /// and `msaa`'s then test depth equal to what it wrote and don't write it themselves, so
     /// the material shades each pixel once, not once a layer of terrain behind it.
     pub depth: Option<DepthPipelines>,
+    /// There where `depth` is.
+    pub plain: Option<PlainPipelines>,
     /// Direct mesh-shader solid terrain pipelines, built when `TerrainShape::mesh` is `Some`,
     /// the pack has no `[vertex]` stage, no `looks`, no `[displacement]`, and fits the mesh
     /// output budget.
     pub mesh: Option<MaterialMeshPipelines>,
+}
+
+/// The solid pipelines of a material with a depth pre-pass as they draw without it, testing
+/// and writing depth themselves: the same picture, drawn whichever way is faster
+/// (`prepass_tune`).
+pub struct PlainPipelines {
+    pub solid: wgpu::RenderPipeline,
+    /// The flat draws' solid and translucent, as `MaterialPipelines::flat`.
+    pub flat: Option<(wgpu::RenderPipeline, wgpu::RenderPipeline)>,
+    /// As `MaterialPipelines::msaa`, there where those are.
+    pub msaa: Option<(wgpu::RenderPipeline, Option<wgpu::RenderPipeline>)>,
 }
 
 /// The depth pre-pass of a material's solid terrain (`MaterialPipelines::depth`): the solid
@@ -1171,7 +1186,7 @@ impl NativeMaterial {
             constants.push(("horizon_displace_cells", f64::from(d.cells)));
             constants.push(("horizon_displace_steps", f64::from(u8::from(d.steps))));
         }
-        let (solid, translucent, flat, msaa, displaced, depth) =
+        let (solid, translucent, flat, msaa, displaced, depth, plain) =
             super::native_pack::checked(device, || {
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some(&super::dx12_compiler::module_label(&stage.label)),
@@ -1378,7 +1393,9 @@ impl NativeMaterial {
                     let colour = msaa_with("horizon_material_fs_msaa", shaded);
                     let depth =
                         prepass.then(|| msaa_with("horizon_material_fs_depth_msaa", Depth::Write));
-                    (colour, depth)
+                    let plain =
+                        prepass.then(|| msaa_with("horizon_material_fs_msaa", Depth::Write));
+                    (colour, depth, plain)
                 });
                 let msaa_internal = pollster::block_on(msaa_internal.pop());
                 let msaa = match msaa_internal.or(pollster::block_on(msaa_scope.pop())) {
@@ -1391,8 +1408,10 @@ impl NativeMaterial {
                     }
                     None => msaa,
                 };
-                let (msaa, msaa_depth) =
-                    msaa.map_or((None, None), |(shaded, depth)| (Some(shaded), depth));
+                let (msaa, msaa_depth, msaa_plain) = msaa
+                    .map_or((None, None, None), |(shaded, depth, plain)| {
+                        (Some(shaded), depth, plain)
+                    });
                 // The grid's corners come from its group 1, not from vertex buffers.
                 let displaced = displaced.map(|d| {
                     pipeline(
@@ -1412,7 +1431,15 @@ impl NativeMaterial {
                     }),
                     msaa: msaa_depth,
                 });
-                (solid, translucent, flat, msaa, displaced, depth)
+                let plain = prepass.then(|| PlainPipelines {
+                    solid: solid_with("horizon_material_fs_solid", 1, Depth::Write),
+                    flat: paged.as_ref().zip(flat.as_ref()).map(|(layout, flat)| {
+                        let solid = flat_with(layout, "horizon_material_fs_solid", 1, Depth::Write);
+                        (solid, flat.1.clone())
+                    }),
+                    msaa: msaa_plain,
+                });
+                (solid, translucent, flat, msaa, displaced, depth, plain)
             })
             .map_err(|e| format!("{}: {e}", stage.file))?;
         let mesh = Self::mesh_pipelines(
@@ -1436,6 +1463,7 @@ impl NativeMaterial {
             msaa,
             displaced,
             depth,
+            plain,
             mesh,
         })
     }
@@ -1572,6 +1600,11 @@ impl NativeMaterial {
                     solid,
                     depth: Some(depth),
                     uses_prepass: true,
+                    plain: Some(make(
+                        "horizon_material_fs_solid",
+                        wgpu::CompareFunction::GreaterEqual,
+                        true,
+                    )),
                 }
             } else {
                 let solid = make(
@@ -1583,6 +1616,7 @@ impl NativeMaterial {
                     solid,
                     depth: None,
                     uses_prepass: false,
+                    plain: None,
                 }
             };
             let internal_err = pollster::block_on(internal.pop());
@@ -1669,28 +1703,28 @@ impl super::native_pack::NativePack {
         let m = self.material.as_ref()?;
         // Against the ray scene where the material traces, else the frame's own group 3.
         let (pipelines, frame) = self.terrain()?;
+        let plain = pipelines.plain.as_ref().filter(|_| !self.prepass.on());
         Some(TerrainLayers {
-            solid: &pipelines.solid,
+            solid: plain.map_or(&pipelines.solid, |p| &p.solid),
             translucent: &pipelines.translucent,
-            flat: pipelines.flat.as_ref(),
-            mesh: pipelines
-                .mesh
-                .as_ref()
-                .map(|mesh| super::external::MeshLayers {
-                    solid: &mesh.solid,
-                    depth: mesh.depth.as_ref(),
-                    uses_prepass: mesh.uses_prepass,
-                }),
+            flat: plain.map_or(pipelines.flat.as_ref(), |p| p.flat.as_ref()),
+            mesh: pipelines.mesh.as_ref().map(|mesh| {
+                let plain = mesh.plain.as_ref().filter(|_| !self.prepass.on());
+                super::external::MeshLayers {
+                    solid: plain.unwrap_or(&mesh.solid),
+                    depth: mesh.depth.as_ref().filter(|_| plain.is_none()),
+                    uses_prepass: mesh.uses_prepass && plain.is_none(),
+                }
+            }),
             displaced: (pipelines.displaced.as_ref()).filter(|_| self.displacement.is_some()),
-            msaa: pipelines.msaa.as_ref(),
-            depth: pipelines
-                .depth
-                .as_ref()
-                .map(|d| super::external::SolidDepth {
+            msaa: plain.map_or(pipelines.msaa.as_ref(), |p| p.msaa.as_ref()),
+            depth: (pipelines.depth.as_ref().filter(|_| plain.is_none())).map(|d| {
+                super::external::SolidDepth {
                     solid: &d.solid,
                     flat: d.flat.as_ref(),
                     msaa: d.msaa.as_ref(),
-                }),
+                }
+            }),
             surface: m.writes_surface.then_some(&self.frame.surface_view),
             albedo: m.writes_albedo.then_some(&self.frame.albedo_view),
             translucent_surface: m

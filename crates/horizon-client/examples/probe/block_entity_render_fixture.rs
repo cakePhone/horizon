@@ -400,7 +400,7 @@ pub fn main() -> Result<()> {
             },
             skull: &|_| None,
             glyph: &|c| atlas.glyph_cell(c),
-            glyphs: atlas.font.epoch(),
+            glyphs: (atlas.font.epoch(), horizon_client::lang::generation()),
             font: Some(&atlas.font),
             dynamic_visible: None,
         };

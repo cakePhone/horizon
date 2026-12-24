@@ -93,8 +93,94 @@ pub(crate) fn read(
         .collect())
 }
 
+/// A definition its registry refuses.
+#[derive(Debug)]
+pub struct Refused {
+    pub kind: &'static str,
+    pub id: String,
+    pub why: String,
+}
+
+impl Refused {
+    pub fn new(kind: &'static str, id: &str, why: impl Into<String>) -> Self {
+        Self {
+            kind,
+            id: id.to_owned(),
+            why: why.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} {}: {}", self.kind, self.id, self.why)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 impl Definitions {
+    /// [`Self::load`] without the content mods' timelines that don't fit the others; `content`
+    /// holds the mods' files.
+    pub fn load_for_world(
+        root: &Path,
+        overlay: &PackOverlay,
+        content: &horizon_assets::resource_source::ResourceSource,
+    ) -> Result<Self, String> {
+        let mut result = Self::read_all(root, overlay)?;
+        while let Err(refused) = result.bind_clocks(false) {
+            if !result.leave_out(&refused, root, overlay, content) {
+                return Err(refused.to_string());
+            }
+        }
+        result.bind_tags(root, overlay);
+        Ok(result)
+    }
+
+    /// Takes the `refused` definition out when it is a content mod's: `content` holds the mods'
+    /// files, and `overlay` was read. A file a mod replaced comes back. False when the file is the
+    /// game's own or a world pack's, which refuse the load.
+    pub fn leave_out(
+        &mut self,
+        refused: &Refused,
+        root: &Path,
+        overlay: &PackOverlay,
+        content: &horizon_assets::resource_source::ResourceSource,
+    ) -> bool {
+        let Refused { kind, id, why } = refused;
+        let Some((namespace, name)) = id.split_once(':') else {
+            return false;
+        };
+        let path = format!("data/{namespace}/{kind}/{name}.json");
+        let read = overlay.kind(kind).find(|(key, _)| key == id);
+        let from_mod = (read.zip(content.read(&path).ok()))
+            .is_some_and(|((_, versions), file)| PackOverlay::top(versions) == &*file);
+        let Some(files) = self.files.get_mut(kind).filter(|_| from_mod) else {
+            return false;
+        };
+        let Some(index) = files.iter().position(|(key, ..)| key == id) else {
+            return false;
+        };
+        let own = std::fs::read(root.join(&path)).ok();
+        match own.and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            Some(own) if files[index].1 != own => files[index].1 = own,
+            _ => {
+                files.remove(index);
+            }
+        }
+        let owner = content.owner_of(&path).unwrap_or("(unknown)");
+        horizon_mod_package::skipped_data::report(owner, &path, why);
+        true
+    }
+
     pub fn load(root: &Path, overlay: &PackOverlay) -> Result<Self, String> {
+        let mut result = Self::read_all(root, overlay)?;
+        (result.bind_clocks(false)).map_err(|refused| refused.to_string())?;
+        result.bind_tags(root, overlay);
+        Ok(result)
+    }
+
+    fn read_all(root: &Path, overlay: &PackOverlay) -> Result<Self, String> {
         let mut files = HashMap::new();
         let mut refusals = Vec::new();
         for &kind in KINDS {
@@ -111,27 +197,23 @@ impl Definitions {
                 refusals.join("\n")
             ));
         }
-        let mut result = Self {
+        Ok(Self {
             files,
             timelines: HashMap::new(),
             timeline_tags: HashMap::new(),
-        };
-        result.bind_clocks(false)?;
-        result.bind_tags(root, overlay);
-        Ok(result)
+        })
     }
 
-    fn bind_clocks(&mut self, network: bool) -> Result<(), String> {
+    fn bind_clocks(&mut self, network: bool) -> Result<(), Refused> {
         let mut markers = HashSet::new();
         for (id, file, _) in &self.files["timeline"] {
-            let mut timeline = Timeline::parse(file).map_err(|e| format!("timeline {id}: {e}"))?;
-            timeline.clock = parse_identifier(&timeline.clock)
-                .ok_or_else(|| format!("timeline {id}: invalid clock"))?;
+            let refused = |why: String| Refused::new("timeline", id, why);
+            let mut timeline = Timeline::parse(file).map_err(refused)?;
+            timeline.clock =
+                parse_identifier(&timeline.clock).ok_or_else(|| refused("invalid clock".into()))?;
             if !self.contains("world_clock", &timeline.clock) {
-                return Err(format!(
-                    "timeline {id}: unknown world_clock {}",
-                    timeline.clock
-                ));
+                let why = format!("unknown world_clock {}", timeline.clock);
+                return Err(refused(why));
             }
             // Timeline.validateRegistry: duplicate markers conflict only on the same clock.
             for key in file["time_markers"]
@@ -140,12 +222,10 @@ impl Definitions {
                 .flat_map(|m| m.keys())
             {
                 let name = parse_identifier(key)
-                    .ok_or_else(|| format!("timeline {id}: invalid time marker {key}"))?;
+                    .ok_or_else(|| refused(format!("invalid time marker {key}")))?;
                 if !markers.insert((timeline.clock.clone(), name)) {
-                    return Err(format!(
-                        "timeline {id}: duplicate time marker {key} on {}",
-                        timeline.clock
-                    ));
+                    let why = format!("duplicate time marker {key} on {}", timeline.clock);
+                    return Err(refused(why));
                 }
             }
             if network {
@@ -199,7 +279,7 @@ impl Definitions {
             timelines: HashMap::new(),
             timeline_tags: HashMap::new(),
         };
-        result.bind_clocks(true)?;
+        (result.bind_clocks(true)).map_err(|refused| refused.to_string())?;
         for (name, ids) in dynamic.tags.get("minecraft:timeline").into_iter().flatten() {
             let mut members = Vec::with_capacity(ids.len());
             for &i in ids {
@@ -401,5 +481,62 @@ mod tests {
                 "{err}"
             );
         }
+    }
+
+    /// A mod's timeline that names nothing goes, and vanilla's comes back when it replaced one. A
+    /// world pack's refuses the load, also over the mod's.
+    #[test]
+    fn a_mods_timeline_that_does_not_fit_is_left_out() {
+        use horizon_assets::resource_source::{Resource, ResourceSource};
+        let root = tempfile::tempdir().unwrap();
+        let own = root.path().join("data/minecraft/timeline");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(
+            own.join("day.json"),
+            r#"{"clock":"demo:a","period_ticks":5}"#,
+        )
+        .unwrap();
+        let lost = r#"{"clock":"demo:missing"}"#;
+        let on_a = r#"{"clock":"demo:a"}"#;
+        let in_mod = [
+            ("minecraft", "timeline", "day", lost),
+            ("demo", "timeline", "good", on_a),
+            ("demo", "timeline", "lost", lost),
+            ("demo", "world_clock", "a", "{}"),
+        ];
+        let content = ResourceSource::indexed(
+            (in_mod.iter())
+                .map(|(ns, kind, name, text)| {
+                    let file = Resource::bytes((*text).into()).owned_by("clock_demo".into());
+                    (format!("data/{ns}/{kind}/{name}.json"), file)
+                })
+                .collect(),
+        );
+        let mut files: Vec<_> = (in_mod.iter())
+            .map(|(ns, kind, name, text)| {
+                (
+                    format!("{kind}/{ns}:{name}"),
+                    vec![text.as_bytes().to_vec()],
+                )
+            })
+            .collect();
+        let load = |files: &[(String, Vec<Vec<u8>>)]| {
+            Definitions::load_for_world(root.path(), &PackOverlay::new(files), &content)
+        };
+        let bound = load(&files).unwrap();
+        let mut ids: Vec<_> = bound.timelines.keys().map(String::as_str).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["demo:good", "minecraft:day"]);
+        assert_eq!(bound.timelines["minecraft:day"].period, Some(5));
+        let named = horizon_mod_package::skipped_data::of("clock_demo");
+        assert_eq!(named.len(), 2, "{named:?}");
+        assert!(named[0].1.contains("demo:missing"), "{named:?}");
+
+        files[2].1.push(br#"{"clock":"demo:other"}"#.to_vec());
+        let error = load(&files).err().unwrap();
+        assert!(
+            error.contains("timeline demo:lost: unknown world_clock demo:other"),
+            "{error}"
+        );
     }
 }

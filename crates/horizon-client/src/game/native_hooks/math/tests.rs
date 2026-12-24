@@ -4,9 +4,9 @@ fn assert_platform_profile(actual: MathProfile) {
     // Independent literal expectations, including Windows ARM's precedence.
     #[cfg(target_arch = "aarch64")]
     assert_eq!(actual, MathProfile::Aarch64Fma);
-    #[cfg(all(windows, not(target_arch = "aarch64")))]
+    #[cfg(all(any(windows, target_os = "macos"), not(target_arch = "aarch64")))]
     assert_eq!(actual, MathProfile::CorrectlyRounded);
-    #[cfg(all(not(windows), not(target_arch = "aarch64")))]
+    #[cfg(all(not(any(windows, target_os = "macos")), not(target_arch = "aarch64")))]
     assert_eq!(actual, MathProfile::LibmRounding);
 }
 

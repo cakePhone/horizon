@@ -8,6 +8,7 @@ use super::external::{
 };
 use super::native_pack::{NativePack, install_kept};
 use super::pack_timing::PassTiming;
+use super::prepass_tune::Key;
 use super::rt::scene::{RayScene, Traced};
 
 impl ExternalPipeline for NativePack {
@@ -145,6 +146,15 @@ impl ExternalPipeline for NativePack {
 
     fn bind_scene(&mut self, device: &wgpu::Device, scene: Option<&RayScene>, camera: glam::DVec3) {
         NativePack::bind_scene(self, device, scene, camera);
+    }
+
+    fn tune_prepass(&mut self, key: Key, now: std::time::Instant) -> Option<u32> {
+        let optional = (self.material.as_ref()).is_some_and(|m| m.pipelines.plain.is_some());
+        optional.then(|| self.prepass.frame(key, now)).flatten()
+    }
+
+    fn prepass_sample(&mut self, mark: u32, ms: f32) {
+        self.prepass.sample(mark, ms);
     }
 
     fn terrain_layers(&self) -> Option<TerrainLayers<'_>> {

@@ -7,7 +7,7 @@ use super::{
     structure_blocks::{create_seed, template_size},
     test_entities::{aabb_of, inflate},
 };
-use horizon_client::lan::data::world::Definitions;
+use horizon_client::lan::data::world::{Definitions, Refused};
 use horizon_client::{
     block_entity_render::vertex_light,
     component::name_text,
@@ -187,14 +187,15 @@ impl Tests {
     pub(super) fn bind(
         files: &Definitions,
         rules: &horizon_client::gamerules::GameRules,
-    ) -> crate::Result<Self> {
+    ) -> Result<Self, Refused> {
         let raw: HashMap<_, _> = files.entries("test_environment").collect();
         let load = |id: &str| raw.get(id).copied().map(std::borrow::Cow::Borrowed);
         let mut resolver = super::test_environments::Resolver::new(&load, rules, Some(files));
         let mut tests = Self::default();
         for id in raw.keys() {
             let env = resolver.holder(id, 0).ok_or_else(|| {
-                format!("test_environment {id}: malformed definition or unresolved holder")
+                let why = "malformed definition or unresolved holder";
+                Refused::new("test_environment", id, why)
             })?;
             tests.environments.insert((*id).to_owned(), env);
         }
@@ -202,7 +203,7 @@ impl Tests {
             let def = if json["environment"].is_object() {
                 let env =
                     super::test_environments::parse(&json["environment"], &mut resolver, 0)
-                        .ok_or_else(|| format!("test_instance {id}: invalid inline environment"))?;
+                        .ok_or_else(|| Refused::new("test_instance", id, "invalid inline environment"))?;
                 let mut inline = json.clone();
                 inline["environment"] = id.into();
                 parse_test_def(&inline).map(|mut def| {
@@ -213,13 +214,10 @@ impl Tests {
             } else {
                 parse_test_def(json)
             }
-            .ok_or_else(|| format!("test_instance {id}: invalid TestData"))?;
+            .ok_or_else(|| Refused::new("test_instance", id, "invalid TestData"))?;
             if !tests.environments.contains_key(&def.environment) {
-                return Err(format!(
-                    "test_instance {id}: unknown test_environment {}",
-                    def.environment
-                )
-                .into());
+                let why = format!("unknown test_environment {}", def.environment);
+                return Err(Refused::new("test_instance", id, why));
             }
             tests.instances.insert(id.to_owned(), def);
         }

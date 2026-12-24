@@ -6096,7 +6096,10 @@ impl Game<'_> {
                 banner: &|p, visit| self.visit_banner_layers_at(p, visit),
                 skull: &|p| self.skull_skin_at(p),
                 glyph: &|c| self.gui.atlas.glyph_cell(c),
-                glyphs: self.gui.atlas.font.epoch(),
+                glyphs: (
+                    self.gui.atlas.font.epoch(),
+                    horizon_client::lang::generation(),
+                ),
                 font: Some(&self.gui.atlas.font),
                 dynamic_visible: Some(&dynamic_visible),
             };
@@ -12885,6 +12888,7 @@ pub(crate) fn run_with(
     {
         dedicated::preload_provenance(std::path::Path::new(dir));
     }
+    let prepared = selected_root.prepared().to_path_buf();
     let mut loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),
@@ -12896,7 +12900,11 @@ pub(crate) fn run_with(
         mods::LoadRole::startup(options.execution_role),
         &Progress::new(),
         &mut |_, _| {},
-    )?;
+    )
+    .map_err(|error| {
+        horizon_client::mod_content::discard_if_named(&prepared, &error.to_string())
+            .map_or(error, Into::into)
+    })?;
     let gui = loaded.gui.ok_or("missing menu bundle")?;
     options.resources = loaded.root.clone();
     let audio = if !options.execution_role.is_client() || options.headless {

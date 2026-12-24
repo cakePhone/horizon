@@ -50,7 +50,9 @@ Other writes include `look_at(pos)` (`LookControl`), `jump()`,
 refusing non-finite inputs or sums unchanged), and `set_target(Option<LivingRef>)`
 (`Mob.setTarget`, with the write handle's rules: a fox, an enderman or a zombified piglin stores it
 with its setter's side effects, and a brain-backed species refuses, since its target is a brain
-memory that `MobRef::set_brain_target` writes from a server host). Writes to other entities
+memory that `MobRef::set_brain_target` writes from a server host). `attack(target)` deals the mob's
+own melee blow (`Mob.doHurtTarget`) to a mob or the player the tick sees, without the swing, the
+cooldown or the reach check, which stay the goal's. Other writes to other entities
 are not part of a goal; the write handles a `ServerHost` takes do not exist in a goal tick.
 Clearing a fox's target ends defending without changing its trusted entities. An enderman's
 target controls its creepy flag and attacking speed modifier; clearing it also clears its stared-at

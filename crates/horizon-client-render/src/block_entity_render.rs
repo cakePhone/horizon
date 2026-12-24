@@ -902,6 +902,22 @@ fn sign_text_near(scene: &Scene, pos: [i32; 3]) -> bool {
     scene.spyglass_outline || centre.distance_squared(scene.camera) < 256.0
 }
 
+/// Whether a sign's glowing text draws its outline at this distance (false for plain text).
+fn sign_outline_near(scene: &Scene, pos: [i32; 3]) -> bool {
+    (scene.sign)(pos).is_some_and(|data| data.front.glowing || data.back.glowing)
+        && sign_text_near(scene, pos)
+}
+
+fn sign_source(scene: &Scene, pos: [i32; 3]) -> Option<Box<SignSource>> {
+    (scene.sign)(pos).map(|data| {
+        Box::new(SignSource {
+            data: data.clone(),
+            revision: scene.sign_revision,
+            glyphs: scene.glyphs,
+        })
+    })
+}
+
 /// `AbstractSignRenderer.submitSignText`: four centred lines, glowing text
 /// full-bright with an 8x outline in the dark colour. The font colours each
 /// glyph by its style (`Font.StringRenderOutput`): a line's own colour wins,
@@ -1335,9 +1351,10 @@ pub struct Scene<'a> {
     pub glyph: &'a dyn Fn(char) -> Glyph,
     /// Font providers, effects and random glyphs for styled sign text.
     pub font: Option<&'a Font>,
-    /// Changes whenever `glyph` may answer differently (`Font::epoch`): sign
-    /// text laid out under another value is laid out again.
-    pub glyphs: u64,
+    /// Changes whenever a sign's text may come out differently: `Font::epoch`, as `glyph`
+    /// may answer differently, and `lang::generation`, for translatable text. Sign text
+    /// laid out under another value is laid out again.
+    pub glyphs: (u64, u64),
     /// Per-block visibility for dynamic, animated, or uncached models. Bounds
     /// are world-space and conservatively include model animation extents.
     pub dynamic_visible: Option<&'a dyn Fn([i32; 3], u32, DVec3, DVec3) -> bool>,
@@ -1383,7 +1400,7 @@ pub struct StaticSectionRevision {
     pub block_entities: u64,
 }
 impl CacheOptions {
-    /// Whether any per-section model cache is on (the sign-text cache is not one).
+    /// Whether anything is cached per section.
     pub fn any_model_cache(self) -> bool {
         self.shulker_boxes
             || self.decorated_pots
@@ -1391,6 +1408,7 @@ impl CacheOptions {
             || self.chests
             || self.banners
             || self.copper_golem_statues
+            || self.signs
     }
 }
 /// The block-entity models and what is baked from them: vanilla's, or the packs' custom entity
@@ -1564,7 +1582,7 @@ struct SignTextEntry {
     packed: u8,
     /// Within the glowing text outline's distance (only kept for glowing text).
     near: bool,
-    glyphs: u64,
+    glyphs: (u64, u64),
     atlas_revision: u64,
     sign_revision: Option<u64>,
     /// Game time it was last drawn.
@@ -1585,7 +1603,14 @@ struct StaticKey {
     sprite_rects: [Option<[u32; 6]>; 5],
     sprite_count: u8,
 }
+/// What a cached sign text was laid out from, beyond its [`StaticKey`].
+struct SignSource {
+    data: SignData,
+    revision: Option<u64>,
+    glyphs: (u64, u64),
+}
 struct StaticEntry {
+    sign: Option<Box<SignSource>>,
     key: StaticKey,
     pot_sherds: Option<[Option<String>; 4]>,
     section_revision: StaticSectionRevision,
@@ -1604,6 +1629,8 @@ pub struct StaticSectionSnapshot {
     pub revision: u64,
     pub entities: u32,
     pub vertices: Arc<[Vertex]>,
+    /// Holds sign text, which blends where a pack's font has partly clear pixels.
+    pub blended: bool,
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StaticCacheFrameStats {
@@ -1625,6 +1652,7 @@ struct StaticSectionGeometry {
     entities: u32,
     vertices: Arc<[Vertex]>,
     dirty: bool,
+    blended: bool,
 }
 #[derive(Default)]
 struct RenderCacheResult {
@@ -1638,6 +1666,7 @@ fn static_candidate(kind: &Kind, options: CacheOptions) -> bool {
         || matches!(kind, Kind::Banner { .. } if options.banners)
         || matches!(kind, Kind::DecoratedPot { .. } if options.decorated_pots)
         || matches!(kind, Kind::CopperGolem { .. } if options.copper_golem_statues)
+        || matches!(kind, Kind::Sign { .. } if options.signs)
 }
 
 #[derive(Default)]
@@ -1773,6 +1802,9 @@ impl StaticGeometry {
             bytes_built += (vertices.len() * std::mem::size_of::<Vertex>()) as u64;
             rebuilt += 1;
             geometry.vertices = vertices.into();
+            geometry.blended = entries
+                .iter()
+                .any(|(_, entry)| entry.sign.is_some() && !entry.vertices.is_empty());
             geometry.entities = entries
                 .iter()
                 .filter(|(_, entry)| !entry.vertices.is_empty())
@@ -1793,6 +1825,7 @@ impl StaticGeometry {
                     revision: geometry.revision,
                     entities: geometry.entities,
                     vertices: geometry.vertices.clone(),
+                    blended: geometry.blended,
                 })
                 .collect::<Vec<_>>();
             published.sort_unstable_by_key(|snapshot| snapshot.section);
@@ -2258,6 +2291,16 @@ impl BlockEntityRenderer {
             }
             Kind::Bell => (scene.anim)(pos, AnimKind::Bell).bell_shake.is_none(),
             Kind::Banner { .. } | Kind::CopperGolem { .. } => true,
+            Kind::Sign { .. } => entry.sign.as_deref().is_some_and(|source| {
+                let near = (source.data.front.glowing || source.data.back.glowing)
+                    && sign_text_near(scene, pos);
+                source.glyphs == scene.glyphs
+                    && (source.revision.is_some() && source.revision == scene.sign_revision
+                        || (scene.sign)(pos).is_some_and(|data| source.data == *data))
+                    && !scene.font.is_some_and(Font::world_text_pages)
+                    && entry.key.light == scene.world.light(pos[0], pos[1], pos[2])
+                    && entry.key.pose[0] == u32::from(near)
+            }),
             // Sherd textures come from block-entity NBT. Re-resolve these few
             // item ids without repeating five atlas lookups on every frame.
             Kind::DecoratedPot { .. } => {
@@ -2598,6 +2641,19 @@ impl BlockEntityRenderer {
                     VIEW_DISTANCE
                 };
                 if center.distance_squared(scene.camera) > distance * distance {
+                    // A sign's kept text is part of its section's buffer: take it out.
+                    if matches!(kind, Kind::Sign { .. })
+                        && let Some(cache) = cache.as_deref_mut()
+                        && let Ok(index) = active_entries.binary_search_by_key(
+                            &static_local_index(pos, section_min_y),
+                            |(index, _)| *index,
+                        )
+                    {
+                        active_entries.remove(index);
+                        cache.len -= 1;
+                        cache.mark_section_dirty(section);
+                        active_section_has_geometry = true;
+                    }
                     break 'draw;
                 }
                 if cache.is_none() {
@@ -2717,6 +2773,10 @@ impl BlockEntityRenderer {
                     let entry = &mut active_entries[index].1;
                     entry.used = scene.game_time;
                     entry.validated_frame = frame_stamp;
+                    // Its text still matches: don't compare it again until a sign changes.
+                    if let Some(source) = &mut entry.sign {
+                        source.revision = scene.sign_revision;
+                    }
                     if cache_only {
                         break 'draw;
                     }
@@ -2774,8 +2834,32 @@ impl BlockEntityRenderer {
                     - scene.camera)
                     .as_vec3();
                 let mut packed = scene.world.light(pos[0], pos[1], pos[2]);
-                if matches!(kind, Kind::Sign { .. }) && scene.texts.is_none() {
-                    if !self.is_dynamic_visible(scene, shapes, pos, state, kind, None) {
+                // A sign's text joins its section's buffer unless it changes every frame or
+                // draws from font pages; then it stays with the CPU's text cache.
+                let sign = matches!(kind, Kind::Sign { .. }) && scene.texts.is_none();
+                let sign_retained = sign
+                    && gpu_static
+                    && options.signs
+                    && cache.as_deref().is_some_and(|cache| {
+                        cache.len < STATIC_GEOMETRY_MAX_ENTRIES
+                            || active_entries
+                                .binary_search_by_key(&local, |(index, _)| *index)
+                                .is_ok()
+                    })
+                    && !scene.font.is_some_and(Font::world_text_pages)
+                    && (scene.sign)(pos).is_some_and(|data| !sign_text_animated(data));
+                if sign && !sign_retained {
+                    if let Some(cache) = cache.as_deref_mut()
+                        && let Ok(index) =
+                            active_entries.binary_search_by_key(&local, |(index, _)| *index)
+                    {
+                        active_entries.remove(index);
+                        cache.len -= 1;
+                        cache.mark_section_dirty(section);
+                        active_section_has_geometry = true;
+                    }
+                    if cache_only || !self.is_dynamic_visible(scene, shapes, pos, state, kind, None)
+                    {
                         break 'draw;
                     }
                     if options.signs {
@@ -2829,8 +2913,15 @@ impl BlockEntityRenderer {
                                         && !active_entries[index].1.vertices.is_empty()
                                 });
                             let cached = &mut active_entries[index].1;
-                            let key_changed =
-                                cached.key != key || cached.atlas_revision != scene.atlas_revision;
+                            let text_changed =
+                                cached.sign.as_deref().zip((scene.sign)(pos)).is_some_and(
+                                    |(source, data)| {
+                                        source.glyphs != scene.glyphs || source.data != *data
+                                    },
+                                );
+                            let key_changed = text_changed
+                                || cached.key != key
+                                || cached.atlas_revision != scene.atlas_revision;
                             if key_changed {
                                 self.render_static_vertices(
                                     shapes_ref,
@@ -2843,6 +2934,11 @@ impl BlockEntityRenderer {
                                 );
                                 cached.key = key;
                                 cached.atlas_revision = scene.atlas_revision;
+                            }
+                            if sign && (text_changed || cached.sign.is_none()) {
+                                cached.sign = sign_source(scene, pos);
+                            } else if let Some(source) = &mut cached.sign {
+                                source.revision = scene.sign_revision;
                             }
                             cached.pot_sherds = pot_sherds;
                             if key_changed || snapshot_missing {
@@ -2881,6 +2977,7 @@ impl BlockEntityRenderer {
                                 (
                                     local,
                                     StaticEntry {
+                                        sign: sign.then(|| sign_source(scene, pos)).flatten(),
                                         key,
                                         pot_sherds,
                                         section_revision: current_section_revision,
@@ -3105,6 +3202,10 @@ impl BlockEntityRenderer {
             Kind::CopperGolem { texture, .. } if options.copper_golem_statues => {
                 add_sprite(texture);
             }
+            // The text's own inputs are in [`SignSource`]; here, only the outline's distance.
+            Kind::Sign { .. } if options.signs => {
+                pose[0] = u32::from(sign_outline_near(scene, pos));
+            }
             _ => return None,
         }
         // Binary alpha is handled by fs_entity's discard. Fractional alpha
@@ -3123,7 +3224,7 @@ impl BlockEntityRenderer {
         })
     }
     /// A sign's text from the cache, laid out again when its data, light,
-    /// state, outline, font, or atlas changed.
+    /// state, outline, font, language or atlas changed.
     fn sign_text(
         &self,
         shapes: &BlockEntityShapes,
@@ -4466,7 +4567,7 @@ mod tests {
                 banner: &|_, _| {},
                 skull: &|_| None,
                 glyph: $glyph,
-                glyphs: 0,
+                glyphs: (0, 0),
                 font: None,
                 dynamic_visible: None,
             }
@@ -4594,7 +4695,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5437,7 +5538,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &glyph,
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5482,7 +5583,7 @@ mod tests {
         check(&scene, pos, 1);
         check(&scene, other, 1);
         wide.set(5.0);
-        scene.glyphs = 1;
+        scene.glyphs = (1, 0);
         check(&scene, pos, 1);
         // With the same game time and data, plain text reuses its vertices,
         // but obfuscated text must ask the font for fresh glyphs each frame.
@@ -5635,7 +5736,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5736,7 +5837,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5895,7 +5996,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -6031,7 +6132,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };

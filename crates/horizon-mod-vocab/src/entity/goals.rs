@@ -275,6 +275,15 @@ impl<'a> GoalContext<'a> {
     pub fn set_target(&mut self, target: Option<LivingRef>) -> bool {
         self.inner.set_target(target)
     }
+    /// `Mob.doHurtTarget`: the mob's own melee blow against `target`, a mob or the player the
+    /// tick sees, as `MeleeAttackGoal` deals it: the held weapon's damage and enchantments, the
+    /// knockback and the species' extra effects. `MobRef::attack` cannot do this: the mob is held
+    /// out of the game for its own tick. It does not swing the arm, wait for a cooldown or check
+    /// reach. True means the blow was dealt, not that it landed. False for the mob itself, a
+    /// target the mob may not attack (`set_target`'s rule), a stale handle and the dragon.
+    pub fn attack(&mut self, target: LivingRef) -> bool {
+        self.inner.attack(target)
+    }
     /// `getJumpControl().jump()`.
     pub fn jump(&mut self) {
         self.inner.jump()
@@ -319,6 +328,10 @@ pub trait GoalCxBackend {
     fn look_at(&mut self, at: [f64; 3]);
     /// `GoalContext::set_target`.
     fn set_target(&mut self, target: Option<LivingRef>) -> bool;
+    /// `GoalContext::attack`.
+    fn attack(&mut self, _target: LivingRef) -> bool {
+        false
+    }
     /// `GoalContext::jump`.
     fn jump(&mut self);
     /// `GoalContext::delta_movement`.

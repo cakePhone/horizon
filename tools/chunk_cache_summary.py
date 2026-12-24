@@ -40,7 +40,7 @@ def main():
         def hit(section):
             h = [window(r, section, 'hits') for r in runs]
             n = [window(r, section, 'lookups') for r in runs]
-            return mean([100 * a / b for a, b in zip(h, n) if a is not None and b]) if h[0] is not None else None
+            return mean([100 * a / b for a, b in zip(h, n) if a is not None and b])
         stored = [window(r, s, 'inserts') for r in runs for s in ('sections',)]
         peak = mean([sum(r['chunk_cache'][s]['peak_bytes'] for s in ('sections', 'heights', 'frames')) / 2**20
                      for r in runs if r.get('chunk_cache')])

@@ -740,6 +740,38 @@ impl VoxelShape {
             _ => false,
         }
     }
+    /// Whether both shapes hold bit-for-bit the same grid, whatever their
+    /// identities are.
+    pub fn same_grid(&self, other: &Self) -> bool {
+        let bits = |a: &[f64], b: &[f64]| {
+            a.iter()
+                .map(|v| v.to_bits())
+                .eq(b.iter().map(|v| v.to_bits()))
+        };
+        match (&self.repr, &other.repr) {
+            (ShapeRepr::SingleBox { coords: a, .. }, ShapeRepr::SingleBox { coords: b, .. }) => {
+                bits(a.as_flattened(), b.as_flattened())
+            }
+            (ShapeRepr::Complex(a), ShapeRepr::Complex(b)) => {
+                (
+                    a.sizes,
+                    a.cube,
+                    a.coordinate_cubes,
+                    a.discrete_min,
+                    a.discrete_max,
+                ) == (
+                    b.sizes,
+                    b.cube,
+                    b.coordinate_cubes,
+                    b.discrete_min,
+                    b.discrete_max,
+                ) && a.occupancy == b.occupancy
+                    && a.coords.starts == b.coords.starts
+                    && bits(&a.coords.values, &b.coords.values)
+            }
+            _ => false,
+        }
+    }
     /// A separately constructed shape with the same immutable grid. Storage is
     /// shared, while identity-sensitive vanilla join shortcuts remain distinct.
     pub fn fresh_identity(&self) -> Self {

@@ -238,6 +238,10 @@ impl super::Renderer {
             if let Some(mesh_terrain) = &mut self.mesh_terrain {
                 mesh_terrain.forget_uploads();
             }
+            // Its quads' bits were to be cleared, and its buffers may be what failed.
+            if let Some(quads) = &mut self.quad_cull {
+                quads.reset();
+            }
             // Its depth target may be one the dropped encoder made, or failed to make.
             if let Some(primitives) = &mut self.pack_primitives {
                 primitives.release();

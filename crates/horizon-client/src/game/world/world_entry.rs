@@ -2,7 +2,8 @@
 //! resources' background load, and the world's own content tables.
 use super::*;
 use horizon_client::block_transform::Transformers;
-use horizon_client::lan::data::world::Definitions;
+use horizon_client::lan::data::world::{Definitions, Refused};
+use horizon_assets::resource_source::ResourceSource;
 use horizon_client::mobs::{sulfur_cube, trial_spawner};
 
 /// A dimension type, its timelines by name, and the environment they make.
@@ -24,16 +25,22 @@ pub(super) struct BoundWorld {
     sulfur: Arc<sulfur_cube::Archetypes>,
 }
 
+type BoundDefinitions = (
+    test_instances::Tests,
+    Transformers,
+    trial_spawner::Configs,
+    sulfur_cube::Archetypes,
+);
+
 impl Game<'_> {
-    fn bind_world_registries(
+    /// The registries whose definitions name entries of others.
+    fn bind_definitions(
         &self,
-        root: &std::path::Path,
-        overlay: &horizon_world::loot::PackOverlay,
+        files: &Definitions,
         items: &Items,
         damage: &horizon_world::damage_source::Catalog,
-    ) -> Result<BoundWorld> {
-        let files = Arc::new(Definitions::load(root, overlay)?);
-        let tests = test_instances::Tests::bind(&files, &self.ui.rules)?;
+    ) -> std::result::Result<BoundDefinitions, Refused> {
+        let tests = test_instances::Tests::bind(files, &self.ui.rules)?;
         for (id, list) in files.entries("block_transformer") {
             for transform in list.as_array().unwrap() {
                 if let Some(raw) = transform["sound"].as_str() {
@@ -43,9 +50,8 @@ impl Game<'_> {
                         .ids("minecraft:sound_event")
                         .contains(&sound)
                     {
-                        return Err(
-                            format!("block_transformer {id}: unknown sound_event {sound}").into(),
-                        );
+                        let why = format!("unknown sound_event {sound}");
+                        return Err(Refused::new("block_transformer", id, why));
                     }
                 }
             }
@@ -55,13 +61,35 @@ impl Game<'_> {
             files.entries("block_transformer"),
             files.entries("worldgen/block_state_provider"),
         )?;
-        let spawners = Arc::new(trial_spawner::Configs::bind(&files)?);
-        let sulfur = Arc::new(sulfur_cube::Archetypes::bind(
-            &files,
+        let spawners = trial_spawner::Configs::bind(files)?;
+        let sulfur = sulfur_cube::Archetypes::bind(
+            files,
             items,
             &self.res.motion().attributes,
             &|name| horizon_client::mobs::NamedDamage::registered(damage, name),
-        )?);
+        )?;
+        Ok((tests, transformers, spawners, sulfur))
+    }
+
+    /// `content` holds the content mods' files: one that is refused is left out and logged.
+    fn bind_world_registries(
+        &self,
+        root: &std::path::Path,
+        overlay: &horizon_world::loot::PackOverlay,
+        content: &ResourceSource,
+        items: &Items,
+        damage: &horizon_world::damage_source::Catalog,
+    ) -> Result<BoundWorld> {
+        let mut files = Definitions::load_for_world(root, overlay, content)?;
+        let (tests, transformers, spawners, sulfur) = loop {
+            match self.bind_definitions(&files, items, damage) {
+                Ok(bound) => break bound,
+                Err(refused) if files.leave_out(&refused, root, overlay, content) => {}
+                Err(refused) => return Err(refused.into()),
+            }
+        };
+        let files = Arc::new(files);
+        let (spawners, sulfur) = (Arc::new(spawners), Arc::new(sulfur));
         let mut environments = HashMap::new();
         for (name, json, _) in Definitions::dimensions(root, overlay)? {
             let ids = files
@@ -797,7 +825,10 @@ impl Game<'_> {
             Some(tables) => tables.bound.clone(),
             None => Arc::new(horizon_client::spans::startup::time(
                 "wt.bind_registries",
-                || self.bind_world_registries(root, &overlay, &items, &health.damage),
+                || {
+                    let content = stack.content.source();
+                    self.bind_world_registries(root, &overlay, content, &items, &health.damage)
+                },
             )?),
         };
         let (recipes, stations, reload_sources) = if let Some(rest) = shared

@@ -1,6 +1,10 @@
 //! `SulfurCubeArchetype.DIRECT_CODEC` and the item-to-holder binding.
 use super::{ARCHETYPE_ATTRIBUTES, Archetype, Damage, DamageKind, Mob, Modifier, Operation};
-use crate::{items::Items, lan::data::world::Definitions, mobs::NamedDamage};
+use crate::{
+    items::Items,
+    lan::data::world::{Definitions, Refused},
+    mobs::NamedDamage,
+};
 use horizon_client_core::identifier::parse_identifier;
 use horizon_world::{attributes::entity::Catalog, worldgen::value_provider::FloatProvider};
 use serde_json::Value;
@@ -144,10 +148,11 @@ impl Archetypes {
         items: &Items,
         catalog: &Catalog,
         damage: &dyn Fn(&str) -> Option<NamedDamage>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, Refused> {
         let mut result = Self::default();
         for (id, value) in files.entries("sulfur_cube_archetype") {
-            let invalid = || format!("sulfur_cube_archetype {id}: invalid definition or holder");
+            let invalid =
+                || Refused::new("sulfur_cube_archetype", id, "invalid definition or holder");
             let entry = decode(id, value, items, catalog, damage).ok_or_else(invalid)?;
             let set = &value["items"];
             let index = result.entries.len();

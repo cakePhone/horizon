@@ -96,9 +96,10 @@ program. Its Metal backend offers mesh shaders only with Metal 3 (macOS 13 / iOS
 devices, where older systems lack the mesh encoder selectors (#26623). Its Vulkan backend answers
 a device poll on a lost device with unfinished work, where
 wgpu panicked on the error. On its Metal backend `HORIZON_METAL_LEGACY_INTEL=0` or `=1` turns the
-restricted path for older Intel GPUs (MSL 2.0, no indirect draws or mesh shaders, compute shaders
-rewritten) off or on whatever the GPU is; unset, the GPU decides. It is licensed under MIT or
-Apache-2.0; both licenses are in that folder
+restricted path for older Intel GPUs (MSL 2.0 and so no mesh shaders, ray queries or subgroups, no
+indirect draws, compute shaders rewritten) off or on whatever the GPU is; unset, the GPU decides. It
+offers subgroups only from MSL 2.1 and ray queries only from MSL 2.4, which Metal and naga need for
+them. It is licensed under MIT or Apache-2.0; both licenses are in that folder
 (`LICENSE.MIT`, `LICENSE.APACHE`).
 
 ## naga

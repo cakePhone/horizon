@@ -170,6 +170,16 @@ impl TagMerge {
     }
 }
 
+/// Whether a mod's `file` is JSON, and an object where it is an entry of a world registry: the
+/// world reads those whole, so one that is not would stop every world.
+fn readable(file: &str, bytes: &[u8]) -> std::result::Result<(), serde_json::Error> {
+    use serde::de::IgnoredAny;
+    match worldgen_entry(file) {
+        Some(_) => serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(bytes).map(drop),
+        None => serde_json::from_slice::<IgnoredAny>(bytes).map(drop),
+    }
+}
+
 /// Build generated tables using the owning load's registered condition snapshot.
 /// Refuse invalid conditions before publishing the generated root.
 pub fn build_with_conditions(
@@ -284,7 +294,7 @@ pub fn build_with_conditions(
                 // is not JSON is reported below.
                 if !is_tag
                     && (!terrain || carver.is_some())
-                    && let Err(e) = serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                    && let Err(e) = readable(&file, &bytes)
                 {
                     warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
                     left_out_carvers.extend(carver.map(|(_, id)| id));
@@ -328,20 +338,16 @@ pub fn build_with_conditions(
                 } else if !file.starts_with(&declarations) {
                     if structures::is_modifier(&file) {
                         let text = String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?;
-                        structure_modifiers.extend(structures::Modifier::read(
-                            &m.id,
-                            &file,
-                            &text,
-                            &mut warnings,
-                        )?);
+                        match structures::Modifier::read(&m.id, &file, &text, &mut warnings) {
+                            Ok(modifier) => structure_modifiers.extend(modifier),
+                            Err(e) => warnings.push(format!("{e}: left out")),
+                        }
                     } else if biomes::is_modifier(&file) {
                         let text = String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?;
-                        modifiers.extend(biomes::Modifier::read(
-                            &m.id,
-                            &file,
-                            &text,
-                            &mut warnings,
-                        )?);
+                        match biomes::Modifier::read(&m.id, &file, &text, &mut warnings) {
+                            Ok(modifier) => modifiers.extend(modifier),
+                            Err(e) => warnings.push(format!("{e}: left out")),
+                        }
                     } else if let Some((bundle, id)) = own_layer {
                         match readable_terrain(bundle, bytes) {
                             Err(e) => {
@@ -383,9 +389,14 @@ pub fn build_with_conditions(
                             continue;
                         }
                         let entries = worldgen.entry(bundle).or_default();
-                        match Addition::read(bundle, &text).map_err(|e| format!("{file}: {e}"))? {
-                            Some(addition) => additions.entry(bundle).or_default().push(addition),
-                            None => entries.push((id, text)),
+                        match Addition::read(bundle, &text) {
+                            Ok(Some(addition)) => {
+                                additions.entry(bundle).or_default().push(addition);
+                            }
+                            Ok(None) => entries.push((id, text)),
+                            Err(e) => {
+                                warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                            }
                         }
                     }
                 }
@@ -720,12 +731,27 @@ pub fn resource_root_with_conditions(
     // The lock file goes beside the root, so the folder must exist before the hold.
     fs::create_dir_all(&roots)?;
     let _preparing = retain_root(&out);
-    if fs::read(out.join(STAMP)).is_ok_and(|s| s == stamp.as_bytes())
-        && fs::read(out.join(horizon_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
-            serde_json::from_slice::<horizon_mod_package::enabled::EnabledMods>(&bytes)
-                .is_ok_and(|loaded| &loaded == inventory)
-        })
-    {
+    let reusable = |root: &Path| -> std::result::Result<bool, String> {
+        Ok(super::root_check::check(root, &stamp)?
+            && fs::read(root.join(horizon_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
+                serde_json::from_slice::<horizon_mod_package::enabled::EnabledMods>(&bytes)
+                    .is_ok_and(|loaded| &loaded == inventory)
+            }))
+    };
+    let mut found = reusable(&out);
+    let mut building = None;
+    if found != Ok(true) {
+        // Another game may be building it: look again once it is done.
+        building = super::root_check::build_lock(cache);
+        found = reusable(&out);
+    }
+    if let Err(why) = &found {
+        log::warn!(
+            "Horizon: the mod content cache {} is damaged ({why}); building it again",
+            out.display()
+        );
+    }
+    if found == Ok(true) {
         // A reused root warns as the build did.
         let warnings = fs::read_to_string(out.join(WARNINGS)).unwrap_or_default();
         warnings.lines().for_each(|w| log::warn!("Horizon: {w}"));
@@ -734,22 +760,30 @@ pub fn resource_root_with_conditions(
         super::root_lifetime::renew_root(&out);
         return Ok(out);
     }
-    if has_content {
-        for warning in build_with_conditions(base, jar_store, mods, &out, inventory, conditions)? {
-            log::warn!("Horizon: {warning}");
+    let build = |into: &Path| -> Result<()> {
+        if has_content {
+            for warning in
+                build_with_conditions(base, jar_store, mods, into, inventory, conditions)?
+            {
+                log::warn!("Horizon: {warning}");
+            }
+        } else {
+            // Code-only packages still own an inventory generation, but need no
+            // registry-table rewrite or content scan. Existing tables stay linked.
+            let base = std::path::absolute(base)?;
+            let overlay = Overlay::new(&base, into)?;
+            overlay.write(
+                horizon_mod_package::enabled::MARKER,
+                &serde_json::to_vec(inventory)?,
+            )?;
+            overlay.write(GENERATED_FILES, b"[]")?;
         }
-    } else {
-        // Code-only packages still own an inventory generation, but need no
-        // registry-table rewrite or content scan. Existing tables stay linked.
-        let base = std::path::absolute(base)?;
-        let overlay = Overlay::new(&base, &out)?;
-        overlay.write(
-            horizon_mod_package::enabled::MARKER,
-            &serde_json::to_vec(inventory)?,
-        )?;
-        overlay.write(GENERATED_FILES, b"[]")?;
+        super::root_check::publish(into, &stamp)
+    };
+    if building.is_none() {
+        return super::root_check::build_apart(&out, build, || reusable(&out) == Ok(true));
     }
-    fs::write(out.join(STAMP), stamp)?;
+    build(&out)?;
     // Old roots go on a thread of their own: removing one linked file by file takes seconds, and
     // the start would wait for each. Tests prune inline: a detached prune holds lock files open
     // while a test removes its cache, which Windows refuses.

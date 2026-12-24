@@ -4,7 +4,7 @@
 //! return to the owner, pickup) with `ThrownTridentRenderer`, and Channeling's
 //! lightning on a hit (`channeling.json`).
 use super::level_sounds::LevelSound;
-use super::{Game, commands::Target, minecarts::CartHit};
+use super::{Game, commands::Target, creatures::ProjectileHitter, minecarts::CartHit};
 use horizon_client::{
     arrows::{Pickup, back_off, clip_block_hit},
     collisions::SceneCollisions,
@@ -13,7 +13,7 @@ use horizon_client::{
     lan::guest::Guest,
     mesher::Vertex,
     mobs::{Damage, DamageKind, Species, Who, anim::Poses},
-    projectiles::border_stop,
+    projectiles::{Projectile, ProjectileKind, border_stop},
 };
 use horizon_core::{
     geometry::{Aabb, Vec3, traverse_blocks},
@@ -817,6 +817,56 @@ impl Game<'_> {
             .or_else(|| t.owner_uuid.and_then(|uuid| self.who_by_uuid(uuid)));
         (owner, who)
     }
+    /// `Projectile.onHitBlock`: `BlockState.onProjectileHit` of the block `t` flew into, as its
+    /// thrower. `t` is back in its list (at `index`) meanwhile, for the mods that hear the block;
+    /// none when one discarded it.
+    fn trident_block_reaction(
+        &mut self,
+        index: usize,
+        t: ThrownTrident,
+        owner: Option<Who>,
+        block: BlockPos,
+        at: Vec3,
+        face: [i32; 3],
+    ) -> Option<ThrownTrident> {
+        let kind = ProjectileKind::Trident {
+            critical: t.critical,
+        };
+        let mut hit = Projectile::new(kind, t.position, owner);
+        hit.id = t.id;
+        hit.guest = t.guest.filter(|_| owner == Some(Who::Player));
+        hit.owner_uuid = t.owner_uuid;
+        hit.can_break.clone_from(&t.can_break);
+        hit.velocity = t.velocity;
+        if let Some(arrow) = &mut hit.arrow {
+            arrow.hit_speed = t.velocity.length();
+        }
+        let id = t.id;
+        self.tridents.insert(index.min(self.tridents.len()), t);
+        let pos = [block.x, block.y, block.z];
+        let react = |g: &mut Self, hit: &Projectile| {
+            let hitter = ProjectileHitter::of(hit);
+            if let Err(error) = g.projectile_block_impact(&hitter, pos, at, face) {
+                log::error!("trident block impact: {error}");
+            }
+            g.projectile_breaks_block(hit, pos);
+            let nbt = |g: &mut Self| g.command_target_nbt(Target::Trident(id));
+            g.target_block_hit(&hitter, nbt, pos, at, face);
+        };
+        let as_guest = (hit.guest).and_then(|conn| self.as_guest_here(conn, |g| react(g, &hit)));
+        if as_guest.is_none() {
+            if hit.guest.is_some() {
+                // They have left: it hits without a live owner (`guest_projectile_hit`).
+                (hit.owner, hit.guest) = (None, None);
+            }
+            react(self, &hit);
+        }
+        if self.persist.removals.contains(&Target::Trident(id)) {
+            return None;
+        }
+        let index = self.tridents.iter().position(|t| t.id == id)?;
+        Some(self.tridents.remove(index))
+    }
     pub(super) fn tick_tridents(&mut self) {
         if self.tridents.is_empty() {
             return;
@@ -1451,7 +1501,18 @@ impl Game<'_> {
                             t.position = stop;
                             t.canceled_impact_inside = true;
                         }
-                    } else if let Some((stop, block, _)) = clip {
+                    } else if let Some((stop, block, face)) = clip {
+                        // AbstractArrow.onHitBlock: `lastState`, then the block
+                        // reacts while the trident still has its speed.
+                        t.last_state = Some(self.world.block(block.x, block.y, block.z));
+                        if let Some(at) = hit_at {
+                            let owner = owner.map(|_| Who::Player).or(owner_who);
+                            let back = self.trident_block_reaction(i, t, owner, block, at, face);
+                            let Some(back) = back else {
+                                continue;
+                            };
+                            t = back;
+                        }
                         // Projectile.onHit on a block: PROJECTILE_LAND at the
                         // block's centre.
                         self.projectile_landed_by(
@@ -1484,7 +1545,6 @@ impl Game<'_> {
                         t.position = stop;
                         t.velocity = Vec3::ZERO;
                         t.in_ground = true;
-                        t.last_state = Some(self.world.block(block.x, block.y, block.z));
                         t.shake = 7;
                         // `AbstractArrow.onHitBlock`: `setCritArrow(false)`, `setPierceLevel(0)`.
                         t.critical = false;
@@ -1834,6 +1894,53 @@ mod tests {
             // (4, 0, 2) * -0.1, then the air drag.
             assert_eq!(t.velocity.x, -0.4 * f64::from(0.99_f32));
             assert_eq!(t.velocity.z, -0.2 * f64::from(0.99_f32));
+        });
+    }
+
+    /// `SpeleothemBlock.onProjectileHit`: a trident faster than 0.6 breaks pointed dripstone when
+    /// its thrower may (`Player.mayBreak` refuses in adventure mode), and then falls.
+    #[test]
+    #[ignore = "daily"]
+    fn a_players_trident_breaks_pointed_dripstone() {
+        use horizon_core::geometry::Vec3;
+        const SURVIVAL: i32 = 0;
+        const ADVENTURE: i32 = 2;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let empty = horizon_client::chunk::Chunk::empty(0, 0);
+            game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
+            let registry = game.pack.assets.registry;
+            let dripstone = registry.default_state("minecraft:pointed_dripstone");
+            let dripstone = dripstone.unwrap();
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            for (mode, speed, far, breaks) in [
+                (SURVIVAL, 1.0, false, true),
+                (SURVIVAL, 0.5, false, false),
+                (ADVENTURE, 1.0, false, false),
+                // Another region holds the thrower.
+                (ADVENTURE, 1.0, true, false),
+            ] {
+                game.world.set(8, 64, 8, dripstone).unwrap();
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.update_guest(12, |g| g.game_mode = mode).unwrap();
+                if far {
+                    hub.publish_roster();
+                    hub.guests.retain(|g| g.conn != 12);
+                }
+                let start = Vec3::new(8.1, 64.5, 8.5);
+                let mut t = super::ThrownTrident::remote(83, start, 0.0, 0.0);
+                t.velocity = Vec3::new(speed, 0.0, 0.0);
+                t.owner_uuid = Some(horizon_client::lan::playerdata::uuid_ints(12));
+                game.tridents.push(t);
+                game.tick_tridents();
+                let case = format!("mode {mode}, speed {speed}, far {far}");
+                assert!(game.tridents[0].in_ground, "{case}");
+                let left = game.world.block(8, 64, 8);
+                assert_eq!(left != dripstone, breaks, "{case}");
+                game.tick_tridents();
+                assert_eq!(game.tridents[0].in_ground, !breaks, "{case}");
+                game.tridents.clear();
+            }
         });
     }
 

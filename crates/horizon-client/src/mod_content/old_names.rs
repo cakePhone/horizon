@@ -11,7 +11,13 @@ const KINDS: [&str; 5] = [
     "predicate",
     "recipe",
 ];
-const OLD_NAMES: [&str; 3] = ["block_state_property", "reference", "chain"];
+const OLD_NAMES: [&str; 5] = [
+    "block_state_property",
+    "reference",
+    "chain",
+    "\"tag\"",
+    "\"minecraft:tag\"",
+];
 
 /// Rewrites the content mods' `files` that use an old name. One that can't be read or is not JSON
 /// stays as it is.
@@ -149,6 +155,15 @@ fn entry(value: &mut Value) {
     field(value, "modifier", modifier);
     match kind(value) {
         "item" => field(value, "name", item),
+        // `TagEntry` took a tag's bare id as `name`; now it takes items or `#tag` as `items`.
+        "tag" => {
+            if let Value::Object(fields) = value
+                && !fields.contains_key("items")
+                && let Some(Value::String(tag)) = fields.remove("name")
+            {
+                fields.insert("items".into(), format!("#{tag}").into());
+            }
+        }
         "alternatives" | "sequence" | "group" => {
             field(value, "children", |children| each(children, entry));
         }
@@ -298,6 +313,13 @@ mod tests {
             recipe("minecraft:iron_chain"),
         );
         check("predicate", old("lower"), new("lower"));
+        // clutter's `entities/beaver` and vanilla's `chests/trial_chambers/corridor`.
+        let tagged = |entry: Value| json!({"pools": [{"rolls": 1, "entries": [entry]}]});
+        check(
+            "loot_table",
+            tagged(json!({"type": "minecraft:tag", "name": "minecraft:logs", "expand": true})),
+            tagged(json!({"type": "minecraft:tag", "items": "#minecraft:logs", "expand": true})),
+        );
     }
 
     #[test]

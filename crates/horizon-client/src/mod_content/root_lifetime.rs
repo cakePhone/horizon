@@ -265,6 +265,13 @@ fn is_root_name(name: &str) -> bool {
     name.len() == ROOT_NAME && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The root a build's folder belongs to: its `-tables` staging, or one built without the lock.
+fn staging_root(name: &str) -> Option<&str> {
+    let (root, rest) = name.split_at_checked(ROOT_NAME)?;
+    (is_root_name(root) && (rest == STAGING || rest.starts_with(super::root_check::OWN)))
+        .then_some(root)
+}
+
 /// A directory itself, never a link to one: only those are roots or staging.
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
@@ -302,7 +309,7 @@ fn retire_root(
     }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if let Some((stem, id)) = name.split_once(PRUNING)
-        && is_root_name(stem.strip_suffix(STAGING).unwrap_or(stem))
+        && (is_root_name(stem) || staging_root(stem).is_some())
         && id.split_once('-').is_some_and(|(pid, serial)| {
             pid.parse::<u32>().is_ok() && serial.parse::<u64>().is_ok()
         })
@@ -326,9 +333,7 @@ fn retire_root(
         }
         return Ok(None);
     }
-    if let Some(root) = name.strip_suffix(STAGING)
-        && is_root_name(root)
-    {
+    if let Some(root) = staging_root(&name) {
         // A build that ended without dropping its staging (a crash, a kill) leaves it
         // behind; a day is far longer than any build still writing it.
         let root = path.with_file_name(root);

@@ -11,7 +11,7 @@
 use crate::{
     block_properties::{BlockDefinitionProperties, BlockPropertiesRegistry, BoundOcclusionFaces},
     block_support::{BlockSupportRegistry, CachedBlockSupportRegistry},
-    collision::CachedCollisionRegistry,
+    collision::{CachedCollisionRegistry, share_shapes},
     level::data::keyed_snapshots::{self, Shape, grid_key, shape_from_wire, shape_wire},
     registry::{BlockRegistry, BlockStateId},
 };
@@ -263,7 +263,7 @@ impl Collision {
         }
         Ok(CachedCollisionRegistry {
             registry,
-            shapes,
+            shapes: share_shapes(shapes),
             state_shapes: self.state_shapes,
             grid_count: self.grid_count as usize,
             canonical_identities: self.canonical_identities,

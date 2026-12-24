@@ -1,0 +1,3 @@
+ids = ["handle:GoalContext::attack"]
+why = "A mod's goal could chase a target but not hit it: MobRef::attack and do_hurt_target refuse the ticking mob, which is held out of the game for its own tick, so a goal like vanilla's MeleeAttackGoal needed a queue drained in a later hook."
+migrate = "Additive. Call cx.attack(target) from Goal::start or Goal::tick once your own reach and cooldown checks pass."

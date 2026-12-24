@@ -357,7 +357,7 @@ fn terrain_root(mods: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, PathBuf
     ] {
         fs::write(base.join(name), text).unwrap();
     }
-    for name in ["noises", "densities", "settings", "world_presets"] {
+    for name in ["noises", "densities", "settings", "world_presets", "biomes"] {
         fs::write(base.join(format!("worldgen/{name}.json")), "{}").unwrap();
     }
     let mods: Vec<ContentMod> = mods
@@ -438,6 +438,28 @@ fn a_mods_unreadable_density_function_is_left_out_alone() {
         warnings.iter().any(|w| w.starts_with("mod broken:")),
         "{warnings:?}"
     );
+}
+
+#[test]
+fn a_mods_broken_worldgen_file_is_left_out_alone() {
+    let broken = |kind: &str, text: &'static str| (format!("data/broken/{kind}/b.json"), text);
+    let files = [
+        broken("worldgen/biome", "[]"),
+        broken("worldgen/template_pool", r#"{"horizon:add_to":"alpha:a"}"#),
+        broken("neoforge/biome_modifier", "{}"),
+        broken("neoforge/structure_modifier", "{}"),
+    ];
+    let files = files.each_ref().map(|(name, text)| (name.as_str(), *text));
+    let good = [("data/alpha/worldgen/biome/a.json", "{}")];
+    let (_scratch, root, warnings) = terrain_root(&[("alpha", &good), ("broken", &files)]);
+    let biomes = bundle(&root, "biomes");
+    assert_eq!(biomes.keys().collect::<Vec<_>>(), ["alpha:a"]);
+    for (file, _) in files {
+        let named = warnings
+            .iter()
+            .any(|w| w.starts_with(&format!("mod broken: {file}: ")));
+        assert!(named, "{file}: {warnings:?}");
+    }
 }
 
 /// A jar may ship files under `minecraft`: its terrain must not reach

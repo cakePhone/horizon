@@ -45,8 +45,9 @@ impl SkippedRecipes {
             invalid
                 .into_iter()
                 .map(|(id, reason)| {
-                    let owner = content.owner_of(&source_path(&id)).unwrap_or("(unknown)");
-                    log::error!("mod {owner}: invalid recipe skipped: {reason}");
+                    let path = source_path(&id);
+                    let owner = content.owner_of(&path).unwrap_or("(unknown)");
+                    horizon_mod_package::skipped_data::report(owner, &path, &reason);
                     format!("recipe/{id}")
                 })
                 .collect(),

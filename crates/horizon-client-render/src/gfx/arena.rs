@@ -200,6 +200,10 @@ pub struct Arena {
     attributes: bool,
     looks_enabled: bool,
     compact_min_free: u64,
+    /// Ranges handed out since `take_fresh`, (page, first vertex, vertices): what quad
+    /// culling remembers about their old contents is forgotten (`quad_cull`). `None`
+    /// once more than `FRESH` have gone by without being taken.
+    fresh: Option<Vec<(u32, u64, u64)>>,
     /// Tests: GPU-local pages fail as if video memory were full.
     #[cfg(test)]
     video_memory_full: bool,
@@ -230,7 +234,7 @@ impl Arena {
         };
         Self::with_usage(device, 4, capacity, usage, PAGE_BYTES)
     }
-    /// Translucent quads' vertices, which no shader reads as storage: pages
+    /// Translucent quads' vertices: pages
     /// up to `LARGE_PAGE_BYTES`. A page this large has no others to empty into
     /// (`sparsest`): once the view has settled, one far larger than its ranges
     /// in use moves into a new page of their size (`oversized`, `open_page`;
@@ -246,7 +250,7 @@ impl Arena {
         Self::with_usage(device, 4, capacity, usage, LARGE_PAGE_BYTES)
     }
     /// The sorted-index arena and, when `split`, the translucent arena
-    /// (vertices of `stride`) with large pages, which no shader binds;
+    /// (vertices of `stride`) with large pages, which only flat page groups (`flat`) bind;
     /// otherwise translucent quads stay in the section arena. The indices go in
     /// large pages too, unless flat draws (`flat`) bind their pages as storage.
     /// The translucent arena's pages carry looks where the section arena's do (`looks`).
@@ -265,7 +269,13 @@ impl Arena {
         (
             indices,
             split.then(|| {
-                let mut arena = Self::translucent(device, stride, 1 << 18);
+                let mut arena = if flat {
+                    // Its draws read the pages (`vs_section`).
+                    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE;
+                    Self::with_usage(device, stride, 1 << 18, usage, LARGE_PAGE_BYTES)
+                } else {
+                    Self::translucent(device, stride, 1 << 18)
+                };
                 arena.set_looks(device, looks);
                 arena
             }),
@@ -296,6 +306,7 @@ impl Arena {
             initial_capacity: capacity,
             usage,
             closing: None,
+            fresh: Some(Vec::new()),
             spilled: false,
             sources_enabled: false,
             attributes: false,
@@ -633,6 +644,7 @@ impl Arena {
                 && self.grow(device, encoder, index, grown)
                 && let Some(start) = self.pages[index].as_mut().unwrap().free.take(len)
             {
+                self.note_fresh(index as u32, start, len);
                 return Some((index as u32, start));
             }
         }
@@ -659,6 +671,7 @@ impl Arena {
                 self.pages.len() - 1
             });
         self.pages[index] = Some(page);
+        self.note_fresh(index as u32, start, len);
         Some((index as u32, start))
     }
     /// A range of `vertices` in a page that exists already and is not being
@@ -666,11 +679,30 @@ impl Arena {
     pub fn alloc_existing(&mut self, vertices: u64) -> Option<(u32, u64)> {
         let len = Self::span(vertices).min(self.page_limit);
         let closing = self.closing;
-        self.pages
+        let found = self
+            .pages
             .iter_mut()
             .enumerate()
             .filter(|(i, _)| closing != Some(*i as u32))
-            .find_map(|(i, page)| Some((i as u32, page.as_mut()?.free.take(len)?)))
+            .find_map(|(i, page)| Some((i as u32, page.as_mut()?.free.take(len)?)));
+        if let Some((page, start)) = found {
+            self.note_fresh(page, start, len);
+        }
+        found
+    }
+    fn note_fresh(&mut self, page: u32, start: u64, len: u64) {
+        const FRESH: usize = 4096;
+        if let Some(fresh) = &mut self.fresh {
+            if fresh.len() < FRESH {
+                fresh.push((page, start, len));
+            } else {
+                self.fresh = None;
+            }
+        }
+    }
+    /// The ranges handed out since the last call, or `None` when too many were.
+    pub fn take_fresh(&mut self) -> Option<Vec<(u32, u64, u64)>> {
+        self.fresh.replace(Vec::new())
     }
     /// `alloc_existing` for a mesh moved off the closing page: video-memory
     /// pages first, so compaction never pushes terrain into system memory.
@@ -690,7 +722,8 @@ impl Arena {
             .enumerate()
             .filter(|(i, p)| closing != Some(*i as u32) && p.as_ref().is_some_and(|p| !p.host))
             .find_map(|(i, page)| Some((i as u32, page.as_mut()?.free.take(len)?)));
-        if local.is_some() {
+        if let Some((page, start)) = local {
+            self.note_fresh(page, start, len);
             return local;
         }
         let closing_host =
@@ -698,11 +731,16 @@ impl Arena {
         if !closing_host {
             return None;
         }
-        self.pages
+        let found = self
+            .pages
             .iter_mut()
             .enumerate()
             .filter(|(i, p)| closing != Some(*i as u32) && p.as_ref().is_some_and(|p| p.host))
-            .find_map(|(i, page)| Some((i as u32, page.as_mut()?.free.take(len)?)))
+            .find_map(|(i, page)| Some((i as u32, page.as_mut()?.free.take(len)?)));
+        if let Some((page, start)) = found {
+            self.note_fresh(page, start, len);
+        }
+        found
     }
     pub fn set_compact_min_free(&mut self, bytes: u64) {
         self.compact_min_free = bytes;
@@ -1805,7 +1843,13 @@ mod tests {
                     assert!(!storage || bytes <= limits.max_storage_buffer_binding_size);
                     assert_eq!(bytes > PAGE_BYTES, split && !flat && large, "{case}");
                     if let Some(t) = translucent {
-                        assert_eq!(t.page_vertices() * 24 > PAGE_BYTES, large, "{case}");
+                        // Flat draws bind them as storage.
+                        let binds = !flat || limits.max_storage_buffer_binding_size > PAGE_BYTES;
+                        assert_eq!(
+                            t.page_vertices() * 24 > PAGE_BYTES,
+                            large && binds,
+                            "{case}"
+                        );
                     }
                 }
             }

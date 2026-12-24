@@ -8,6 +8,7 @@ pub use crate::render_geometry::Vertex;
 pub use block_layers::BlockLayerTable;
 pub use mod_api::client::mesher::TintSource;
 mod fluid;
+pub mod fluid_records;
 mod leaf_culling;
 mod lighting;
 pub mod meshlet;
@@ -629,6 +630,8 @@ pub struct SectionMesh {
     pub packed: Vec<[u32; 6]>,
     /// `packed` is in the narrow form (`narrow`).
     pub narrow: bool,
+    /// The translucent quads as records (`fluid_records`), where they are smaller.
+    pub translucent_packed: Vec<[u32; 6]>,
     /// Pre-built sub-section meshlets (`meshlet`) when hardware mesh shaders are enabled
     /// (`meshlet::packing_meshlets()`), built on the meshing worker thread in `sort_solid`.
     pub meshlets: Vec<meshlet::MeshletDesc>,
@@ -674,6 +677,7 @@ impl Default for SectionMesh {
             meshlets: Vec::new(),
             packed_far: false,
             narrow: false,
+            translucent_packed: Vec::new(),
             solid_tints: Vec::new(),
             solid_greedy: Vec::new(),
             visibility: ALL_VISIBLE,
@@ -720,6 +724,7 @@ impl SectionMesh {
         self.meshlets.clear();
         self.packed_far = false;
         self.narrow = false;
+        self.translucent_packed.clear();
         self.solid_tints.clear();
         self.solid_greedy.clear();
         self.block_entities.clear();
@@ -738,7 +743,8 @@ impl SectionMesh {
                 * std::mem::size_of::<TerrainSource>()
             + (self.solid_looks.capacity() + self.translucent_looks.capacity())
                 * std::mem::size_of::<QuadLook>()
-            + self.packed.capacity() * std::mem::size_of::<[u32; 6]>()
+            + (self.packed.capacity() + self.translucent_packed.capacity())
+                * std::mem::size_of::<[u32; 6]>()
             + self.meshlets.capacity() * std::mem::size_of::<meshlet::MeshletDesc>()
             + self.solid_tints.capacity() * std::mem::size_of::<u32>()
             + self.solid_greedy.capacity() * std::mem::size_of::<[u8; 2]>()
@@ -797,6 +803,10 @@ impl SectionMesh {
         if narrow::narrowing() && !self.packed.is_empty() {
             self.narrow = narrow::narrow(&mut self.packed, quads);
         }
+        self.translucent_packed.clear();
+        if narrow::narrowing() {
+            fluid_records::pack(&self.translucent, &mut self.translucent_packed);
+        }
     }
 
     /// Finishes section bounds by folding `translucent` vertices and `BOUNDS_PAD`
@@ -833,6 +843,7 @@ impl SectionMesh {
         self.meshlets.clear();
         self.packed_far = false;
         self.narrow = false;
+        self.translucent_packed.clear();
     }
 
     /// Merges coplanar opaque unit-cube faces into maximal rectangles within each

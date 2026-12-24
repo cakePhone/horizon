@@ -537,6 +537,7 @@ fn rays_reach_retained_block_entities_through_their_sections() {
         section,
         origin,
         revision,
+        blended: false,
         entities: 1,
         vertices: vertices.into(),
     };

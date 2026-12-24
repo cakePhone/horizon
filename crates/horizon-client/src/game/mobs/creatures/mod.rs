@@ -6388,7 +6388,7 @@ impl Game<'_> {
     /// its projectile's own `can_break` predicate matching, an adventure
     /// player owner that predicate matching). Other owner paths retain
     /// their existing policy. A pot is cracked first (flags 260).
-    fn projectile_breaks_block(&mut self, p: &Projectile, pos: [i32; 3]) {
+    pub(in crate::game) fn projectile_breaks_block(&mut self, p: &Projectile, pos: [i32; 3]) {
         use horizon_client::command::args::GameMode;
         let impact = matches!(
             p.kind,
@@ -6439,7 +6439,20 @@ impl Game<'_> {
                     .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
                     && predicate_allows(self)
             }
-            None => !p.owner_uuid.is_some_and(|u| self.non_player_entity(u)),
+            None => match (p.owner_uuid)
+                .and_then(|u| self.far_player(horizon_client::lan::playerdata::ints_uuid(u)))
+            {
+                // Another region holds the player who shot it.
+                Some(far) => {
+                    let at = BlockPos::new(pos[0], pos[1], pos[2]);
+                    let adventure = (far.place).is_some_and(|p| {
+                        super::game_mode::mode_from_id(p.game_mode) == GameMode::Adventure
+                    });
+                    self.far_player_may_interact_at(far.uuid, at)
+                        && (!adventure || predicate_allows(self))
+                }
+                None => !p.owner_uuid.is_some_and(|u| self.non_player_entity(u)),
+            },
         };
         if !impact
             || !shooter_may_break

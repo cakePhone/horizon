@@ -882,6 +882,9 @@ horizon_client_lib::server_perf::world::WorkerJobs  #27349
 # The entities of a stored tree that are written elsewhere are taken out one by one (`stored_tree::merge`).
 horizon_client::game::persist::tag_overlaps_uuids  #25473
 horizon_client_render::font::Font::has_default  #27425
+# Every section draw goes through `draw_sections_from`, and whether translucent quads read the page is the device's flat answer.
+horizon_client_render::gfx::Renderer::draw_sections  #27536
+horizon_client_render::gfx::translucent_pulled  #27536
 # Moved into horizon-pregen-runner beside horizon-client (#18047).
 horizon_client::game::commands::pregen::PregenTask  #18047
 horizon_client::game::commands::pregen::PregenTask::dim  #18047

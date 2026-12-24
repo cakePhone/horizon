@@ -645,6 +645,27 @@ fn validate_pack_entry(dir: &str, value: &mut Value) -> Result<(), String> {
     }
 }
 
+/// Whether [`check_alone`] knows the registry folder `dir`.
+pub(crate) fn checked_alone(dir: &str) -> bool {
+    matches!(dir, "damage_type" | "worldgen/biome")
+        || world::KINDS.contains(&dir)
+        || (PACK_REGISTRIES.iter()).any(|key| key.strip_prefix("minecraft:") == Some(dir))
+}
+
+/// Why the load of the registry folder `dir` refuses the definition in `bytes` whatever else is
+/// loaded.
+pub(crate) fn check_alone(dir: &str, id: &str, bytes: &[u8]) -> Result<(), String> {
+    if dir == "damage_type" {
+        // Its parser takes numbers a `Value` can't hold.
+        return match horizon_world::damage_source::Definition::from_json(id, bytes) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error.to_string()),
+        };
+    }
+    let mut value = serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string())?;
+    validate_pack_entry(dir, &mut value)
+}
+
 /// A synchronized registry's entries from the world's data packs (`<dir>/`
 /// files, the top pack's for each id) over the game's own. Each entry is
 /// ((namespace, path), JSON, from a pack); `file_order` sorts them.

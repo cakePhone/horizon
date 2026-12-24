@@ -11,9 +11,10 @@
 //!   Intel's libm stubs, which round like glibc for nearly every argument;
 //!   there they use the platform libm, as before. Windows' libm (Microsoft's)
 //!   rounds `sin` and `cos` differently for about 3% of arguments, and `log`
-//!   for about 0.15%, so there they are correctly rounded instead
-//!   ([`exact`]), as Intel's stubs are for all but about 0.1% of `sin` and
-//!   `cos` and about 0.002% of `log`.
+//!   for about 0.15%; an Intel Mac's (Apple's) does for about 15% and 0.1%.
+//!   So on both they are correctly rounded instead ([`exact`]), as Intel's
+//!   stubs are for all but about 0.1% of `sin` and `cos` and about 0.002% of
+//!   `log`.
 //! - On AArch64 only `sin` and `cos` are intrinsics, which compute fdlibm's
 //!   `sin` and `cos` with fused multiply-adds ([`aarch64`]). Everything else
 //!   is `StrictMath`, which the Java SE API defines as fdlibm 5.3's results
@@ -117,14 +118,14 @@ pub fn ceil_i32(value: f64) -> i32 {
 }
 
 /// Which platform's `Math` behaviour this build follows: AArch64 first, then
-/// Windows, then the platform libm on every remaining target. Fixed at
-/// compile time; every operation below that differs by platform reads it.
+/// Windows and macOS, then the platform libm on every remaining target. Fixed
+/// at compile time; every operation below that differs by platform reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     /// HotSpot on AArch64: fdlibm with fused multiply-adds for `sin`/`cos`.
     Aarch64,
-    /// Windows: correctly rounded `sin`, `cos` and `log`.
-    Windows,
+    /// Windows and Intel Macs: correctly rounded `sin`, `cos` and `log`.
+    CorrectlyRounded,
     /// The platform libm.
     Libm,
 }
@@ -132,8 +133,8 @@ pub enum Platform {
 /// The platform this build follows.
 pub const PLATFORM: Platform = if cfg!(target_arch = "aarch64") {
     Platform::Aarch64
-} else if cfg!(windows) {
-    Platform::Windows
+} else if cfg!(any(windows, target_os = "macos")) {
+    Platform::CorrectlyRounded
 } else {
     Platform::Libm
 };
@@ -142,7 +143,7 @@ pub const PLATFORM: Platform = if cfg!(target_arch = "aarch64") {
 pub fn sin(x: f64) -> f64 {
     match PLATFORM {
         Platform::Aarch64 => aarch64::sin(x),
-        Platform::Windows => exact::sin(x),
+        Platform::CorrectlyRounded => exact::sin(x),
         Platform::Libm => x.sin(),
     }
 }
@@ -151,7 +152,7 @@ pub fn sin(x: f64) -> f64 {
 pub fn cos(x: f64) -> f64 {
     match PLATFORM {
         Platform::Aarch64 => aarch64::cos(x),
-        Platform::Windows => exact::cos(x),
+        Platform::CorrectlyRounded => exact::cos(x),
         Platform::Libm => x.cos(),
     }
 }
@@ -160,7 +161,7 @@ pub fn cos(x: f64) -> f64 {
 pub fn tan(x: f64) -> f64 {
     match PLATFORM {
         Platform::Aarch64 => libm::tan(x),
-        Platform::Windows | Platform::Libm => x.tan(),
+        Platform::CorrectlyRounded | Platform::Libm => x.tan(),
     }
 }
 
@@ -168,7 +169,7 @@ pub fn tan(x: f64) -> f64 {
 pub fn exp(x: f64) -> f64 {
     match PLATFORM {
         Platform::Aarch64 => libm::exp(x),
-        Platform::Windows | Platform::Libm => x.exp(),
+        Platform::CorrectlyRounded | Platform::Libm => x.exp(),
     }
 }
 
@@ -176,7 +177,7 @@ pub fn exp(x: f64) -> f64 {
 pub fn log(x: f64) -> f64 {
     match PLATFORM {
         Platform::Aarch64 => fdlibm::log(x),
-        Platform::Windows => exact::log(x),
+        Platform::CorrectlyRounded => exact::log(x),
         Platform::Libm => x.ln(),
     }
 }
@@ -185,7 +186,7 @@ pub fn log(x: f64) -> f64 {
 pub fn log10(x: f64) -> f64 {
     match PLATFORM {
         Platform::Aarch64 => fdlibm::log10(x),
-        Platform::Windows | Platform::Libm => x.log10(),
+        Platform::CorrectlyRounded | Platform::Libm => x.log10(),
     }
 }
 
@@ -202,7 +203,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
     }
     match PLATFORM {
         Platform::Aarch64 => libm::pow(x, y),
-        Platform::Windows | Platform::Libm => x.powf(y),
+        Platform::CorrectlyRounded | Platform::Libm => x.powf(y),
     }
 }
 
@@ -248,8 +249,8 @@ pub fn round(x: f64) -> i64 {
     (if x - f >= 0.5 { f + 1.0 } else { f }) as i64
 }
 
-/// `sin`, `cos` and `log` correctly rounded, for Windows, whose libm rounds
-/// them unlike Java's x86-64 intrinsics. Double-double arithmetic (two `f64`s
+/// `sin`, `cos` and `log` correctly rounded, for Windows and Intel Macs, whose
+/// libm rounds them unlike Java's x86-64 intrinsics. Double-double arithmetic (two `f64`s
 /// per value): `x` reduced by a four-part pi/2 (`log`: split into a power of
 /// two and a mantissa near 1), a short series checked against an error bound,
 /// and where the bound leaves the rounding open, the full series with its

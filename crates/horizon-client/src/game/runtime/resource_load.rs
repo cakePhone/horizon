@@ -790,6 +790,8 @@ pub(super) fn load_resources_with_source(
             (_, Err(e)) => return Err(e.into()),
             (Err(e), Ok(Ok(_))) => return Err(e),
         };
+        let failure = horizon_client::mod_content::discard_if_named(resolved.prepared(), &failure)
+            .unwrap_or(failure);
         log::warn!(
             "Horizon: resource packs failed to load ({failure}); using the default resources"
         );
@@ -985,7 +987,11 @@ pub(super) fn load_resources_with_source(
                     started,
                     true,
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| {
+                    let error = error.to_string();
+                    horizon_client::mod_content::discard_if_named(resource_root.prepared(), &error)
+                        .unwrap_or(error)
+                })?;
                 resources
                     .rest
                     .set(rest)

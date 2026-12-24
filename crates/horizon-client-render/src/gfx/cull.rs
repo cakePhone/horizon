@@ -1601,7 +1601,7 @@ impl Cull {
 
     /// Start a frame: take in the results that came back, and tell whether
     /// the frame culls.
-    pub fn begin(&mut self, device: &wgpu::Device) -> bool {
+    pub fn begin(&mut self, device: &wgpu::Device, always: bool) -> bool {
         let _ = device.poll(wgpu::PollType::Poll);
         for i in 0..READBACKS {
             let r = &mut self.readbacks[(self.next + i) % READBACKS];
@@ -1628,12 +1628,17 @@ impl Cull {
         self.test_slots.clear();
         self.test_indices.clear();
         self.total = 0;
-        let (culls, probe) = match self.always {
+        let (culls, probe) = match self.always || always {
             true => (true, false),
             false => gate(self.hidden.1, self.stamp),
         };
         self.probe = probe;
         culls
+    }
+
+    /// Whether this frame has boxes to test, which builds the depth pyramid.
+    pub fn tests(&self) -> bool {
+        !self.test_data.is_empty()
     }
 
     /// Whether phase 1 draws the section in resident `slot` (or the far tile
@@ -2599,7 +2604,7 @@ struct Rect {
                         view_proj: glam::Mat4,
                         boxes: &[TestBox]|
          -> (u32, Vec<u32>, Vec<u32>) {
-            assert!(cull.begin(&device));
+            assert!(cull.begin(&device, false));
             let stamp = cull.stamp;
             let origins_data: Vec<[f32; 4]> = boxes
                 .iter()
@@ -3045,7 +3050,7 @@ struct Rect {
         });
         let mut uploads = super::super::upload::Uploads::new(&device);
         let frame = |cull: &mut Cull, uploads: &mut super::super::upload::Uploads, count: usize| {
-            let _ = cull.begin(&device);
+            let _ = cull.begin(&device, false);
             for i in 0..count {
                 assert!(
                     cull.deferred(i, i as u32, 1, 6, [[-0.5, 0.0, 0.25], [0.5, 1.0, 0.5]])
@@ -3250,7 +3255,7 @@ struct Rect {
                 ([5.0, 0.0, -1.0], unit),
                 ([200.0, 0.0, -50.0], unit),
             ];
-            assert!(cull.begin(&device));
+            assert!(cull.begin(&device, false));
             let stamp = cull.stamp;
             let origins_data: Vec<[f32; 4]> = boxes
                 .iter()

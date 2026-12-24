@@ -13,6 +13,11 @@
 //! frame has (vanilla's partial update), so what it opens shows at once; what
 //! it closes goes at the next full search.
 //!
+//! A search due only to sections that closed (terrain arriving: a section not
+//! meshed yet connects every face) is spaced out ([`SEARCH_GAP`]); one due to
+//! the camera or to anything that opened starts at once. (An unloaded column
+//! is not counted as opened: columns leave when the camera changes section.)
+//!
 //! GPU culling (gfx/gpu_culling.rs) answers as `contains` does from a copy of
 //! the graph (`Reach`): the cells it reached, kept as bits too, sent again
 //! whenever the generation moves, which it does whenever an answer may change.
@@ -22,6 +27,7 @@ use crate::mesher::ALL_VISIBLE;
 use glam::DVec3;
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 /// Vanilla's `Direction` order: down, up, north, south, west, east.
 #[cfg(test)]
@@ -46,6 +52,13 @@ const SEES: u8 = u8::MAX;
 /// Edits kept before a full resend.
 const EDIT_CAP: usize = 1 << 16;
 
+/// The least and the most a search waits after the last one landed when only
+/// closed sections are behind it, and between the two [`SEARCH_REST`] times as
+/// long as that one took. Until then the graph keeps a few sections more than
+/// are seen. Back to back, the searches took most of a core while terrain
+/// arrived at view distance 64.
+const SEARCH_GAP: (Duration, Duration) = (Duration::from_millis(50), Duration::from_millis(200));
+const SEARCH_REST: u32 = 4;
 /// Sentinel slab slot index meaning no column is stored.
 const EMPTY_SLOT: u32 = u32::MAX;
 /// Initial toroidal grid shift (16x16 = 256 cells, 4 KiB).
@@ -1074,7 +1087,7 @@ struct Job {
 /// The thread that runs full searches over its own copy of the columns.
 struct Worker {
     jobs: Sender<Job>,
-    done: Receiver<(Graph, Vec<Edit>)>,
+    done: Receiver<(Graph, Vec<Edit>, Duration)>,
 }
 
 impl Worker {
@@ -1097,12 +1110,14 @@ impl Worker {
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     };
+                    let started = Instant::now();
                     for edit in job.edits.drain(..) {
                         columns.apply(edit);
                     }
                     job.graph
                         .search(&columns, job.camera, job.radius, &mut scratch);
-                    if done_tx.send((job.graph, job.edits)).is_err() {
+                    let took = started.elapsed();
+                    if done_tx.send((job.graph, job.edits, took)).is_err() {
                         break;
                     }
                     // Asked to give memory back between jobs: this worker keeps the columns and
@@ -1132,6 +1147,10 @@ pub struct Occlusion {
     edits: Vec<Edit>,
     /// A full search is due: sections changed since the last one started.
     dirty: bool,
+    /// Something opened since then: the search due does not wait for `rested`.
+    urgent: bool,
+    /// When a search due only to closed sections may start.
+    rested: Instant,
     /// The last finished search; `None` until one finishes, or after the
     /// columns were cleared.
     graph: Option<Graph>,
@@ -1166,6 +1185,8 @@ impl Occlusion {
             columns: Columns::new(min_y, sections),
             edits: Vec::new(),
             dirty: true,
+            urgent: false,
+            rested: Instant::now(),
             graph: None,
             spare: Graph::default(),
             worker: Worker::spawn(min_y, sections),
@@ -1182,7 +1203,9 @@ impl Occlusion {
         }
     }
     pub fn set(&mut self, key: SectionKey, vis: u64) {
+        let before = self.columns.get(key);
         if self.columns.set(key, vis) {
+            self.urgent |= vis & !before != 0;
             self.changed(key, vis);
         }
     }
@@ -1191,6 +1214,7 @@ impl Occlusion {
         if self.edits.len() >= EDIT_CAP || self.changed.len() >= EDIT_CAP {
             // nobody drains these with cave culling off
             self.resync = true;
+            self.urgent = true;
             self.edits.clear();
             self.changed.clear();
             self.changed_late.clear();
@@ -1352,7 +1376,7 @@ impl Occlusion {
         let from = self.columns.section_of(camera);
         self.collect(false);
         self.propagate_changes(camera);
-        if self.running.is_none() && (self.dirty || self.searched != Some((from, radius))) {
+        if self.running.is_none() && self.search_due(from, radius) {
             self.start(camera, radius);
         }
         // A graph that never reached the camera's section hides everything
@@ -1367,9 +1391,15 @@ impl Occlusion {
             self.generation = next_generation();
         }
     }
+    fn search_due(&self, from: SectionKey, radius: i32) -> bool {
+        self.searched != Some((from, radius))
+            || (self.dirty
+                && (self.urgent || self.graph.is_none() || Instant::now() >= self.rested))
+    }
     fn start(&mut self, camera: DVec3, radius: i32) {
         let from = self.columns.section_of(camera);
         self.dirty = false;
+        self.urgent = false;
         self.searched = Some((from, radius));
         self.started += 1;
         if self.resync {
@@ -1399,8 +1429,9 @@ impl Occlusion {
             }
         }
         self.edits.clear();
+        let started = Instant::now();
         graph.search(&self.columns, camera, radius, &mut self.scratch);
-        self.land(graph);
+        self.land(graph, started.elapsed());
     }
     fn collect(&mut self, wait: bool) {
         let Some(worker) = &self.worker else { return };
@@ -1413,7 +1444,7 @@ impl Occlusion {
             worker.done.try_recv()
         };
         match result {
-            Ok((graph, edits)) => {
+            Ok((graph, edits, took)) => {
                 self.running = None;
                 if self.edits.is_empty() {
                     self.edits = edits;
@@ -1422,7 +1453,7 @@ impl Occlusion {
                     self.spare = graph;
                     return;
                 }
-                self.land(graph);
+                self.land(graph, took);
                 self.changed.clear();
                 self.changed.append(&mut self.changed_late);
             }
@@ -1436,8 +1467,9 @@ impl Occlusion {
             }
         }
     }
-    fn land(&mut self, graph: Graph) {
+    fn land(&mut self, graph: Graph, took: Duration) {
         self.landed = self.started;
+        self.rested = Instant::now() + (took * SEARCH_REST).clamp(SEARCH_GAP.0, SEARCH_GAP.1);
         if let Some(old) = self.graph.replace(graph) {
             self.spare = old;
         }
@@ -1494,6 +1526,7 @@ impl Occlusion {
     /// blocking search.
     #[cfg(test)]
     pub(super) fn settle(&mut self, camera: DVec3, radius: i32) {
+        self.urgent = true;
         self.update(camera, radius);
         self.collect(true);
         self.propagate_changes(camera);

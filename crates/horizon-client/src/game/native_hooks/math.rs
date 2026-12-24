@@ -11,7 +11,7 @@ impl Game<'_> {
 fn selected_profile() -> mod_api::MathProfile {
     match horizon_core::jmath::PLATFORM {
         horizon_core::jmath::Platform::Aarch64 => mod_api::MathProfile::Aarch64Fma,
-        horizon_core::jmath::Platform::Windows => mod_api::MathProfile::CorrectlyRounded,
+        horizon_core::jmath::Platform::CorrectlyRounded => mod_api::MathProfile::CorrectlyRounded,
         horizon_core::jmath::Platform::Libm => mod_api::MathProfile::LibmRounding,
     }
 }

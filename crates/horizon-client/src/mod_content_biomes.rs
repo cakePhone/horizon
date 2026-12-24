@@ -1017,14 +1017,19 @@ pub(super) fn apply(
                     e.insert(serde_json::from_str(text).map_err(|e| at(format!("{biome}: {e}")))?)
                 }
             };
-            if matches!(
+            let carvers = matches!(
                 m.action,
                 Action::AddCarvers { .. } | Action::RemoveCarvers { .. }
-            ) {
-                super::carver_registry::expand(doc, carver_reg)?;
+            );
+            // Only a mod's own biome can be one that takes no such change.
+            let edited = match carvers {
+                true => super::carver_registry::expand(doc, carver_reg).map_err(|e| e.to_string()),
+                false => Ok(()),
             }
-            edit(doc, &m.action, &ids, entity_categories)
-                .map_err(|e| at(format!("{biome}: {e}")))?;
+            .and_then(|()| edit(doc, &m.action, &ids, entity_categories));
+            if let Err(e) = edited {
+                warnings.push(at(format!("{biome}: {e}: skipped")));
+            }
         }
     }
     let mut out = Vec::with_capacity(changed.len());

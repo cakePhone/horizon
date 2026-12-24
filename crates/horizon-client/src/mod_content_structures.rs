@@ -162,13 +162,10 @@ pub(super) fn apply(
                 };
                 changed.insert(id.clone(), serde_json::from_str(text)?);
             }
-            edit(
-                changed.get_mut(&id).unwrap(),
-                &m.action,
-                &removed,
-                &categories,
-            )
-            .map_err(|e| format!("{}: {id}: {e}", m.name))?;
+            let structure = changed.get_mut(&id).unwrap();
+            if let Err(e) = edit(structure, &m.action, &removed, &categories) {
+                warnings.push(format!("{}: {id}: {e}: skipped", m.name));
+            }
         }
     }
     for (id, structure) in changed {
