@@ -442,62 +442,111 @@ fn backup_path_override_prefers_the_flag_then_the_environment() {
     );
 }
 
-#[test]
-fn restoring_a_partially_deleted_entry_fills_missing_files() {
-    let root = std::env::temp_dir().join(format!(
-        "horizon-server-restore-partial-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    let complete = root.join("complete");
-    let partial = root.join("partial");
-    std::fs::create_dir_all(complete.join("region")).unwrap();
-    std::fs::write(complete.join("level.dat"), b"fresh-level").unwrap();
-    std::fs::write(complete.join("region/r.0.0.mca"), b"fresh-region").unwrap();
-    // What a failed recursive delete can leave: the directory and one old file, other children gone.
-    std::fs::create_dir_all(partial.join("region")).unwrap();
-    std::fs::write(partial.join("level.dat"), b"old-level").unwrap();
-    restore_entry(&complete, &partial).unwrap();
-    assert_eq!(
-        std::fs::read(partial.join("level.dat")).unwrap(),
-        b"fresh-level"
-    );
-    assert_eq!(
-        std::fs::read(partial.join("region/r.0.0.mca")).unwrap(),
-        b"fresh-region"
-    );
-    assert!(complete.join("level.dat").exists());
-    std::fs::remove_dir_all(root).unwrap();
+/// Every file under `dir` with its text, for comparing whole worlds.
+fn tree(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut files = Vec::new();
+    list_files(dir, "", &mut files).unwrap();
+    files
+        .into_iter()
+        .map(|(path, name)| (name, std::fs::read_to_string(path).unwrap()))
+        .collect()
 }
 
 #[test]
-fn incomplete_restore_errors_write_a_marker_and_a_successful_restore_clears_it() {
-    let dir = std::env::temp_dir().join(format!(
-        "horizon-server-restore-marker-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
+fn a_restore_killed_at_any_point_leaves_the_old_world_whole() {
+    let dir = std::env::temp_dir().join(format!("horizon-server-killed-{}", std::process::id()));
     let config = Config::default();
     let world = dir.join("world");
-    std::fs::create_dir_all(&world).unwrap();
-    std::fs::write(world.join("level.dat"), b"before").unwrap();
-    let name = file_name(SystemTime::now(), Some("base")).unwrap();
-    create(&dir, &config, &name).unwrap();
-    restore_error(&dir, "recovery failed".into(), true);
-    assert_eq!(
-        restore_incomplete(&dir).as_deref(),
-        Some("recovery failed"),
-        "an incomplete recovery blocks the next start"
-    );
-    std::fs::write(world.join("level.dat"), b"after").unwrap();
-    restore_at(&dir, &config, &name, SystemTime::now()).unwrap();
-    assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), b"before");
-    assert!(restore_incomplete(&dir).is_none());
+    let write = |name: &str, text: &str| {
+        let file = world.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_800);
+    let name = file_name(t, Some("killed")).unwrap();
+    let mut killed = 0;
+    for after in 1.. {
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in ["level.dat", "region/r.0.0.mca", "only-in-backup/a.dat"] {
+            write(file, "backup");
+        }
+        create(&dir, &config, &name).unwrap();
+        std::fs::remove_dir_all(world.join("only-in-backup")).unwrap();
+        for file in ["level.dat", "region/r.0.0.mca", "only-now/b.dat"] {
+            write(file, "now");
+        }
+        let now = tree(&world);
+        let mut renames = 0;
+        let restored = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            restore_at_with_hook(&dir, &config, &name, t, |phase| {
+                renames += usize::from(matches!(phase, RestorePhase::Renamed));
+                assert!(renames < after, "killed");
+            })
+        }));
+        if let Ok(done) = restored {
+            done.unwrap();
+            break;
+        }
+        killed += 1;
+        assert!(
+            create(&dir, &config, "half.zip").is_err(),
+            "no backup of half a world"
+        );
+        assert!(restore_at(&dir, &config, &name, t).is_err());
+        // The undo is killed too, after its first step.
+        let installed = world.join("only-in-backup");
+        if installed.exists() {
+            std::fs::rename(&installed, dir.join(SCRATCH).join("world/only-in-backup")).unwrap();
+        }
+        assert!(recover(&dir).unwrap().is_some());
+        assert_eq!(tree(&world), now, "killed after {after} renames");
+        assert!(recover(&dir).unwrap().is_none(), "undone once");
+        assert!(left_over(&dir).is_empty());
+        assert!(!dir.join(SCRATCH).exists());
+    }
+    // Three entries of the old world and three of the backup's.
+    assert_eq!(killed, 6);
+    assert_eq!(tree(&world).get("only-in-backup/a.dat").unwrap(), "backup");
+    assert!(!world.join("only-now").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn moving_entries_by_copy_keeps_the_tree_and_cleans_up_failures() {
+fn a_backup_folder_belongs_to_one_server() {
+    let root = std::env::temp_dir().join(format!("horizon-server-owner-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut config = Config::default();
+    config.backups.path = root.join("drive").to_string_lossy().into_owned();
+    let server = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("world")).unwrap();
+        std::fs::write(dir.join("world/level.dat"), name).unwrap();
+        std::fs::write(dir.join(horizon_server_launch::config::FILE), "").unwrap();
+        dir
+    };
+    let (first, second) = (server("first"), server("second"));
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_900);
+    create(&first, &config, &auto_name(t)).unwrap();
+    let error = create(&second, &config, &file_name(t, None).unwrap()).unwrap_err();
+    assert!(error.contains("its own backup folder"), "{error}");
+    assert!(restore(&second, &config, &auto_name(t)).is_err());
+    assert!(prune(&second, &config, 0).is_empty());
+    assert_eq!(
+        std::fs::read(second.join("world/level.dat")).unwrap(),
+        b"second"
+    );
+    // The first server is lost: a new one takes its backups over.
+    std::fs::remove_dir_all(&first).unwrap();
+    restore(&second, &config, &auto_name(t)).unwrap();
+    assert_eq!(
+        std::fs::read(second.join("world/level.dat")).unwrap(),
+        b"first"
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_copied_entry_keeps_its_tree() {
     let root =
         std::env::temp_dir().join(format!("horizon-server-move-copy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -508,8 +557,7 @@ fn moving_entries_by_copy_keeps_the_tree_and_cleans_up_failures() {
     std::fs::write(from.join("region/r.0.0.mca"), b"region").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("../level.dat", from.join("region/link")).unwrap();
-    move_entry_by_copy(&from, &to).unwrap();
-    assert!(!from.exists());
+    copy_entry(&from, &to).unwrap();
     assert_eq!(std::fs::read(to.join("level.dat")).unwrap(), b"level");
     assert_eq!(
         std::fs::read(to.join("region/r.0.0.mca")).unwrap(),
@@ -520,11 +568,6 @@ fn moving_entries_by_copy_keeps_the_tree_and_cleans_up_failures() {
         std::fs::read_link(to.join("region/link")).unwrap(),
         Path::new("../level.dat")
     );
-    // A failed copy leaves the source alone and no partial destination.
-    let missing = root.join("missing-parent/destination");
-    assert!(move_entry_by_copy(&to, &missing).is_err());
-    assert!(to.join("level.dat").is_file());
-    assert!(!missing.exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -591,7 +634,26 @@ fn restore_and_rollback_work_when_backups_are_on_another_filesystem() {
         b"changed-nether"
     );
 
-    // A failed install rolls the displaced world back across filesystems.
+    // The other drive can't take the old world (here a socket can't be copied): the restore is done, and
+    // the old world stays whole in the server folder.
+    let socket = std::os::unix::net::UnixListener::bind(world.join("socket")).unwrap();
+    std::fs::write(world.join("level.dat"), b"kept-here").unwrap();
+    let later = t + std::time::Duration::from_secs(5);
+    let moved = restore_at(&server, &config, &name, later).unwrap().unwrap();
+    drop(socket);
+    let aside = format!("replaced-{}", stamp(later));
+    assert_eq!(left_over(&server), [server.join(".horizon").join(&aside)]);
+    assert_eq!(
+        std::fs::read(moved.join("level.dat")).unwrap(),
+        b"kept-here"
+    );
+    assert_eq!(
+        std::fs::read(world.join("level.dat")).unwrap(),
+        b"backup-level"
+    );
+    assert!(!archive.join(&aside).exists() && !archive.join(format!("{aside}.part")).exists());
+
+    // A failed install puts the displaced world back.
     let _ = std::fs::remove_file(world.join("extra.txt"));
     std::fs::write(world.join("level.dat"), b"current-kept").unwrap();
     let blocker = world.join("extra.txt");
@@ -1224,6 +1286,7 @@ fn restore_keeps_session_lock_across_both_replacement_phases_and_rolls_back() {
             assert!(SessionLock::acquire(&world).is_err());
             assert!(SessionLock::acquire_existing(&world).is_err());
         }
+        RestorePhase::Renamed => {}
     })
     .unwrap()
     .unwrap();

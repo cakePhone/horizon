@@ -93,46 +93,13 @@ pub fn display_path(config: &Config, file_name: &str) -> String {
     format!("{path}/{file_name}")
 }
 
-/// Where an incomplete restore records that the active world cannot be started safely.
-pub(crate) const RESTORE_INCOMPLETE: &str = ".horizon/restore-incomplete";
-
-fn restore_incomplete_path(dir: &Path) -> PathBuf {
-    dir.join(RESTORE_INCOMPLETE)
-}
-
-/// Why the active world is blocked from starting after an incomplete restore, if it is.
-pub(crate) fn restore_incomplete(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(restore_incomplete_path(dir)).ok()
-}
-
-fn mark_restore_incomplete(dir: &Path, detail: &str) -> Result<(), String> {
-    let path = restore_incomplete_path(dir);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(&path, detail).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn clear_restore_incomplete(dir: &Path) {
-    let _ = std::fs::remove_file(restore_incomplete_path(dir));
-}
-
-fn restore_error(dir: &Path, message: String, incomplete: bool) -> String {
-    if !incomplete {
-        return message;
-    }
-    let marker = restore_incomplete_path(dir);
-    if let Err(e) = mark_restore_incomplete(dir, &message) {
-        return format!(
-            "{message} (the active world may be incomplete; could not write {}: {e})",
-            marker.display()
-        );
-    }
-    format!(
-        "{message} (the active world may be incomplete; starting is blocked by {} until it is repaired or another backup is restored)",
-        marker.display()
-    )
-}
+/// The world swap in progress (a [`Swap`]): written before the first rename of a restore and removed
+/// after the last, so one that a crash or a power cut ended halfway is undone, never started.
+const SWAP: &str = ".horizon/restore-swap.json";
+/// Where a restore unpacks the backup before the swap.
+const SCRATCH: &str = ".horizon/restore";
+/// In a backup folder outside the server folder: the server whose backups these are.
+const OWNER: &str = "horizon-server.txt";
 
 /// The settings and lists a backup holds beside the world.
 const FILES: [&str; 6] = [
@@ -394,6 +361,8 @@ fn create_archive(
     let backups = directory(dir, config);
     std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
     check_backup_location(dir, config, &backups)?;
+    require_no_swap(dir)?;
+    claim(dir, config, &backups)?;
     let world = dir.join(&config.world.name);
     world_storage::require_no_conversion_journal(&world).map_err(|e| e.to_string())?;
     let path = backups.join(file_name);
@@ -493,7 +462,50 @@ fn check_backup_location(dir: &Path, config: &Config, backups: &Path) -> Result<
         .canonicalize()
         .map_err(|e| format!("{}: {e}", backups.display()))?;
     check_destination(dir, config, backups, &destination)?;
+    if let Some(other) = owner(dir, config, &destination) {
+        let other = other?;
+        return Err(format!(
+            "{} holds the backups of the server in {other}: give each server its own backup folder",
+            backups.display()
+        ));
+    }
     Ok(destination)
+}
+
+/// The other server that uses this backup folder, or an unreadable claim. Two servers in one folder would
+/// delete each other's automatic backups and restore each other's worlds. A claim of a server that is gone
+/// doesn't count, so a new installation can restore the backups of a lost one. The default folder belongs
+/// to the server folder and needs no claim.
+fn owner(dir: &Path, config: &Config, backups: &Path) -> Option<Result<String, String>> {
+    if effective_path(config) == DIR {
+        return None;
+    }
+    let claim = backups.join(OWNER);
+    let other = match std::fs::read_to_string(&claim) {
+        Ok(text) => text.trim().to_owned(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(Err(format!("{}: {e}", claim.display()))),
+    };
+    let here = Path::new(&other)
+        .canonicalize()
+        .is_ok_and(|other| dir.canonicalize().is_ok_and(|dir| dir == other));
+    let runs = horizon_server_launch::config::FILE;
+    (!here && Path::new(&other).join(runs).is_file()).then_some(Ok(other))
+}
+
+/// Marks the backup folder as this server's ([`owner`]).
+fn claim(dir: &Path, config: &Config, backups: &Path) -> Result<(), String> {
+    if effective_path(config) == DIR {
+        return Ok(());
+    }
+    let dir = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let (claim, text) = (backups.join(OWNER), format!("{}\n", dir.display()));
+    if std::fs::read_to_string(&claim).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
+    std::fs::write(&claim, text).map_err(|e| format!("{}: {e}", claim.display()))
 }
 
 /// The effective backup folder when it exists, canonical and checked against the world and `.horizon`.
@@ -603,9 +615,9 @@ fn is_replaced_name(name: &str) -> bool {
 /// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, always
 /// keeping `protected` (the folder just created by this restore) even if its timestamp sorts older than
 /// other folders. `keep = 0` keeps all of them.
-fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) -> Vec<String> {
+fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) {
     if keep == 0 {
-        return Vec::new();
+        return;
     }
     let mut names: Vec<String> = std::fs::read_dir(backups)
         .into_iter()
@@ -619,7 +631,6 @@ fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) -> Ve
     names.sort_by(|a, b| b.cmp(a));
     let protected = protected.filter(|name| names.iter().any(|n| n == name));
     let mut slots = keep.saturating_sub(usize::from(protected.is_some()));
-    let mut deleted = Vec::new();
     for name in names {
         if Some(name.as_str()) == protected {
             continue;
@@ -628,11 +639,8 @@ fn prune_replaced_in(backups: &Path, keep: usize, protected: Option<&str>) -> Ve
             slots -= 1;
             continue;
         }
-        if std::fs::remove_dir_all(backups.join(&name)).is_ok() {
-            deleted.push(name);
-        }
+        let _ = std::fs::remove_dir_all(backups.join(&name));
     }
-    deleted
 }
 
 /// The backup a name points at in `all`, by its full name, a unique start, or the label given to
@@ -760,6 +768,8 @@ fn lock_existing_world(world: &Path) -> Result<SessionLock, String> {
 enum RestorePhase {
     BeforeMoveAside,
     AfterMoveAside,
+    /// One entry was renamed.
+    Renamed,
 }
 
 struct RestoreLock {
@@ -811,331 +821,225 @@ fn list_world_entries(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
     Ok(entries)
 }
 
-fn context(path: &Path, e: io::Error) -> io::Error {
-    io::Error::new(e.kind(), format!("{}: {e}", path.display()))
-}
-
-fn remove_entry(path: &Path) -> io::Result<()> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(context(path, e)),
-    };
-    if meta.is_dir() {
-        return std::fs::remove_dir_all(path).map_err(|e| context(path, e));
-    }
-    #[cfg(windows)]
-    if meta.file_type().is_symlink() && std::fs::metadata(path).is_ok_and(|m| m.is_dir()) {
-        return std::fs::remove_dir(path).map_err(|e| context(path, e));
-    }
-    std::fs::remove_file(path).map_err(|e| context(path, e))
-}
-
-/// Copies a file, folder or link without following links, so a cross-device move keeps the same tree.
+/// Copies a file, folder or link without following links, each file on the disk before it counts.
 fn copy_entry(from: &Path, to: &Path) -> io::Result<()> {
+    let context =
+        |path: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
     let meta = std::fs::symlink_metadata(from).map_err(|e| context(from, e))?;
     let kind = meta.file_type();
     if kind.is_symlink() {
         let target = std::fs::read_link(from).map_err(|e| context(from, e))?;
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, to).map_err(|e| context(to, e))?;
+        let copied = std::os::unix::fs::symlink(&target, to);
         #[cfg(windows)]
-        {
-            let is_dir = std::fs::metadata(from).is_ok_and(|m| m.is_dir());
-            let copied = if is_dir {
-                std::os::windows::fs::symlink_dir(&target, to)
-            } else {
-                std::os::windows::fs::symlink_file(&target, to)
-            };
-            copied.map_err(|e| context(to, e))?;
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            let _ = target;
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "{}: symbolic links cannot be copied on this system",
-                    from.display()
-                ),
-            ));
-        }
-        return Ok(());
+        let copied = if std::fs::metadata(from).is_ok_and(|m| m.is_dir()) {
+            std::os::windows::fs::symlink_dir(&target, to)
+        } else {
+            std::os::windows::fs::symlink_file(&target, to)
+        };
+        return copied.map_err(|e| context(to, e));
     }
     if kind.is_dir() {
         std::fs::create_dir(to).map_err(|e| context(to, e))?;
-        let copied = (|| -> io::Result<()> {
-            for entry in std::fs::read_dir(from).map_err(|e| context(from, e))? {
-                let entry = entry.map_err(|e| context(from, e))?;
-                copy_entry(&entry.path(), &to.join(entry.file_name()))?;
-            }
-            Ok(())
-        })();
-        if let Err(e) = copied {
-            let _ = remove_entry(to);
-            return Err(e);
-        }
-        std::fs::set_permissions(to, meta.permissions()).map_err(|e| context(to, e))?;
-        return Ok(());
-    }
-    if kind.is_file() {
-        std::fs::copy(from, to).map_err(|e| context(from, e))?;
-        std::fs::set_permissions(to, meta.permissions()).map_err(|e| context(to, e))?;
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        format!("{}: not a regular file, folder or link", from.display()),
-    ))
-}
-
-/// Restores `to` from a complete copy at `from`, tolerating a partially existing `to` tree (as left
-/// by a recursive deletion that stopped halfway): existing directories are reused and missing children
-/// copied back, while files and links are replaced.
-fn restore_entry(from: &Path, to: &Path) -> io::Result<()> {
-    let meta = std::fs::symlink_metadata(from).map_err(|e| context(from, e))?;
-    if meta.is_dir() {
-        match std::fs::symlink_metadata(to) {
-            Ok(existing) if existing.is_dir() => {
-                if existing.permissions().readonly() {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let mode = existing.permissions().mode();
-                        std::fs::set_permissions(to, std::fs::Permissions::from_mode(mode | 0o700))
-                            .map_err(|e| context(to, e))?;
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        #[expect(
-                            clippy::permissions_set_readonly_false,
-                            reason = "Windows has no Unix mode bits; clearing readonly is the only way to make the directory writable for recovery"
-                        )]
-                        {
-                            let mut permissions = existing.permissions();
-                            permissions.set_readonly(false);
-                            std::fs::set_permissions(to, permissions)
-                                .map_err(|e| context(to, e))?;
-                        }
-                    }
-                }
-            }
-            Ok(_) => {
-                remove_entry(to)?;
-                std::fs::create_dir(to).map_err(|e| context(to, e))?;
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                std::fs::create_dir(to).map_err(|e| context(to, e))?;
-            }
-            Err(e) => return Err(context(to, e)),
-        }
         for entry in std::fs::read_dir(from).map_err(|e| context(from, e))? {
             let entry = entry.map_err(|e| context(from, e))?;
-            restore_entry(&entry.path(), &to.join(entry.file_name()))?;
+            copy_entry(&entry.path(), &to.join(entry.file_name()))?;
         }
-        std::fs::set_permissions(to, meta.permissions()).map_err(|e| context(to, e))?;
-        return Ok(());
-    }
-    if std::fs::symlink_metadata(to).is_ok() {
-        remove_entry(to)?;
-    }
-    copy_entry(from, to)
-}
-
-fn quarantine_path(path: &Path) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    path.with_file_name(format!(
-        ".{name}.horizon-partial-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ))
-}
-
-#[derive(Debug)]
-struct MoveFailure {
-    error: io::Error,
-    /// The active path may hold a partly moved/restored entry and the caller must block startup.
-    incomplete: bool,
-}
-
-impl MoveFailure {
-    fn new(error: io::Error) -> Self {
-        Self {
-            error,
-            incomplete: false,
-        }
-    }
-
-    fn incomplete(error: io::Error) -> Self {
-        Self {
-            error,
-            incomplete: true,
-        }
-    }
-}
-
-#[derive(Debug)]
-struct SwapFailure {
-    message: String,
-    incomplete: bool,
-}
-
-/// Moves one entry across filesystems by copying it whole, then removing the source.
-fn move_entry_by_copy(from: &Path, to: &Path) -> Result<(), MoveFailure> {
-    if let Err(e) = copy_entry(from, to) {
-        let _ = remove_entry(to);
-        return Err(MoveFailure::new(e));
-    }
-    if let Err(e) = remove_entry(from) {
-        // The destination is complete: put the source back so a failed move leaves the original in
-        // place and the caller can roll back cleanly, even if the source was partly deleted.
-        if restore_entry(to, from).is_ok() {
-            let _ = remove_entry(to);
-            return Err(MoveFailure::new(e));
-        }
-        // Last resort: move the partly deleted source out of the active path so the complete copy
-        // at `to` is authoritative instead of leaving an incomplete entry in the world.
-        let quarantine = quarantine_path(from);
-        if std::fs::rename(from, &quarantine).is_ok() {
-            eprintln!(
-                "horizon-server: {} could not be fully removed after copying to {}; moved its remainder to {}",
-                from.display(),
-                to.display(),
-                quarantine.display()
-            );
-            let _ = remove_entry(&quarantine);
-            return Ok(());
-        }
-        // Recovery could not restore the source or get the partial source out of the active path:
-        // the destination is complete, but the world is unsafe to start.
-        return Err(MoveFailure::incomplete(e));
-    }
-    Ok(())
-}
-
-/// Moves one entry, falling back to copy-and-remove when the two paths are on different filesystems
-/// (`EXDEV` from `rename`, as when backups live on another drive from the world).
-fn move_entry(from: &Path, to: &Path) -> Result<(), MoveFailure> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => move_entry_by_copy(from, to),
-        Err(e) => Err(MoveFailure::new(e)),
-    }
-}
-
-fn swap_world_entries(
-    current: &Path,
-    restored: &Path,
-    move_aside: Option<(&Path, &Path)>,
-    mut on_phase: impl FnMut(RestorePhase),
-) -> Result<(), SwapFailure> {
-    let current_entries = if move_aside.is_some() {
-        list_world_entries(current).map_err(|message| SwapFailure {
-            message,
-            incomplete: false,
-        })?
+    } else if kind.is_file() {
+        let mut out = File::create_new(to).map_err(|e| context(to, e))?;
+        let mut file = File::open(from).map_err(|e| context(from, e))?;
+        io::copy(&mut file, &mut out).map_err(|e| context(to, e))?;
+        out.sync_all().map_err(|e| context(to, e))?;
     } else {
-        Vec::new()
+        return Err(context(
+            from,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file, folder or link",
+            ),
+        ));
+    }
+    std::fs::set_permissions(to, meta.permissions()).map_err(|e| context(to, e))
+}
+
+/// Puts a replaced world (`.horizon/<name>`) into the backup folder. On another drive it is copied under a
+/// temporary name first and deleted here only when the copy is whole; if that fails (a full drive), it
+/// stays where it is. Where it is now.
+fn stow(dir: &Path, backups: &Path, name: &str) -> PathBuf {
+    let from = dir.join(".horizon").join(name);
+    let to = backups.join(name);
+    let part = backups.join(format!("{name}.part"));
+    let stowed = match std::fs::rename(&from, &to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_entry(&from, &part)
+            .and_then(|()| std::fs::rename(&part, &to))
+            .map(|()| {
+                if let Err(e) = std::fs::remove_dir_all(&from) {
+                    eprintln!(
+                        "horizon-server: {} is copied to {} but could not be deleted: {e}",
+                        from.display(),
+                        to.display()
+                    );
+                }
+            }),
+        renamed => renamed,
     };
-    let restored_entries = list_world_entries(restored).map_err(|message| SwapFailure {
-        message,
-        incomplete: false,
-    })?;
+    match stowed {
+        Ok(()) => to,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&part);
+            eprintln!(
+                "horizon-server: the replaced world stays in {}: it could not go to {}: {e}",
+                from.display(),
+                to.display()
+            );
+            from
+        }
+    }
+}
 
-    let mut displaced = Vec::new();
-    if let Some((aside, target)) = move_aside {
-        // A second restore in the same second would overwrite the folder
-        // the first one moved aside; the dimension path refuses the same way.
-        if target.exists() {
-            return Err(SwapFailure {
-                message: format!("{} exists already; try again in a second", target.display()),
-                incomplete: false,
+/// Replaced worlds a full or missing backup drive left in `.horizon/` ([`stow`]).
+pub(crate) fn left_over(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir.join(".horizon"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| is_replaced_name(&e.file_name().to_string_lossy()))
+        .map(|e| e.path())
+        .collect()
+}
+
+fn exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// A restore's change of the world: `live`'s entries go to `old`, and the entries `names` come from `new`.
+/// Only renames within the server folder, so a full or slow backup drive has no part in it. The folders
+/// are relative to the server folder.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Swap {
+    world: String,
+    live: PathBuf,
+    new: PathBuf,
+    old: PathBuf,
+    names: Vec<std::ffi::OsString>,
+}
+
+impl Swap {
+    /// Replaces `current` (entries of `live`) with `names`. After an error the world is as it was, or, if
+    /// even that failed, [`SWAP`] stays and keeps the server from starting ([`recover`]).
+    fn run(
+        &self,
+        dir: &Path,
+        current: &[std::ffi::OsString],
+        mut on_phase: impl FnMut(RestorePhase),
+    ) -> Result<(), String> {
+        let journal = dir.join(SWAP);
+        let (live, new, old) = (
+            dir.join(&self.live),
+            dir.join(&self.new),
+            dir.join(&self.old),
+        );
+        std::fs::create_dir_all(&live).map_err(|e| format!("{}: {e}", live.display()))?;
+        let written = serde_json::to_vec(self)
+            .map_err(io::Error::from)
+            .and_then(|text| {
+                let part = journal.with_extension("part");
+                let mut file = File::create(&part)?;
+                file.write_all(&text)?;
+                file.sync_all()?;
+                std::fs::rename(&part, &journal)
             });
-        }
-        std::fs::create_dir_all(target.parent().unwrap_or(aside)).map_err(|e| SwapFailure {
-            message: e.to_string(),
-            incomplete: false,
-        })?;
-        std::fs::create_dir(target).map_err(|e| {
-            let _ = std::fs::remove_dir(aside);
-            SwapFailure {
-                message: if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    format!("{} exists already; try again in a second", target.display())
-                } else {
-                    e.to_string()
-                },
-                incomplete: false,
+        written.map_err(|e| format!("{}: {e}", journal.display()))?;
+        let swapped = (|| {
+            on_phase(RestorePhase::BeforeMoveAside);
+            if !current.is_empty() {
+                std::fs::create_dir_all(&old)
+                    .map_err(|e| format!("moving the current world aside: {e}"))?;
             }
-        })?;
-        on_phase(RestorePhase::BeforeMoveAside);
-        for entry in current_entries {
-            if let Err(failure) = move_entry(&current.join(&entry), &target.join(&entry)) {
-                let mut incomplete = failure.incomplete;
-                for moved_name in displaced.drain(..).rev() {
-                    if let Err(rollback) =
-                        move_entry(&target.join(&moved_name), &current.join(&moved_name))
-                    {
-                        incomplete |= rollback.incomplete;
-                    }
-                }
-                let _ = std::fs::remove_dir(target);
-                let _ = std::fs::remove_dir(aside);
-                return Err(SwapFailure {
-                    message: format!("moving the current world aside: {}", failure.error),
-                    incomplete,
-                });
+            for name in current {
+                std::fs::rename(live.join(name), old.join(name))
+                    .map_err(|e| format!("moving the current world aside: {e}"))?;
+                on_phase(RestorePhase::Renamed);
             }
-            displaced.push(entry);
-        }
-    } else {
-        on_phase(RestorePhase::BeforeMoveAside);
+            on_phase(RestorePhase::AfterMoveAside);
+            for name in &self.names {
+                std::fs::rename(new.join(name), live.join(name))
+                    .map_err(|e| format!("putting the backup in place: {e}"))?;
+                on_phase(RestorePhase::Renamed);
+            }
+            std::fs::remove_file(&journal).map_err(|e| format!("{}: {e}", journal.display()))
+        })();
+        swapped.map_err(|e| match self.undo(dir) {
+            Ok(()) => e,
+            Err(undo) => format!("{e}; {undo}"),
+        })
     }
 
-    on_phase(RestorePhase::AfterMoveAside);
-
-    let mut installed = Vec::new();
-    for entry in restored_entries {
-        if let Err(failure) = move_entry(&restored.join(&entry), &current.join(&entry)) {
-            let mut incomplete = failure.incomplete;
-            for installed_name in installed.drain(..).rev() {
-                if let Err(rollback) = move_entry(
-                    &current.join(&installed_name),
-                    &restored.join(&installed_name),
-                ) {
-                    incomplete |= rollback.incomplete;
+    /// Puts the world back as it was before [`Self::run`], however far that or an earlier undo came: an
+    /// entry of the backup is in the world exactly when it is no longer in `new`.
+    fn undo(&self, dir: &Path) -> Result<(), String> {
+        let (live, new, old) = (
+            dir.join(&self.live),
+            dir.join(&self.new),
+            dir.join(&self.old),
+        );
+        let back = (|| {
+            for name in &self.names {
+                if exists(&live.join(name)) && !exists(&new.join(name)) {
+                    std::fs::rename(live.join(name), new.join(name)).map_err(|e| e.to_string())?;
                 }
             }
-            let mut extra = String::new();
-            if let Some((aside, target)) = move_aside {
-                let mut rollback_ok = true;
-                for moved_name in displaced.drain(..).rev() {
-                    if let Err(rollback) =
-                        move_entry(&target.join(&moved_name), &current.join(&moved_name))
-                    {
-                        incomplete |= rollback.incomplete;
-                        rollback_ok = false;
+            if exists(&old) {
+                for name in list_world_entries(&old)? {
+                    if exists(&live.join(&name)) {
+                        return Err(format!("{} is in the way", live.join(&name).display()));
                     }
-                }
-                if rollback_ok {
-                    let _ = std::fs::remove_dir(target);
-                    let _ = std::fs::remove_dir(aside);
-                } else {
-                    incomplete = true;
-                    extra = format!("; displaced world kept in {}", target.display());
+                    std::fs::rename(old.join(&name), live.join(&name))
+                        .map_err(|e| e.to_string())?;
                 }
             }
-            return Err(SwapFailure {
-                message: format!("putting the backup in place: {}{extra}", failure.error),
-                incomplete,
-            });
+            match std::fs::remove_file(dir.join(SWAP)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
+                _ => Ok(()),
+            }
+        })();
+        back.map_err(|e| {
+            format!(
+                "the world is half replaced and could not be put back: {e}. The rest of it is in {}; \
+                 the server stays off until this works",
+                old.display()
+            )
+        })?;
+        // `.horizon/replaced-<time>` is empty now, down to `old`.
+        let _ = std::fs::remove_dir(&old);
+        for parent in self.old.ancestors().skip(1).take_while(|p| {
+            p.file_name()
+                .is_some_and(|n| n != std::ffi::OsStr::new(".horizon"))
+        }) {
+            let _ = std::fs::remove_dir(dir.join(parent));
         }
-        installed.push(entry);
+        let _ = std::fs::remove_dir_all(dir.join(SCRATCH));
+        Ok(())
     }
-    Ok(())
+}
+
+/// Undoes a restore that ended halfway (a crash, a power cut). The caller holds the server folder's lock.
+/// What was done, if anything; an error means that the world must not be used.
+pub(crate) fn recover(dir: &Path) -> Result<Option<String>, String> {
+    let journal = dir.join(SWAP);
+    let text = match std::fs::read(&journal) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", journal.display())),
+    };
+    let swap: Swap =
+        serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", journal.display()))?;
+    let _session = lock_existing_world(&dir.join(&swap.world))?;
+    swap.undo(dir)?;
+    Ok(Some(format!(
+        "A restore was cut short: the world {:?} is back as it was before it",
+        swap.world
+    )))
 }
 
 fn inspect_zip_world_markers(
@@ -1291,8 +1195,9 @@ fn restore_at_with_hook_in(
         None
     };
     let backups = check_backup_location(dir, config, backups)?;
+    require_no_swap(dir)?;
     let zip_path = backups.join(name);
-    let scratch = dir.join(".horizon/restore");
+    let scratch = dir.join(SCRATCH);
     let _ = std::fs::remove_dir_all(&scratch);
     let restored = scratch.join(world);
     let unpacked = (|| {
@@ -1318,26 +1223,70 @@ fn restore_at_with_hook_in(
             }
         },
     };
-    let aside_name = format!("replaced-{}", stamp(now));
-    let aside = backups.join(&aside_name);
-    let target = aside.join(world);
-    let move_aside = (!lock.created_world).then_some((aside.as_path(), target.as_path()));
-    let swapped = swap_world_entries(&current, &restored, move_aside, on_phase);
-    let _ = std::fs::remove_dir_all(&scratch);
-    match swapped {
-        Ok(()) => {
-            if move_aside.is_some() {
-                let _ = prune_replaced_in(
-                    &backups,
-                    config.backups.replaced_keep as usize,
-                    Some(&aside_name),
-                );
-            }
-            clear_restore_incomplete(dir);
-            Ok(move_aside.map(|(_, target)| target.to_path_buf()))
-        }
-        Err(failure) => Err(restore_error(dir, failure.message, failure.incomplete)),
+    let swapped = list_world_entries(&restored).and_then(|names| {
+        let current = if lock.created_world {
+            Vec::new()
+        } else {
+            list_world_entries(&current)?
+        };
+        let aside = aside_name(dir, &backups, now)?;
+        let swap = Swap {
+            world: world.clone(),
+            live: world.into(),
+            new: Path::new(SCRATCH).join(world),
+            old: Path::new(".horizon").join(&aside).join(world),
+            names,
+        };
+        swap.run(dir, &current, on_phase)?;
+        Ok((!current.is_empty()).then_some(aside))
+    });
+    finish_restore(dir, config, &backups, swapped).map(|aside| aside.map(|a| a.join(world)))
+}
+
+/// Refuses to touch a world that a restore left halfway ([`recover`] comes first).
+fn require_no_swap(dir: &Path) -> Result<(), String> {
+    if exists(&dir.join(SWAP)) {
+        return Err(
+            "a restore was cut short: start the server, which puts the world back first".into(),
+        );
     }
+    Ok(())
+}
+
+/// `replaced-<time>`, free in the backup folder and in `.horizon/`.
+fn aside_name(dir: &Path, backups: &Path, now: SystemTime) -> Result<String, String> {
+    let name = format!("replaced-{}", stamp(now));
+    for folder in [backups, &dir.join(".horizon")] {
+        let taken = folder.join(&name);
+        if exists(&taken) {
+            return Err(format!(
+                "{} exists already; try again in a second",
+                taken.display()
+            ));
+        }
+    }
+    Ok(name)
+}
+
+/// After a [`Swap`]: the scratch goes, and what was replaced goes to the backup folder. Where it is now.
+fn finish_restore(
+    dir: &Path,
+    config: &Config,
+    backups: &Path,
+    swapped: Result<Option<String>, String>,
+) -> Result<Option<PathBuf>, String> {
+    if !exists(&dir.join(SWAP)) {
+        let _ = std::fs::remove_dir_all(dir.join(SCRATCH));
+    }
+    let Some(aside) = swapped? else {
+        return Ok(None);
+    };
+    let kept = stow(dir, backups, &aside);
+    if kept.starts_with(backups) {
+        let keep = config.backups.replaced_keep as usize;
+        prune_replaced_in(backups, keep, Some(&aside));
+    }
+    Ok(Some(kept))
 }
 
 /// A dimension id (`minecraft:the_nether`, or `the_nether` for `minecraft:`) as the id and its folder in the
@@ -1400,8 +1349,9 @@ pub(crate) fn restore_dimension_in(
     };
     let prefix = Path::new(world).join(&folder);
     let backups = check_backup_location(dir, config, backups)?;
+    require_no_swap(dir)?;
     let zip_path = backups.join(name);
-    let scratch = dir.join(".horizon/restore");
+    let scratch = dir.join(SCRATCH);
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let result = (|| {
@@ -1448,63 +1398,30 @@ pub(crate) fn restore_dimension_in(
         let _ = std::fs::remove_dir_all(&scratch);
         return Err(e);
     }
-    let restored = scratch.join(world).join(&folder);
-    let current = dir.join(world).join(&folder);
-    let (moved, aside_name) = if current.exists() {
-        let aside_name = format!("replaced-{}", stamp(SystemTime::now()));
-        let target = backups.join(&aside_name).join(world).join(&folder);
-        if target.exists() {
-            let _ = std::fs::remove_dir_all(&scratch);
-            return Err(format!(
-                "{} exists already; try again in a second",
-                target.display()
-            ));
-        }
-        std::fs::create_dir_all(target.parent().expect("the folder has a parent"))
-            .map_err(|e| e.to_string())?;
-        if let Err(failure) = move_entry(&current, &target) {
-            let _ = std::fs::remove_dir_all(&scratch);
-            return Err(restore_error(
-                dir,
-                format!("moving the current {id} aside: {}", failure.error),
-                failure.incomplete,
-            ));
-        }
-        (Some(target), Some(aside_name))
-    } else {
-        (None, None)
-    };
-    let put = (|| -> Result<(), MoveFailure> {
-        std::fs::create_dir_all(current.parent().expect("the folder has a parent"))
-            .map_err(MoveFailure::new)?;
-        move_entry(&restored, &current)
-    })();
-    if let Err(failure) = put {
-        // Put the old folder back: the world must not be left without the dimension.
-        let mut incomplete = failure.incomplete;
-        if let Some(old) = &moved {
-            let rolled_back = move_entry(old, &current).is_ok();
-            if !rolled_back {
-                incomplete = true;
-            }
-        }
-        let _ = std::fs::remove_dir_all(&scratch);
-        return Err(restore_error(
-            dir,
-            format!("putting the backup's {id} in place: {}", failure.error),
-            incomplete,
-        ));
-    }
-    let _ = std::fs::remove_dir_all(&scratch);
-    if moved.is_some() {
-        let _ = prune_replaced_in(
-            &backups,
-            config.backups.replaced_keep as usize,
-            aside_name.as_deref(),
-        );
-    }
-    clear_restore_incomplete(dir);
-    Ok(moved)
+    let folder = Path::new(&folder);
+    let (parent, last) = (
+        folder.parent().expect("the folder has a parent"),
+        folder.file_name().expect("the folder has a name"),
+    );
+    let swapped = aside_name(dir, &backups, SystemTime::now()).and_then(|aside| {
+        let live = Path::new(world).join(parent);
+        let current = if exists(&dir.join(&live).join(last)) {
+            vec![last.to_owned()]
+        } else {
+            Vec::new()
+        };
+        let swap = Swap {
+            world: world.clone(),
+            new: Path::new(SCRATCH).join(&live),
+            old: Path::new(".horizon").join(&aside).join(&live),
+            live,
+            names: vec![last.to_owned()],
+        };
+        swap.run(dir, &current, |_| {})?;
+        Ok((!current.is_empty()).then_some(aside))
+    });
+    finish_restore(dir, config, &backups, swapped)
+        .map(|aside| aside.map(|a| a.join(world).join(folder)))
 }
 
 #[cfg(test)]

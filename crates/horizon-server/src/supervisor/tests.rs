@@ -84,26 +84,6 @@ fn a_queued_restore_keeps_the_folder_chosen_when_accepted() {
 }
 
 #[test]
-fn an_incomplete_restore_marker_holds_back_queued_update_work() {
-    let dir = std::env::temp_dir().join(format!(
-        "horizon-server-incomplete-marker-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    let marker = dir.join(".horizon/restore-incomplete");
-    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-    std::fs::write(&marker, "recovery failed").unwrap();
-    let shared = Shared::with_install(&dir, None);
-    shared.update.lock().unwrap().pending = Some(("v2".into(), std::time::Duration::from_secs(30)));
-    assert!(apply_queued(&shared, &dir, &Config::default()).is_none());
-    assert!(
-        shared.update.lock().unwrap().pending.is_some(),
-        "no update is started while the world is incomplete"
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-#[test]
 fn chat_cannot_pass_for_the_games_own_stopping_line() {
     let stopping = |line: &str| {
         let m = info_message(line);

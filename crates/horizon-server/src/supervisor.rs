@@ -72,6 +72,15 @@ pub fn lock(dir: &Path) -> Result<File, String> {
     }
 }
 
+/// [`lock`] for work on the world: a restore that a crash cut short is undone first.
+pub fn lock_world(dir: &Path) -> Result<File, String> {
+    let lock = lock(dir)?;
+    if let Some(done) = backup::recover(dir)? {
+        eprintln!("horizon-server: {done}");
+    }
+    Ok(lock)
+}
+
 /// `attempt` (one that takes the folder's lock) retried for up to a second. A process another test
 /// spawns holds a copy of the lock's descriptor between its fork and exec: the lock comes back once that
 /// child has exec'd.
@@ -251,7 +260,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     engine::check_prepared(&resources)?;
     // A game the system can't load would only crash again at every restart: say why at once.
     engine::check_starts(&program)?;
-    let _lock = lock(dir)?;
+    let _lock = lock_world(dir)?;
     let shared = Shared::new(dir);
     // This thread runs the supervise loop.
     let _ = shared.supervisor.set(thread::current());
@@ -264,6 +273,16 @@ pub fn run(dir: &Path) -> Result<(), String> {
             &shared,
             "WARN",
             &format!("Keeping the loader property: {error}"),
+        );
+    }
+    for old in backup::left_over(dir) {
+        note(
+            &shared,
+            "WARN",
+            &format!(
+                "A replaced world is still in {}: move or delete it",
+                old.display()
+            ),
         );
     }
     let _endpoint = api::start(shared.clone())?;
@@ -323,14 +342,10 @@ pub fn run(dir: &Path) -> Result<(), String> {
         if let Some(w) = apply_queued(&shared, dir, &config) {
             watch = Some(w);
         }
-        if let Some(reason) = backup::restore_incomplete(dir) {
-            let marker = dir.join(backup::RESTORE_INCOMPLETE);
-            let message = format!(
-                "Refusing to start: the last restore left the world incomplete ({reason}). Repair the world or restore another backup, then remove {}.",
-                marker.display()
-            );
-            note(&shared, "ERROR", &message);
-            return Err(message);
+        // Only if a restore above failed and could not put the world back either.
+        if let Err(e) = backup::recover(dir) {
+            note(&shared, "ERROR", &format!("Not starting: {e}"));
+            return Err(e);
         }
         if let Ok(found) = launch::program_in(&config, dir, shared.install.as_ref())
             && let Ok(found_resources) = launch::resources(&config, dir, Some(&found))
@@ -529,9 +544,6 @@ fn apply_queued(shared: &Shared, dir: &Path, config: &Config) -> Option<Watch> {
             Ok(None) => note(shared, "INFO", &format!("Restored {name}")),
             Err(e) => note(shared, "ERROR", &format!("Could not restore {name}: {e}")),
         }
-    }
-    if backup::restore_incomplete(dir).is_some() {
-        return None;
     }
     let pending = shared.update.lock().unwrap().pending.take();
     pending.and_then(|(to, timeout)| switch(shared, dir, config, &to, timeout))

@@ -904,8 +904,9 @@ they stay in the old folder. `--backups-path DIR` or `HORIZON_BACKUPS_PATH` over
 world aside to `<backups>/replaced-<time>/`, puts the backup in place, and restarts the server if it was
 running. Add `--dimension ID` (like `minecraft:the_nether`) to bring back only that dimension and leave the
 rest of the world as it is. The panel does the same with one click. Restore, dimension restore and update
-rollback also work when the backups folder is on a different filesystem from the world (the move falls back
-to copying, and rolls back safely if it fails). `backups.replaced_keep` (0 to 1000; 0, the default, keeps all)
+rollback also work when the backups folder is on another drive: the replaced world is copied there after the
+restore. If that drive is full, it stays in `.horizon/replaced-<time>/` and the server's log says so. A restore
+that a crash cuts short is undone at the next start. Give each server its own backups folder. `backups.replaced_keep` (0 to 1000; 0, the default, keeps all)
 deletes older `replaced-<time>/` folders after a restore or rollback so they don't fill the drive.
 
 ### A smaller world: `[prune_chunks]`

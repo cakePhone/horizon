@@ -555,7 +555,7 @@ pub fn backup(dir: &Path, name: Option<&str>) -> Result<(), String> {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("{}/{}", server_path.trim_end_matches(['/', '\\']), made))
     } else {
-        let _lock = supervisor::lock(dir)?;
+        let _lock = supervisor::lock_world(dir)?;
         let file = backup::file_name(std::time::SystemTime::now(), name)?;
         backup::create(dir, &config, &file)?;
         backup::display_path(&config, &file)
@@ -663,7 +663,7 @@ pub fn restore(dir: &Path, name: &str, dimension: Option<&str>, yes: bool) -> Re
         );
         return Ok(());
     }
-    let _lock = supervisor::lock(dir)?;
+    let _lock = supervisor::lock_world(dir)?;
     let done = match &dimension {
         Some(d) => backup::restore_dimension(dir, &config, &name, d)?,
         None => backup::restore(dir, &config, &name)?,
@@ -715,7 +715,7 @@ pub fn convert(dir: &Path, args: &[String]) -> Result<(), String> {
             dir.display()
         ));
     }
-    let _lock = supervisor::lock(dir)?;
+    let _lock = supervisor::lock_world(dir)?;
     let config = config::Config::load(dir)?;
     let program = horizon_server_launch::program(&config, dir)?;
     let resources = horizon_server_launch::resources(&config, dir, Some(&program))?;

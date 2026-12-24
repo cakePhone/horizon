@@ -934,7 +934,7 @@ fn switch_stopped(dir: &Path, install: &Install, tag: &str) -> Result<(), String
         .ok_or("the installer's `current` points at no release")?;
     let server = dir.join(config::FILE).is_file();
     let _lock = if server {
-        Some(supervisor::lock(dir)?)
+        Some(supervisor::lock_world(dir)?)
     } else {
         None
     };
