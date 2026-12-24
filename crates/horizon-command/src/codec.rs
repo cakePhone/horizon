@@ -294,7 +294,7 @@ pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
             element_or_list(t, &|x| {
                 dispatch(x, reg, "minecraft:loot_function_type", &|_, _, _| Ok(()))
             })?;
-            validate_modifier_patches(t, reg)
+            validate_modifier_patches(t, reg, true)
         }
         "minecraft:slot_source" => slot_sources::decode(t, reg),
         // Dialog types: CommonDialogData's title, then each type's own.
@@ -328,11 +328,11 @@ pub fn decode(registry: &str, t: &Tag, reg: &Registries) -> Result<(), String> {
 
 /// Check inline component patches before the modifier can change any slots,
 /// including when it is part of a sequence.
-fn validate_modifier_patches(tag: &Tag, reg: &Registries) -> Result<(), String> {
+fn validate_modifier_patches(tag: &Tag, reg: &Registries, outer: bool) -> Result<(), String> {
     if let Tag::List(list) = tag {
         return list
             .iter()
-            .try_for_each(|child| validate_modifier_patches(child, reg));
+            .try_for_each(|child| validate_modifier_patches(child, reg, false));
     }
     let ty = tag.get("type").and_then(as_string);
     match ty
@@ -340,6 +340,20 @@ fn validate_modifier_patches(tag: &Tag, reg: &Registries) -> Result<(), String> 
         .map(|id| id.strip_prefix("minecraft:").unwrap_or(id))
     {
         Some("set_components") => {
+            // A missing or non-map field has no partial result in the typed
+            // codec, so the outer DIRECT_CODEC tries its inline sequence
+            // alternatives too. A map's invalid entry or a nested sequence
+            // child has a partial result and retains its own error.
+            let field_error = |error: String| {
+                if outer {
+                    either(
+                        error.clone(),
+                        either("Not a string".into(), either(not_list(tag), error)),
+                    )
+                } else {
+                    error
+                }
+            };
             // `SetComponentsFunction`'s patch field is the dispatched
             // component-map codec, which reads a map.
             match tag.get("components") {
@@ -348,14 +362,14 @@ fn validate_modifier_patches(tag: &Tag, reg: &Registries) -> Result<(), String> 
                         patch, reg,
                     )?;
                 }
-                Some(other) => return Err(not_map(other)),
+                Some(other) => return Err(field_error(not_map(other))),
                 // `SetComponentsFunction`'s patch field is required.
-                None => return Err(no_key("components", tag)),
+                None => return Err(field_error(no_key("components", tag))),
             }
         }
         Some("sequence") => {
             if let Some(functions @ Tag::List(_)) = tag.get("functions") {
-                validate_modifier_patches(functions, reg)?;
+                validate_modifier_patches(functions, reg, false)?;
             }
         }
         Some("filtered") => {
@@ -363,7 +377,7 @@ fn validate_modifier_patches(tag: &Tag, reg: &Registries) -> Result<(), String> 
                 .into_iter()
                 .filter_map(|key| tag.get(key))
             {
-                validate_modifier_patches(child, reg)?;
+                validate_modifier_patches(child, reg, false)?;
             }
         }
         _ => {}
@@ -698,11 +712,49 @@ mod predicate_tests {
             decode_modifier(modifier),
             Err(r#"Not a list: {} missed input: {"minecraft:bundle_contents":{}}"#.into())
         );
-        // The patch field itself is required.
+        // At the outer modifier, vanilla 26.4.1's DIRECT_CODEC exhausts
+        // typed and inline sequence alternatives when the field shape fails.
         assert_eq!(
             decode_modifier(r#"{type:"minecraft:set_components"}"#),
-            Err(r#"No key components in MapLike[{type:"minecraft:set_components"}]"#.into())
+            Err(concat!(
+                r#"Failed to parse either. First: No key components in MapLike[{type:"minecraft:set_components"}]; "#,
+                r#"Second: Failed to parse either. First: Not a string; Second: Failed to parse either. First: Not a list: {type:"minecraft:set_components"}; "#,
+                r#"Second: No key components in MapLike[{type:"minecraft:set_components"}]"#,
+            ).into())
         );
+        for value in ["5", "[]"] {
+            let modifier = format!(r#"{{type:"minecraft:set_components",components:{value}}}"#);
+            assert_eq!(
+                decode_modifier(&modifier),
+                Err(format!(
+                    "Failed to parse either. First: Not a map: {value}; \
+                     Second: Failed to parse either. First: Not a string; \
+                     Second: Failed to parse either. First: Not a list: {{components:{value},type:\"minecraft:set_components\"}}; \
+                     Second: Not a map: {value}"
+                )),
+                "{modifier}"
+            );
+        }
+        // A sequence's partial list result reports the child field failure
+        // without retrying the outer alternatives. Valid and partial map
+        // errors above keep their own codec diagnostics.
+        for modifier in [
+            r#"{type:"minecraft:sequence",functions:[{type:"minecraft:set_components"}]}"#,
+            r#"[{type:"minecraft:set_components"}]"#,
+        ] {
+            assert_eq!(
+                decode_modifier(modifier),
+                Err(r#"No key components in MapLike[{type:"minecraft:set_components"}]"#.into()),
+                "{modifier}"
+            );
+        }
+        assert_eq!(
+            decode_modifier(
+                r#"{type:"minecraft:sequence",functions:[{type:"minecraft:set_components",components:5}]}"#
+            ),
+            Err("Not a map: 5".into())
+        );
+        assert!(decode_modifier(r#"{type:"minecraft:set_components",components:{}}"#).is_ok());
         // `Removed.CODEC` (a unit map codec) still requires a map value; the
         // map's contents are ignored.
         let modifier =

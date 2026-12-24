@@ -1986,6 +1986,9 @@ impl Game<'_> {
         // ClientLevel.tick: the sky flash fades in a frozen level too.
         self.tick_weather_effects();
         let _ = span("player_autosaves", || self.finish_player_autosaves(false));
+        if self.finish_arrivals_save() {
+            self.save_portal_arrivals(false);
+        }
         // MinecraftServer.tickServer's countdown, then autoSave: three
         // hundred seconds of ticks at the rate the server runs at now.
         self.ticks_until_autosave -= 1;
@@ -2526,6 +2529,12 @@ impl Game<'_> {
         for dim in Dim::all() {
             self.native_level_closed(dim);
         }
+    }
+
+    /// The save folder of every open level.
+    pub(in crate::game) fn level_saves(&self) -> impl Iterator<Item = &SaveDir> {
+        let parked = self.levels.parked.values().map(|level| &*level.save);
+        parked.chain([&*self.save])
     }
 
     /// Forget every level's failed entity reads. Only once no save can
@@ -3319,6 +3328,7 @@ mod tests {
         let (mut game, _alice, _bob) =
             commands::server_with_two_operators(dir.path(), &mut resources);
         vanilla::set_horizon_commands(true);
+        let _ = horizon_pregen_runner::register();
         game.ui.dispatcher = crate::game::chat::SessionDispatcher(Arc::new(
             vanilla::session_dispatcher(&game.level.rule_registry, &game.level.enabled_features),
         ));
@@ -4442,8 +4452,9 @@ mod tests {
         game.enter_level(Dim::Overworld).unwrap();
         // `close_idle_levels` closes a level left alone for 300 ticks
         // (`IDLE_TICKS`): the count is written out here, as the expectation it
-        // is for the test.
-        const LEFT_ALONE: i64 = 300;
+        // is for the test. The chunk's ticket from the last `setblock` holds the
+        // level for one tick before the count starts.
+        const LEFT_ALONE: i64 = 1 + 300;
         for tick in 0..LEFT_ALONE {
             game.tick_server(false).unwrap();
             if tick == LEFT_ALONE / 2 {
@@ -4459,7 +4470,7 @@ mod tests {
             }
         }
         let closed_at = game.world.game_time;
-        assert_eq!(closed_at, left + LEFT_ALONE, "a tick per idle tick");
+        assert_eq!(closed_at, left + LEFT_ALONE, "one pass per tick");
         let closing = &game.levels.parked[&extra];
         assert!(closing.closing, "the 300th idle pass queues the save");
         closing.save.flush().unwrap();

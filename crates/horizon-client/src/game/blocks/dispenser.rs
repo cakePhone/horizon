@@ -1313,6 +1313,7 @@ impl Game<'_> {
         let dir = [f64::from(s[0]), f64::from(s[1]), f64::from(s[2])];
         // The 26.4 `shoot_projectile` registry entries: position scale/offset,
         // uncertainty and power per item (ProjectileItem.DispenseConfig).
+        const STANDARD_SCALE: f64 = 0.699_999_988_079_071;
         let (at, uncertainty, power) = match item.as_str() {
             "minecraft:firework_rocket" => (
                 Self::dispense_position(pos, facing, 0.500_009_999_999_747_4, [0.0; 3]),
@@ -1327,12 +1328,12 @@ impl Game<'_> {
             "minecraft:experience_bottle"
             | "minecraft:splash_potion"
             | "minecraft:lingering_potion" => (
-                Self::dispense_position(pos, facing, 0.7, [0.0, 0.1, 0.0]),
+                Self::dispense_position(pos, facing, STANDARD_SCALE, [0.0, 0.1, 0.0]),
                 3.0,
                 1.375,
             ),
             _ => (
-                Self::dispense_position(pos, facing, 0.7, [0.0, 0.1, 0.0]),
+                Self::dispense_position(pos, facing, STANDARD_SCALE, [0.0, 0.1, 0.0]),
                 6.0,
                 1.1,
             ),

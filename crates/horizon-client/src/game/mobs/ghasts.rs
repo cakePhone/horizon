@@ -20,20 +20,93 @@ fn stops_movers(m: &Mob) -> bool {
 }
 
 impl Game<'_> {
+    /// Whether any live collidable mod-declared general entity exists.
+    fn has_collidable_general_entities(&self) -> bool {
+        if let Some(remote) = self.remote.as_ref() {
+            let catalog = super::general::general_type_catalog();
+            return remote
+                .general_entities
+                .shown_iter()
+                .any(|row| row.id > 0 && catalog.collidable(row.type_slot));
+        }
+        self.resident_entities.general.rows.iter().any(|row| {
+            row.id != 0
+                && row.is_collidable()
+                && !self
+                    .persist
+                    .removals
+                    .contains(&super::commands::Target::General(row.id))
+        })
+    }
+    /// Live collidable mod-declared general entities (`Entity.canBeCollidedWith`),
+    /// yielding `(id, root_vehicle, bounds)` from shown remote rows on a remote
+    /// client or resident rows locally/on the server. `root_vehicle` is
+    /// `Some(getRootVehicle)` when the entity rides something.
+    pub(super) fn collidable_general_entities(&self) -> Vec<(u32, Option<u32>, Aabb)> {
+        if let Some(remote) = self.remote.as_ref() {
+            let catalog = super::general::general_type_catalog();
+            return remote
+                .general_entities
+                .shown_iter()
+                .filter(|row| row.id > 0 && catalog.collidable(row.type_slot))
+                .map(|row| {
+                    let (width, height) = catalog.dimensions(row.type_slot);
+                    let half = width / 2.0;
+                    let p = row.position;
+                    let bounds = Aabb::new(
+                        Vec3::new(p[0] - half, p[1], p[2] - half),
+                        Vec3::new(p[0] + half, p[1] + height, p[2] + half),
+                    );
+                    let id = row.id as u32;
+                    let root = remote
+                        .entities
+                        .get(&row.id)
+                        .and_then(|t| t.vehicle)
+                        .map(|_| self.pick_root_vehicle(id));
+                    (id, root, bounds)
+                })
+                .collect();
+        }
+        if self.resident_entities.general.rows.is_empty() {
+            return Vec::new();
+        }
+        use super::entity::Entity as _;
+        self.resident_entities
+            .general
+            .rows
+            .iter()
+            .filter(|row| {
+                row.id != 0
+                    && row.is_collidable()
+                    && !self
+                        .persist
+                        .removals
+                        .contains(&super::commands::Target::General(row.id))
+            })
+            .map(|row| {
+                let root = row.mount.map(|_| self.pick_root_vehicle(row.id));
+                (row.id, root, row.bounds())
+            })
+            .collect()
+    }
     /// Whether any entity stops movers at all (`stand_entity_collisions` would not be empty): a
-    /// boat, a living shulker, a held-still happy ghast.
+    /// boat, a living shulker, a held-still happy ghast, or a collidable mod general entity.
     pub(in crate::game) fn stand_obstacles_exist(&self) -> bool {
-        !self.boats.is_empty() || self.mobs.iter().any(stops_movers)
+        !self.boats.is_empty()
+            || self.mobs.iter().any(stops_movers)
+            || self.has_collidable_general_entities()
     }
     /// Client `EntityGetter.getEntityCollisions` for the player: the
     /// entities that `canBeCollidedWith` it, solid happy ghasts, living
-    /// shulkers (`Shulker.canBeCollidedWith`) and boats
-    /// (`AbstractBoat.canBeCollidedWith`), except the player's own vehicle.
+    /// shulkers (`Shulker.canBeCollidedWith`), boats
+    /// (`AbstractBoat.canBeCollidedWith`), and collidable mod general entities,
+    /// except the player's own vehicle chain.
     pub(super) fn player_entity_collisions(&self) -> Vec<Aabb> {
         let Some(p) = &self.player else {
             return Vec::new();
         };
-        self.mobs
+        let mut boxes: Vec<Aabb> = self
+            .mobs
             .iter()
             .filter(|m| {
                 (m.species() == horizon_client::mobs::Species::HappyGhast
@@ -48,21 +121,32 @@ impl Game<'_> {
                     .filter(|b| Some(b.id) != self.riding)
                     .map(|b| self.client_boat_bounds(b)),
             )
-            .collect()
+            .collect();
+        for (id, _, bounds) in self.collidable_general_entities() {
+            if Some(id) != self.riding && !self.same_camera_vehicle_chain(id) {
+                boxes.push(bounds);
+            }
+        }
+        boxes
     }
     /// `EntityGetter.getEntityCollisions` for a mover that is neither a player nor a
     /// happy ghast (a dropped item, an armor stand, primed TNT, a falling block): the
     /// entities whose `canBeCollidedWith(mover)` is true, the same for all of them. A
-    /// boat always, a living shulker, and a happy ghast only while it is held still
-    /// (`isOnStillTimeout`): a player on its back keeps it still, so an item dropped there
-    /// stays on top. A minecart keeps `Entity`'s false (`AbstractMinecart` overrides only
-    /// `canCollideWith`), so an item falls through it.
+    /// boat always, a living shulker, a collidable mod general entity, and a happy ghast
+    /// only while it is held still (`isOnStillTimeout`): a player on its back keeps it
+    /// still, so an item dropped there stays on top. A minecart keeps `Entity`'s false
+    /// (`AbstractMinecart` overrides only `canCollideWith`), so an item falls through it.
     pub(super) fn item_entity_collisions(&self) -> Vec<Aabb> {
         self.mobs
             .iter()
             .filter(|m| stops_movers(m))
             .map(|m| m.bounds())
             .chain(self.boats.iter().map(|b| self.client_boat_bounds(b)))
+            .chain(
+                self.collidable_general_entities()
+                    .into_iter()
+                    .map(|(_, _, bounds)| bounds),
+            )
             .collect()
     }
     /// Server `EntityGetter.getEntityCollisions` for a guest's move
@@ -93,6 +177,21 @@ impl Game<'_> {
                 .map(|m| m.bounds())
                 .chain(self.boats.iter().map(super::boats::Boat::bounds)),
         );
+        if !self.resident_entities.general.rows.is_empty() {
+            use super::entity::Entity as _;
+            for row in self.resident_entities.general.rows.iter() {
+                if row.id != 0
+                    && row.is_collidable()
+                    && !self
+                        .persist
+                        .removals
+                        .contains(&super::commands::Target::General(row.id))
+                {
+                    ids.push(row.id);
+                    into.push(row.bounds());
+                }
+            }
+        }
     }
     /// [`Self::item_entity_collisions`] for an armor stand, which mobs can ride
     /// (`/ride`): each mob's box comes with the vehicle at the bottom of what it rides,
@@ -110,6 +209,10 @@ impl Game<'_> {
         for b in &self.boats {
             boxes.push(self.client_boat_bounds(b));
             roots.push(None);
+        }
+        for (_, root, bounds) in self.collidable_general_entities() {
+            boxes.push(bounds);
+            roots.push(root);
         }
         horizon_client::entities::ObstacleGrid::with_roots(boxes, roots)
     }
@@ -370,6 +473,131 @@ mod ghastling_hatch_tests {
                 hatched.is_baby(),
                 "hatched ghastling should start as a baby"
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn collidable_general_entities_join_entity_collision_queries() {
+        use crate::game::general::{GeneralRow, general_type_catalog, with_test_general_catalog};
+        use horizon_core::geometry::{Aabb, Vec3};
+
+        let solid_decl = mod_api::__private::GeneralEntityTypeDeclaration {
+            mod_id: "mymod".to_owned(),
+            id: "mymod:chain_collision".to_owned(),
+            width: 0.25,
+            height: 0.375,
+            collidable: true,
+            ..Default::default()
+        };
+        let ghost_decl = mod_api::__private::GeneralEntityTypeDeclaration {
+            mod_id: "mymod".to_owned(),
+            id: "mymod:ghost".to_owned(),
+            width: 0.5,
+            height: 0.5,
+            collidable: false,
+            ..Default::default()
+        };
+
+        with_test_general_catalog(&[solid_decl, ghost_decl], || {
+            let catalog = general_type_catalog();
+            let solid_slot = catalog.slot("mymod:chain_collision").unwrap();
+            let ghost_slot = catalog.slot("mymod:ghost").unwrap();
+            assert!(catalog.collidable(solid_slot));
+            assert!(!catalog.collidable(ghost_slot));
+
+            super::super::native_entity_refs::tests::with_game(|game| {
+                let make_row = |id: u32, type_slot: usize, position: Vec3| GeneralRow {
+                    id,
+                    uuid: [id as i32, 0, 0, 1],
+                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
+                    type_slot,
+                    position,
+                    previous: position,
+                    velocity: Vec3::ZERO,
+                    rotation: [0.0, 0.0],
+                    previous_rotation: [0.0, 0.0],
+                    age: 0,
+                    dimensions_override: None,
+                    render_bounds_override: None,
+                    pickable_override: None,
+                    fall_distance: 0.0,
+                    payload_version: 1,
+                    payload_bytes: Vec::new(),
+                    custom_name: None,
+                    custom_name_visible: false,
+                    mount: None,
+                    vehicle_order: 0,
+                    boarding_cooldown: 0,
+                    attachment_lifetime: Default::default(),
+                    base: Default::default(),
+                };
+
+                assert!(!game.stand_obstacles_exist());
+
+                let solid_pos = Vec3::new(3.0, 65.0, 3.0);
+                let ghost_pos = Vec3::new(5.0, 65.0, 5.0);
+                game.resident_entities
+                    .general
+                    .rows
+                    .push(make_row(501, solid_slot, solid_pos));
+                game.resident_entities
+                    .general
+                    .rows
+                    .push(make_row(502, ghost_slot, ghost_pos));
+
+                let expected = Aabb::new(
+                    Vec3::new(2.875, 65.0, 2.875),
+                    Vec3::new(3.125, 65.375, 3.125),
+                );
+
+                assert!(game.stand_obstacles_exist());
+                assert_eq!(game.player_entity_collisions(), vec![expected]);
+                assert_eq!(game.item_entity_collisions(), vec![expected]);
+
+                let mut guest_boxes = Vec::new();
+                let mut guest_ids = Vec::new();
+                game.guest_entity_collisions(&mut guest_boxes, &mut guest_ids);
+                assert_eq!(guest_boxes, vec![expected]);
+                assert_eq!(guest_ids, vec![501]);
+
+                let mut near = Vec::new();
+                game.stand_entity_collisions()
+                    .near(expected.inflate(Vec3::new(0.5, 0.5, 0.5)), &mut near);
+                assert_eq!(near, vec![expected]);
+
+                // Riding the collidable entity excludes it from the player's own collisions.
+                game.riding = Some(501);
+                assert!(game.player_entity_collisions().is_empty());
+                game.riding = None;
+
+                // Clients build the box from the declared size, so the server may not override it.
+                let solid = game.entity(501).expect("the solid row resolves");
+                assert!(!game.entity_set_dimensions(solid, 2.0, 2.0));
+                assert_eq!(game.item_entity_collisions(), vec![expected]);
+                let ghost = game.entity(502).expect("the ghost row resolves");
+                assert!(game.entity_set_dimensions(ghost, 2.0, 2.0));
+
+                // Nested vehicle chain: cart (600) -> intermediate general (502) ->
+                // collidable general (501) must not block the cart's own movement.
+                let cart = super::super::minecarts::Minecart::new(
+                    600,
+                    super::super::minecarts::CartKind::Rideable,
+                    solid_pos,
+                );
+                game.carts.push(cart);
+                let cart_ref = game.carts[0].clone();
+                assert!(
+                    game.cart_entity_collisions(&cart_ref).contains(&expected),
+                    "unmounted collidable general entity should block a nearby cart"
+                );
+                game.resident_entities.general.rows[1].mount = Some(600);
+                game.resident_entities.general.rows[0].mount = Some(502);
+                assert!(
+                    !game.cart_entity_collisions(&cart_ref).contains(&expected),
+                    "nested collidable passenger must not block its root cart"
+                );
+            });
         });
     }
 }

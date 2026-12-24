@@ -2429,6 +2429,7 @@ fn saved_far_surface_reads_builds_and_water_without_gameplay_chunks() {
         cache: Default::default(),
         details: Vec::new(),
         approximate: false,
+        max_saved_stride: far_lod::SAVED_LOD_STRIDE,
         generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
         bake: None,
         seen: 0,
@@ -7010,11 +7011,38 @@ fn queued_world_metadata_writes_land_in_order_and_flush() {
         tag: tag(n),
         atomic: false,
         remove_after_write: None,
+        set_on_failure: None,
     };
     let mut writes = DatWrites::default();
     writes.write(dat(1)).unwrap();
     writes.write(dat(2)).unwrap();
     writes.flush().unwrap();
+    assert_eq!(super::read_dat(&path), Some(tag(2)));
+}
+
+#[test]
+fn a_durable_metadata_file_replaces_the_old_one_and_tells_when_it_could_not() {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("arrivals.dat");
+    let failed = Arc::new(AtomicBool::new(false));
+    let tag = |n| Tag::compound([("n", Tag::Int(n))]);
+    let dat = |n| LevelDat::durable(path.clone(), tag(n)).set_on_failure(Arc::clone(&failed));
+    let mut writes = DatWrites::default();
+    for n in 1..=2 {
+        writes.write(dat(n)).unwrap();
+        writes.flush().unwrap();
+        assert_eq!(super::read_dat(&path), Some(tag(n)));
+    }
+    let blocker = dir.path().join("arrivals.dat_new");
+    std::fs::create_dir(&blocker).unwrap();
+    writes.write(dat(3)).unwrap();
+    // The next file's success hides the error from the writer's own report.
+    let other = LevelDat::durable(dir.path().join("level.dat"), tag(0));
+    writes.write(other).unwrap();
+    writes.flush().unwrap();
+    assert!(failed.load(Ordering::Acquire));
     assert_eq!(super::read_dat(&path), Some(tag(2)));
 }
 
@@ -7031,6 +7059,7 @@ fn failed_world_metadata_write_stays_failed_until_a_later_write_succeeds() {
         tag: tag(n),
         atomic: false,
         remove_after_write: None,
+        set_on_failure: None,
     };
     let mut writes = DatWrites::default();
     writes.write(dat(1)).unwrap();
@@ -7062,6 +7091,7 @@ fn level_dat_remove_after_write_keeps_legacy_file_on_failure_and_drops_on_succes
             tag: Tag::compound([("n", Tag::Int(n))]),
             atomic: false,
             remove_after_write: None,
+            set_on_failure: None,
         }
         .remove_after_write(legacy.clone())
     };
@@ -7228,6 +7258,64 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
     save.save_entities(vec![((0, 0), vec![cow.clone()])])
         .unwrap();
     assert_eq!(save.try_load_entities(0, 0).unwrap(), vec![cow]);
+}
+
+#[test]
+fn a_save_folder_is_settled_again_once_a_failed_write_has_been_made_good() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let cow = || vec![Tag::compound([("id", Tag::String("minecraft:cow".into()))])];
+    // A folder where the region file belongs.
+    let in_the_way = tmp.path().join("entities/r.0.0.mca");
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    save.save_entities_later(vec![((0, 0), cow())]).unwrap();
+    save.flush().unwrap_err();
+    assert!(!save.settled());
+    std::fs::remove_dir(&in_the_way).unwrap();
+    save.save_entities_later(vec![((1, 0), cow())]).unwrap();
+    let _ = save.flush();
+    assert!(!save.settled(), "the first chunk is still not written");
+    save.save_entities_later(vec![((0, 0), cow())]).unwrap();
+    let _ = save.flush();
+    assert!(save.settled());
+    let opened = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    assert_eq!(opened.try_load_entities(0, 0).unwrap(), cow());
+}
+
+#[test]
+fn a_save_folder_is_not_settled_while_a_replacement_is_registered_but_not_submitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let register = |n| {
+        let root = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                (
+                    "Entities",
+                    Tag::List(vec![Tag::compound([("n", Tag::Int(n))])]),
+                ),
+            ]),
+        };
+        let record = Record::Tag(Arc::new(root));
+        save.register_fenced_with_poi_and_callbacks(
+            Folder::Entities,
+            vec![((0, 0), record, None)],
+            Vec::new(),
+            None,
+        )
+        .unwrap()
+    };
+    let (first, second) = (register(1), register(2));
+    save.submit(first).unwrap();
+    save.flush().unwrap();
+    assert!(!save.settled(), "neither is on the disk");
+    save.submit(second).unwrap();
+    save.flush().unwrap();
+    assert!(save.settled());
+    let opened = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let saved = opened.try_load_entities(0, 0).unwrap();
+    assert_eq!(saved, [Tag::compound([("n", Tag::Int(2))])]);
 }
 
 #[test]

@@ -835,17 +835,12 @@ pub(super) fn needs_material_maps(manifest: &Manifest) -> bool {
 }
 
 /// Why the game doesn't draw a pack the check may still pass: `[frame] primaries = "bt2020"`
-/// isn't served yet (#14584), and neither is `[motion]`. Serving `"bt2020"` must also keep HDR's
-/// Color Boost (`gfx::hdr::gamut`) off for that pack: it stretches BT.709 colours, and a BT.2020
-/// pack's are already where it meant them.
+/// isn't served yet (#14584). Serving `"bt2020"` must also keep HDR's Color Boost
+/// (`gfx::hdr::gamut`) off for that pack: it stretches BT.709 colours, and a BT.2020 pack's are
+/// already where it meant them.
 fn not_drawn(m: &Manifest) -> Option<&'static str> {
-    if m.primaries == Primaries::Bt2020 {
-        return Some(
-            "[frame] primaries = \"bt2020\" isn't served yet: leave it out, or set \"bt709\"",
-        );
-    }
-    m.motion.is_some().then_some(
-        "[motion] needs a later Horizon: this one checks the motion guide but doesn't draw it",
+    (m.primaries == Primaries::Bt2020).then_some(
+        "[frame] primaries = \"bt2020\" isn't served yet: leave it out, or set \"bt709\"",
     )
 }
 
@@ -1125,8 +1120,7 @@ mod tests {
             why.contains("primaries = \"bt2020\" isn't served yet"),
             "{why}"
         );
-        let why = not_drawn(&manifest("[motion]\n")).unwrap();
-        assert!(why.contains("[motion] needs a later Horizon"), "{why}");
+        assert_eq!(not_drawn(&manifest("[motion]\n")), None);
         let kept =
             "[[resource]]\nname = \"cache\"\nbuffer = 64\nelement = \"u32\"\nkeep = \"view\"\n";
         assert_eq!(not_drawn(&manifest(kept)), None);

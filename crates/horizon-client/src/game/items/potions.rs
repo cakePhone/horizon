@@ -3173,11 +3173,18 @@ impl Game<'_> {
                 hits.push((i, 1.0 - d2.sqrt() / 4.0, inverted));
             }
         }
-        let attack = self.attack_made_by(owner.entity);
-        self.for_each_player_meeting(reach, |g| {
-            g.with_attack(attack.clone(), |g| {
+        // The thrower's attack, for each player's own turn. A potion that lands in its own tick
+        // has none around it; one nobody threw goes on in what is there, which names the potion.
+        let attack = match owner.entity {
+            0 => None,
+            id if self.combat.attack().attacker == id => Some(self.current_attack()),
+            id => Some(self.attack_of(id)),
+        };
+        self.for_each_player_meeting(reach, |g| match &attack {
+            Some(attack) => g.with_attack(attack.clone(), |g| {
                 g.splash_on_player(&effects, at, age, owner, duration_scale)
-            })
+            }),
+            None => g.splash_on_player(&effects, at, age, owner, duration_scale),
         });
         for (i, intensity, inverted) in hits {
             for e in &effects {

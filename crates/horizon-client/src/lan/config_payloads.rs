@@ -308,15 +308,18 @@ pub(super) fn payload_disconnect(c: &mut impl ConfigSink, error: String) -> Stri
     c.disconnect(reason);
     error
 }
-/// [`payload_disconnect`] for a failed `horizon:payloads` negotiation: the reason names this
-/// build and the client's when they differ (crate::build_mismatch).
+/// [`payload_disconnect`] for a failed `horizon:payloads` negotiation: the reason names the mod
+/// one end lacks, or this build and the client's when they differ (crate::build_mismatch).
 pub(super) fn negotiation_disconnect(
     c: &mut impl ConfigSink,
+    negotiation: &payload_negotiation::Negotiation,
     error: payload_negotiation::Error,
 ) -> String {
+    let mods = mod_api::__private::loaded_mods();
+    let text = crate::build_mismatch::missing_mod(negotiation, &error, true, mods.iter());
     let error = error.to_string();
     let this = crate::build_mismatch::this_build();
-    match crate::build_mismatch::refusal(Some(&this), c.client_build(), &error) {
+    match text.or_else(|| crate::build_mismatch::refusal(Some(&this), c.client_build(), &error)) {
         Some(text) => {
             c.disconnect(super::data::component_nbt(&text.component()));
             text.plain()
@@ -347,7 +350,7 @@ pub(super) fn receive_configuration(
     {
         let result = payload_negotiation::Control::decode(&payload.data)
             .and_then(|control| negotiation.receive(control));
-        let reply = result.map_err(|e| negotiation_disconnect(c, e))?;
+        let reply = result.map_err(|e| negotiation_disconnect(c, negotiation, e))?;
         if let Some(reply) = reply {
             send_payload_control(c, reply)?;
         }

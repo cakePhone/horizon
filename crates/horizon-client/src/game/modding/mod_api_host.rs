@@ -1,5 +1,6 @@
 use super::Game;
 use super::api_values::{TryIntoApi, TryIntoEngine};
+use horizon_client::health::HitWrite;
 use mod_api::{AttachmentAccess, BlockPos, Direction};
 use {
     horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, attachment_compound},
@@ -941,11 +942,118 @@ impl mod_api::HitHost for super::native_hooks::HitLevel<'_> {
         self.living_party(mod_api::LivingParty::Causing)
             .map(|_| mod_api::LivingView::new(self, mod_api::LivingParty::Causing))
     }
+    fn entity_push(&mut self, entity: mod_api::EntityRef, delta: [f64; 3]) -> bool {
+        self.queue_write(
+            self.names(entity) && delta.iter().all(|v| v.is_finite()),
+            || HitWrite::Push { entity, delta },
+        )
+    }
+    fn entity_set_velocity(&mut self, entity: mod_api::EntityRef, velocity: [f64; 3]) -> bool {
+        self.queue_write(
+            self.names(entity) && velocity.iter().all(|v| v.is_finite()),
+            || HitWrite::SetVelocity { entity, velocity },
+        )
+    }
+    fn entity_set_invulnerable_time(&mut self, entity: mod_api::EntityRef, ticks: i32) -> bool {
+        self.queue_write(self.names(entity), || HitWrite::SetInvulnerableTime {
+            entity,
+            ticks,
+        })
+    }
+    fn living_add_effect(
+        &mut self,
+        living: mod_api::LivingRef,
+        effect: &mod_api::ActiveEffect,
+    ) -> bool {
+        self.queue_write(self.names(living.entity()) && effect.duration >= -1, || {
+            HitWrite::AddEffect {
+                living,
+                effect: effect.clone(),
+            }
+        })
+    }
+    fn living_remove_effect(
+        &mut self,
+        living: mod_api::LivingRef,
+        effect: mod_api::EffectKey,
+    ) -> bool {
+        self.queue_write(self.names(living.entity()), || HitWrite::RemoveEffect {
+            living,
+            effect,
+        })
+    }
+    fn level_play_sound(
+        &mut self,
+        sound: &str,
+        at: [f64; 3],
+        source: mod_api::SoundSource,
+        volume: f32,
+        pitch: f32,
+    ) -> bool {
+        let ok = super::native_hooks::mod_sound_ok(sound, at, source.index(), volume, pitch);
+        self.queue_write(ok, || HitWrite::PlaySound {
+            sound: sound.to_owned(),
+            at,
+            source,
+            volume,
+            pitch,
+        })
+    }
+    fn level_send_particles(
+        &mut self,
+        options: &mod_api::ParticleOptions,
+        state: Option<mod_api::BlockState>,
+        at: [f64; 3],
+        spread: [f64; 3],
+        speed: f64,
+        count: i32,
+    ) -> bool {
+        let Some(items) = self.0.tags() else {
+            return false;
+        };
+        let (Ok(options), Ok(state)) = (options.try_into_engine(items), state.try_into_engine(&()))
+        else {
+            return false;
+        };
+        let registry = self.0.registry();
+        let ok = super::native_hooks::mod_particles_ok(
+            &options,
+            state,
+            |id| registry.state(id).is_some(),
+            at,
+            spread,
+            speed,
+        );
+        self.queue_write(ok, || HitWrite::SendParticles {
+            options: Box::new(options),
+            state,
+            at,
+            spread,
+            speed,
+            count,
+        })
+    }
+}
+
+impl super::native_hooks::HitLevel<'_> {
+    /// Whether `entity` is a handle of the world this hit is in.
+    fn names(&self, entity: mod_api::EntityRef) -> bool {
+        self.0.epoch() == Some(entity.epoch())
+    }
+    fn queue_write(&self, ok: bool, write: impl FnOnce() -> HitWrite) -> bool {
+        if ok {
+            self.0.queue_hit_write(write());
+        }
+        ok
+    }
 }
 
 impl mod_api::LevelRandomHost for super::native_hooks::HitLevel<'_> {
     fn hit_host(&self) -> Option<&dyn mod_api::HitHost> {
         Some(self)
+    }
+    fn hit_host_mut(&mut self) -> Option<&mut dyn mod_api::HitHost> {
+        self.0.hit_writable().then_some(self)
     }
     fn is_client_side(&self) -> bool {
         self.0.client_side()

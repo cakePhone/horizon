@@ -1468,6 +1468,7 @@
   "The launcher goes down when the game starts, and comes back when it closes.": "The launcher goes down when the game starts, and comes back when it closes.",
   "The launcher hides when the game starts, and comes back when it closes.": "The launcher hides when the game starts, and comes back when it closes.",
   "The launcher stays open while you play.": "The launcher stays open while you play.",
+  "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.": "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.",
   "The launcher's first sky": "The launcher's first sky",
   "The launcher's look is back to how Horizon ships": "The launcher's look is back to how Horizon ships",
   "The launcher's look is reset for now, but it could not be saved": "The launcher's look is reset for now, but it could not be saved",
@@ -1759,6 +1760,7 @@
   "magic": "magic",
   "management": "management",
   "minigame": "minigame",
+  "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.": "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.",
   "macOS didn't let the launcher read your saved sign-in, which can happen after a launcher update. Try again, enter the password that unlocks your Mac (not your Microsoft password) and choose Always Allow. Or sign in with Microsoft again.": "macOS didn't let the launcher read your saved sign-in, which can happen after a launcher update. Try again, enter the password that unlocks your Mac (not your Microsoft password) and choose Always Allow. Or sign in with Microsoft again.",
   "missing SDK assets for build {commit}: {archives}": "missing SDK assets for build {commit}: {archives}",
   "missing SDK assets: {archives}": "missing SDK assets: {archives}",
@@ -2124,5 +2126,13 @@
   "Go back": "Go back",
   "Update this instance, or ask its author for an update made for this game.": "Update this instance, or ask its author for an update made for this game.",
   "The next build tries it, and switches it off if that fails.": "The next build tries it, and switches it off if that fails.",
-  "The game closed unexpectedly: {error}. Its log may say more.": "The game closed unexpectedly: {error}. Its log may say more."
+  "The game closed unexpectedly: {error}. Its log may say more.": "The game closed unexpectedly: {error}. Its log may say more.",
+  "Open the router port by itself": "Open the router port by itself",
+  "When the server runs, ask your router to forward its port (PCP, NAT-PMP or UPnP), keep it open while the server runs and close it when the server stops or this launcher closes. Off by default; not every router answers.": "When the server runs, ask your router to forward its port (PCP, NAT-PMP or UPnP), keep it open while the server runs and close it when the server stops or this launcher closes. Off by default; not every router answers.",
+  "Friends outside can join at {address} (opened on your router with {method}).": "Friends outside can join at {address} (opened on your router with {method}).",
+  "Opened on your router with {method}: friends outside join your public address on port {port}.": "Opened on your router with {method}: friends outside join your public address on port {port}.",
+  "Your router did not open the port: {reason}": "Your router did not open the port: {reason}",
+  "Asking your router to open the port…": "Asking your router to open the port…",
+  "The port is opened once the server runs.": "The port is opened once the server runs.",
+  "This computer has no private network address, so there is no router to ask.": "This computer has no private network address, so there is no router to ask."
 }

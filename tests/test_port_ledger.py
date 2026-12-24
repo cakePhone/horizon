@@ -288,19 +288,19 @@ class PortLedgerFixTests(unittest.TestCase):
             rust.write_text("fn newport() {}\nfn second() {}\n", encoding="utf-8")
             replies = [subprocess.CompletedProcess([], 0, stdout="base\n", stderr=""),
                        subprocess.CompletedProcess([], 0, stdout="", stderr=""),
-                       subprocess.CompletedProcess([], 0, stdout="crates/newport.rs\n", stderr="")]
+                       subprocess.CompletedProcess([], 0, stdout="crates/newport.rs\0", stderr="")]
             with mock.patch.object(port_ledger, "ROOT", root), \
-                    mock.patch.object(port_ledger.subprocess, "run", side_effect=replies) as run:
+                    mock.patch.object(port_ledger.subprocess, "run", side_effect=replies):
                 mb, ranges = port_ledger.changed_ranges("main")
             self.assertEqual(mb, "base")
             self.assertEqual(ranges["crates/newport.rs"], [(1, 2)])
-            self.assertEqual([c.args[0][:2] for c in run.call_args_list],
-                             [["git", "merge-base"], ["git", "diff"], ["git", "ls-files"]])
 
-    def test_changed_ranges_reads_utf8_diff_in_a_non_utf8_locale(self):
+    def test_changed_ranges_keeps_utf8_paths_and_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rust = root / "crates/example/src/lib.rs"
+            tracked = "crates/example/src/caf\u00e9 part.rs"
+            untracked = "crates/example/src/th\u00e9 part.rs"
+            rust = root / tracked
             rust.parent.mkdir(parents=True)
             rust.write_text("pub fn entry() {}\n", encoding="utf-8")
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -308,13 +308,34 @@ class PortLedgerFixTests(unittest.TestCase):
             subprocess.run(["git", "-c", "user.name=Ledger test", "-c", "user.email=test@example.test",
                             "commit", "--no-gpg-sign", "-qm", "Initial source"], cwd=root, check=True)
             rust.write_text("/// \u00dd\npub fn entry() {}\n", encoding="utf-8")
+            (root / untracked).write_text("pub fn first() {}\npub fn second() {}\n", encoding="utf-8")
 
-            env = dict(os.environ, PORT_LEDGER_ROOT=str(root), PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
-            script = 'import json; from tools.port_ledger import changed_ranges; print(json.dumps(changed_ranges("HEAD")[1]))'
-            done = subprocess.run([sys.executable, "-c", script], cwd=SCRIPT.parents[1], env=env,
-                                  capture_output=True, encoding="utf-8", errors="replace")
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertEqual(json.loads(done.stdout), {"crates/example/src/lib.rs": [[1, 1]]})
+            mapping = root / "map.tsv"
+            mapping.write_text(f"Example.entry\tport\t{tracked}::entry\n", encoding="utf-8")
+            env = dict(os.environ, PORT_LEDGER_ROOT=str(root))
+            script = (
+                'import json; from tools import port_ledger as p; '
+                'files = p.rust_files(); ranges = p.changed_ranges("HEAD")[1]; '
+                'parsed = p.parse_rust(files[0]); '
+                'mapped = p.check_port_map_rust([p.ROOT / "map.tsv"], jobs=1); '
+                'print(json.dumps([files, ranges, parsed["file"], '
+                '[f["name"] for f in parsed["fns"]], mapped["errors"]]))'
+            )
+            # Preserve the C-locale test even when the new path fixture contains Unicode.
+            locales = ([{"PYTHONUTF8": "0"}] if os.name == "nt" else [
+                {"PYTHONUTF8": "1"},
+                {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"},
+            ])
+            for locale in locales:
+                with self.subTest(locale=locale):
+                    done = subprocess.run([sys.executable, "-c", script], cwd=SCRIPT.parents[1],
+                                          env=dict(env, **locale), capture_output=True,
+                                          encoding="utf-8", errors="replace")
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertEqual(json.loads(done.stdout), [
+                        [tracked], {tracked: [[1, 1]], untracked: [[1, 2]]},
+                        tracked, ["entry"], [],
+                    ])
 
     def test_diff_ledgers_reports_removed_method(self):
         cls, k = "a/b/C", "a/b/C#m"

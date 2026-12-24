@@ -2645,10 +2645,11 @@ def main():
     elif args.changed or args.changed_files:
         if args.changed_files:
             try:
-                text = Path(args.changed_files).read_text(encoding="utf-8")
+                text = Path(args.changed_files).read_text(encoding="utf-8-sig")
             except (OSError, UnicodeDecodeError) as error:
                 parser.error(f"cannot read changed-files path {args.changed_files}: {error}")
-            changed, since = set(text.split("\n")) - {""}, ""
+            changed = {path.replace(os.sep, "/") for path in text.split("\n") if path}
+            since = ""
         else:
             changed, since = changed_files(args.changed), f" since the merge base with {args.changed}"
         if changed is None:

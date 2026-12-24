@@ -44,7 +44,7 @@ the game's own types, such as `Game` and its fields, and these change between bu
 
 | Field | Value |
 | --- | --- |
-| `game` | The Minecraft version, `"26.3"`. |
+| `game` | The Minecraft version, `"26.4.1"`. |
 | `horizon` | The game build: the exact Horizon commit, 40 lowercase hex characters. |
 | `mixins` | The exact commit of the [horizon-mixins](https://github.com/horizon-rust/horizon-mixins) tool, which applies `[[native.mixin]]` rows; 40 lowercase hex characters. |
 

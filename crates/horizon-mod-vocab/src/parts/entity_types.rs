@@ -100,6 +100,9 @@ pub struct GeneralEntityTypeDeclaration {
     /// Whether the player crosshair may pick instances of this type
     /// (`Entity.isPickable`), off by default.
     pub pickable: bool,
+    /// Whether instances of this type block moving entities
+    /// (`Entity.canBeCollidedWith`), off by default.
+    pub collidable: bool,
 }
 
 /// A placeholder to build a declaration from: empty ids, a miscellaneous type that saves, vanilla's
@@ -120,6 +123,7 @@ impl Default for GeneralEntityTypeDeclaration {
             required_features: Vec::new(),
             push_reaction: crate::PushReaction::PushPull,
             pickable: false,
+            collidable: false,
         }
     }
 }
@@ -191,4 +195,18 @@ pub trait GeneralTypesRegistrar {
         path: &str,
         pickable: bool,
     ) -> Result<(), GeneralEntityRegistrationError>;
+
+    /// Opt a previously declared general entity type into solid entity
+    /// collision (`Entity.canBeCollidedWith`, off by default). Refuses with
+    /// `Frozen` outside registration or `InvalidId` if `path` does not name a
+    /// type declared by this mod. A collidable type keeps its declared size:
+    /// `entity_set_dimensions` refuses its instances.
+    fn set_general_entity_collidable(
+        &mut self,
+        path: &str,
+        collidable: bool,
+    ) -> Result<(), GeneralEntityRegistrationError> {
+        let _ = (path, collidable);
+        Err(GeneralEntityRegistrationError::InvalidId)
+    }
 }

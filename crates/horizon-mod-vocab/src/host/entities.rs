@@ -1553,7 +1553,7 @@ pub trait EntitiesBackendMut {
     /// centered horizontally on its feet, overriding its declared type dimensions. Non-finite or
     /// negative values are refused. Overrides are session-only: they are not saved and revert to
     /// the declared dimensions on reload. False for any other entity kind, a stale handle, or on
-    /// a client.
+    /// a client. Also false for a collidable type: clients build its box from the declared size.
     #[access(WorldOnly)]
     fn entity_set_dimensions(&mut self, entity: EntityRef, width: f64, height: f64) -> bool;
     /// Side: server.

@@ -172,9 +172,12 @@ impl Game<'_> {
         };
         // Client-only: a mod may replace or hide the bar vanilla just chose.
         self.native_item_bar(stack, &mut bar);
+        // Client-only: a mod may change, recolour or hide the count vanilla is about to draw.
+        let (count_text, count_color) = self.item_count_text(stack, count_text);
         let decorations = hud_overlays::ItemDecorations {
             count: stack.count,
             count_text,
+            count_color,
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };

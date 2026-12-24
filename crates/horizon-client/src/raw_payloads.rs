@@ -45,7 +45,9 @@ use horizon_protocol::{
     packets::custom_payload::{PayloadCodecs, PayloadFlow, PayloadProtocol as CodecProtocol},
     payload_negotiation::{self as negotiation, Flow, Manifest, Phase, RegistrationPhase},
 };
-use mod_api::__private::game::{PayloadReceiver, Payloads, installed_payloads};
+use mod_api::__private::game::{
+    PayloadReceiver, Payloads, asked_player_exhaustion, installed_payloads,
+};
 use mod_api::{PayloadDirection, PayloadId, PayloadProtocol, PayloadSendError};
 use std::{
     collections::HashMap,
@@ -94,9 +96,10 @@ pub struct Local {
     )>,
 }
 impl Local {
-    /// Capture only enabled declarations, then the engine's own (`engine`), which every
-    /// installation offers. Client setup refuses missing client callbacks; dedicated servers
-    /// do not require callbacks that they cannot receive.
+    /// Capture only enabled declarations, then the engine's own (`engine`). A client offers
+    /// exhaustion sync only when a loaded mod asked for the value; a server always offers it.
+    /// Client setup refuses missing client callbacks; dedicated servers do not require
+    /// callbacks that they cannot receive.
     pub fn capture(side: Side) -> Result<Arc<Self>, String> {
         let registry = installed_payloads();
         if side == Side::Client
@@ -134,7 +137,10 @@ impl Local {
                 )
                 .map_err(|error| error.to_string())?;
         }
-        engine::register(&mut manifest).map_err(|error| error.to_string())?;
+        // A server always offers exhaustion sync so a client-only HUD mod can receive it.
+        // A client offers it only when a loaded mod asked for the value.
+        let offer_exhaustion = side == Side::Server || asked_player_exhaustion();
+        engine::register(&mut manifest, offer_exhaustion).map_err(|error| error.to_string())?;
         let manifest = manifest.finish().map_err(|error| error.to_string())?;
         // Raw channels are a server's plugin-channel policy: a client sends none.
         let raw: HashMap<_, _> = match (side, &registry) {

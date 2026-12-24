@@ -25,10 +25,12 @@ use horizon_core::geometry::Vec3;
 use std::io::{Read, Write};
 
 /// The layout of the file. A build writes `FORMAT` and reads `LEGACY_FORMAT..=FORMAT`.
-pub const FORMAT: u32 = 9;
+pub const FORMAT: u32 = 10;
 const LEGACY_FORMAT: u32 = 7;
 /// Added the fight and its participants; the last format without effects in a status.
 const FIGHT_FORMAT: u32 = 8;
+/// Added effects in a status; the last format with Riptide levels in launches.
+const EFFECTS_FORMAT: u32 = 9;
 
 const MAGIC: &[u8; 8] = b"HZACWIN\0";
 
@@ -46,7 +48,7 @@ pub enum Op {
     Used(i32),
     BlockUsed(i32),
     Judged(i32, Option<(f32, bool)>),
-    Launched(u8, bool),
+    Launched(f64, bool),
     Released,
     Changed(u64, Change),
     Wore(Worn),
@@ -81,7 +83,7 @@ impl Op {
             Self::Used(sequence) => record.used(*sequence),
             Self::BlockUsed(sequence) => record.block_used(*sequence),
             Self::Judged(sequence, slowed) => record.judged(*sequence, *slowed),
-            Self::Launched(level, lift) => record.launched(*level, *lift),
+            Self::Launched(strength, lift) => record.launched(*strength, *lift),
             Self::Released => record.released(),
             Self::Changed(tick, change) => record.changed(*tick, *change),
             Self::Wore(worn) => record.wore(worn.clone()),
@@ -159,9 +161,9 @@ impl Op {
             }
             Self::Clear => w.u8(12),
             Self::Lost => w.u8(13),
-            Self::Launched(level, lift) => {
+            Self::Launched(strength, lift) => {
                 w.u8(14);
-                w.u8(*level);
+                w.f64(*strength);
                 w.bool(*lift);
             }
             Self::Released => w.u8(15),
@@ -205,7 +207,14 @@ impl Op {
             11 => Self::Teleported(r.three()?, r.bool()?, r.opt(R::bool)?),
             12 => Self::Clear,
             13 => Self::Lost,
-            14 => Self::Launched(r.u8()?, r.bool()?),
+            14 => {
+                let strength = if r.launch_strength() {
+                    r.f64()?
+                } else {
+                    super::launch::stock_strength(r.u8()?)
+                };
+                Self::Launched(strength, r.bool()?)
+            }
             15 => Self::Released,
             16 => Self::Judged(r.i32()?, r.opt(|r| Ok((r.f32()?, r.bool()?)))?),
             17 => Self::Lag(super::LagCredit {
@@ -1072,6 +1081,8 @@ pub struct Window {
     pub steps: Vec<u8>,
     /// Read from a format 7 or 8 file: its statuses carry no effects, and it is written as 8.
     pub legacy_status: bool,
+    /// Read from a format 7..9 file: its launches carry stock Riptide levels, not strengths.
+    pub legacy_launch: bool,
 }
 
 impl Window {
@@ -1081,6 +1092,8 @@ impl Window {
         w.0.extend_from_slice(MAGIC);
         w.u32(if self.legacy_status {
             FIGHT_FORMAT
+        } else if self.legacy_launch {
+            EFFECTS_FORMAT
         } else {
             FORMAT
         });
@@ -1142,7 +1155,8 @@ impl Window {
         gz.finish()
     }
 
-    /// A file's bytes read back. Supports formats v7 and v8 (legacy) and v9 (current).
+    /// A file's bytes read back. Supports formats v7 and v8 (legacy), v9 (launch levels), and
+    /// v10 (current).
     pub fn from_bytes(file: &[u8]) -> Result<Self> {
         let mut bytes = Vec::new();
         flate2::read::GzDecoder::new(file)
@@ -1239,18 +1253,25 @@ impl Window {
                 changes,
             },
             steps,
-            legacy_status: format < FORMAT,
+            legacy_status: format < EFFECTS_FORMAT,
+            legacy_launch: format < FORMAT,
         })
     }
 
     /// The steps, their attributes read onto `template` (a new body's).
     pub fn steps(&self, template: &codec::Attributes) -> Result<Vec<Step>> {
-        get_steps(&mut R::of(&self.steps, self.legacy_status), template)
+        get_steps(
+            &mut R::of(&self.steps, self.legacy_status).with_legacy_launch(self.legacy_launch),
+            template,
+        )
     }
 
     /// The full timeline (movement steps, combat events, and nearby combatant snapshots).
     pub fn timeline(&self, template: &codec::Attributes) -> Result<Timeline> {
-        get_timeline(&mut R::of(&self.steps, self.legacy_status), template)
+        get_timeline(
+            &mut R::of(&self.steps, self.legacy_status).with_legacy_launch(self.legacy_launch),
+            template,
+        )
     }
 }
 
@@ -1413,14 +1434,14 @@ pub fn play(
     let template = scene.body(Vec3::ZERO);
     let steps = window.steps(&template.attributes)?;
     let mut record = codec::get_record(
-        &mut R::of(&k.record, window.legacy_status),
+        &mut R::of(&k.record, window.legacy_status).with_legacy_launch(window.legacy_launch),
         &template.attributes,
     )?;
     let mut server = scene.body(Vec3::ZERO);
     codec::get_body(&mut R::of(&k.server, window.legacy_status), &mut server)?;
     let mut replay = match &k.replay {
         Some(bytes) => Some(Box::new(codec::get_replay(
-            &mut R::of(bytes, window.legacy_status),
+            &mut R::of(bytes, window.legacy_status).with_legacy_launch(window.legacy_launch),
             scene.body(Vec3::ZERO),
         )?)),
         None => None,

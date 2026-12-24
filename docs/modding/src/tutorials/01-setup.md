@@ -34,7 +34,7 @@ Mods live in and beside that folder:
 | `horizon-native-mods/` | Native mods (`.hmod` files with Rust source), built by the launcher for that instance |
 | `horizon-mods.txt` | Which mods are on: a line `mod.<id>:true` per enabled mod |
 
-A fresh install has no mods folder and plays exactly like vanilla 26.3. Mods are off until you install and
+A fresh install has no mods folder and plays exactly like vanilla 26.4.1. Mods are off until you install and
 turn them on. For the full rules see [Installing and using mods](../start/installing.md).
 
 ## 3. Pick your mod kind

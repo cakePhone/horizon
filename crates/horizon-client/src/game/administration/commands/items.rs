@@ -3568,9 +3568,12 @@ mod registered_slot_source_preservation_tests {
             commands.push(format!(
                 "item {mode} block 0 100 0 parity:this with diamond"
             ));
-            commands.push(format!(
-                "item {mode} block 0 100 0 container.0 from block 0 100 0 parity:this"
-            ));
+            // `override` takes no source as empty stacks: below.
+            if mode != "override" {
+                commands.push(format!(
+                    "item {mode} block 0 100 0 container.0 from block 0 100 0 parity:this"
+                ));
+            }
         }
         for command in commands {
             let dispatcher = horizon_client::command::vanilla::game_dispatcher();
@@ -3593,6 +3596,15 @@ mod registered_slot_source_preservation_tests {
             assert_eq!(game.player.is_some(), player_was_present);
             assert_eq!(game.world.game_time, clock);
         }
+        // `ItemCommands.getItems` (26.4) lets `override` go on without a source stack, and
+        // `overrideItemProvider` then hands out empty ones: the slot is cleared.
+        assert!(game.run_command("execute if items block 0 100 0 container.0 *"));
+        assert!(
+            game.run_command(
+                "item override block 0 100 0 container.0 from block 0 100 0 parity:this"
+            )
+        );
+        assert!(!game.run_command("execute if items block 0 100 0 container.0 *"));
     }
 
     /// SlotSources.CODEC is a holder codec: a quoted id is the same reference

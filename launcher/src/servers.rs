@@ -1233,6 +1233,32 @@ pub fn config(dir: &Path) -> Option<Value> {
     serde_json::from_str(out.trim()).ok()
 }
 
+/// The port the running server in `dir` was started with: `horizon-server` writes server.properties
+/// before every start, while server.toml may already hold the next start's port. None when it can't
+/// be read, or names only this computer: behind `[proxy]` that is the game's own port, not the one
+/// players join.
+pub fn started_port(dir: &Path) -> Option<u16> {
+    let text = fs::read_to_string(dir.join("server.properties")).ok()?;
+    let value = |key: &str| {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim())
+    };
+    if value("server-ip").is_some_and(|ip| ip.starts_with("127.")) {
+        return None;
+    }
+    value("server-port")?.parse().ok().filter(|p| *p != 0)
+}
+
+/// Whether the running server in `dir`, found on `port` a while (`held`) ago, may still listen on
+/// it: false only when it started again since and is known to have been started with another one.
+/// server.properties edited by hand under a running server says nothing about its port.
+pub fn may_listen_on(dir: &Path, port: u16, status: &Status, held: Duration) -> bool {
+    let same_run = status.uptime.is_some_and(|up| up >= held.as_secs());
+    same_run || started_port(dir).is_none_or(|started| started == port)
+}
+
 /// What `config set` did: the settings applied now, and those waiting for a restart.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Applied {
@@ -1474,6 +1500,20 @@ impl Status {
             phase: "stopped".into(),
             ..Self::default()
         }
+    }
+
+    /// Whether the server started between `before` (none: not seen yet) and this answer: it runs
+    /// now and did not then, or it runs again, with a younger engine or another crash behind it.
+    pub fn started_since(&self, before: Option<&Self>) -> bool {
+        self.phase == "running"
+            && before.is_none_or(|old| {
+                old.phase != "running"
+                    || old
+                        .uptime
+                        .zip(self.uptime)
+                        .is_some_and(|(before, after)| after < before)
+                    || self.crashes > old.crashes
+            })
     }
 
     pub fn parse(v: &Value) -> Self {

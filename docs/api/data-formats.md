@@ -17,9 +17,9 @@ and worlds. Each entry names its version field, its documentation and its level 
 | Server settings | `server.toml` | its keys | stable | [server-reference.md](server-reference.md) |
 | Control endpoints | the game's socket file (TCP form), `.horizon/api.json` | none | preview | [agent-control.md](agent-control.md), [server-reference.md](server-reference.md) |
 | Release checksums | `SHA256SUMS`, `SHA256SUMS.sig` on releases since signing began (#1011) | the signed text names the tag | stable | [security.md](../security.md) |
-| Worlds | the world folder | vanilla 26.3's (`DataVersion`) | vanilla's | [world-data.md](../world-data.md) |
+| Worlds | the world folder | vanilla 26.4.1's (`DataVersion`) | vanilla's | [world-data.md](../world-data.md) |
 
-Worlds are vanilla's format, so any tool that reads a 26.3 world reads a Horizon world; Horizon adds itself to
+Worlds are vanilla's format, so any tool that reads a 26.4.1 world reads a Horizon world; Horizon adds itself to
 `level.dat`'s `ServerBrands` as vanilla's server does.
 
 ## Rules for every format

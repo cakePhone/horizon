@@ -98,7 +98,7 @@ host a runner with their own Minecraft) is a poll, not a rule on this page.
 
 ## Mojang republished the version
 
-The hourly `mojang republish` workflow opens an issue "Mojang republished 26.3: <hash>" when Mojang changes the
+The hourly `mojang republish` workflow opens an issue "Mojang republished 26.4.1: <hash>" when Mojang changes the
 version file the game is pinned to. If its text says the jars are unchanged, a pull request that pastes the snippet
 from the issue into `research-lock.json` fixes it. New players can't prepare the game until a Nightly with that fix
 is out, so label that pull request `release-now` (or ask the council to) once it merged.

@@ -1728,6 +1728,14 @@ pub(crate) fn effects_from_blocks(
             // below still uses the movements captured before that hurt.
             hurt_teleports(m, w, events);
         }
+        // BrittleIceBlock.shouldEntityIncreaseCracking for a mob: not one of
+        // the tagged kinds, and only with mob griefing.
+        if name == "minecraft:brittle_ice"
+            && !w.entity_type_is("minecraft:does_not_break_brittle_ice", &m.kind.id)
+            && w.can_grief(m.id)
+        {
+            events.push(MobEvent::StepBrittleIce { pos: [x, y, z] });
+        }
         // TurtleEggBlock.stepOn: a mob never steps carefully, so an egg under
         // it breaks one time in a hundred (`destroyEgg`), unless it is a turtle
         // or a bat or mob griefing is off (`canDestroyEgg`); the roll is the

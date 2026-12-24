@@ -165,6 +165,11 @@ pub enum FallEvent {
         state: BlockStateId,
     },
     Statistic(i32),
+    /// `BrittleIceBlock.stepOn` by the server's player: the level cracks the
+    /// ice at `position`.
+    BrittleIceStep {
+        position: BlockPos,
+    },
     /// `Player.causeFallDamage` returned early for a player who may fly: the
     /// fall's distance and damage multiplier (`PlayerFlyableFallEvent`).
     FlyableFall {
@@ -241,6 +246,7 @@ impl FallEvent {
             ),
             Self::HitGround { position, state } => format!("hit {} {}", v(position), state.0),
             Self::Statistic(n) => format!("stat {n}"),
+            Self::BrittleIceStep { position } => format!("brittle ice step {position:?}"),
             Self::FlyableFall {
                 distance,
                 multiplier,
@@ -413,8 +419,11 @@ impl FallDamageWorld for MotionWorld<'_, '_, '_> {
     type State = BlockStateId;
     fn fall_distance_multiplier(&mut self) -> Result<f32> {
         // `EntityFluidInteraction.getFallDistanceMultiplier`: water zeroes
-        // the fall, lava halves it, anything else's terrain leaves it.
-        Ok(if self.player.fluids.was_touching_water {
+        // the fall, also when this tick's moves only touched it, lava halves
+        // it, anything else's terrain leaves it.
+        let fluids = &self.player.fluids;
+        let touched = fluids.interaction.fall_distance_multiplier() == 0.0;
+        Ok(if fluids.was_touching_water || touched {
             0.0
         } else if self.player.is_in_lava() {
             0.5

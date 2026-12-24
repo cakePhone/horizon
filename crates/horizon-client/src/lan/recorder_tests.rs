@@ -444,6 +444,7 @@ fn a_stop_writes_what_the_writer_holds() {
         r.send(
             Window {
                 legacy_status: false,
+                legacy_launch: false,
                 trigger_tick: tick,
                 ..window()
             },
@@ -755,6 +756,7 @@ fn a_stop_hears_no_more_blocks_past_its_deadline() {
 fn window() -> Window {
     Window {
         legacy_status: false,
+        legacy_launch: false,
         commit: "abc".into(),
         dimension: "minecraft:the_nether".into(),
         config: "[prediction]\ntolerance = 0.03\n".into(),

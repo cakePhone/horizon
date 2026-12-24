@@ -1404,7 +1404,7 @@ fn listed_asset<'a>(
 }
 
 mod developer_play;
-pub use developer_play::{client_as, client_as_with_recheck};
+pub use developer_play::{client_as, client_as_with_recheck, client_leaving_unsaved};
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
@@ -4514,8 +4514,44 @@ pub fn nightly_downgrade(
 
 /// The launcher's own path, read once at start: after a self-update the running file is gone.
 pub fn exe_path() -> &'static Path {
-    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    EXE.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY)))
+    &started_from().0
+}
+
+/// [`exe_path`] and the file that was there at start ([`file_id`]).
+fn started_from() -> &'static (PathBuf, Option<(u64, u64)>) {
+    static EXE: std::sync::OnceLock<(PathBuf, Option<(u64, u64)>)> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY));
+        let id = file_id(&exe);
+        (exe, id)
+    })
+}
+
+/// A file's device and inode; None when it can't be read, and on Windows.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether another launcher was put in this one's place on macOS while it runs (an update from
+/// another window or the terminal, or Horizon.app replaced by hand). Keychain then refuses this
+/// process a new sign-in, because its code isn't what is on disk (#27130).
+pub fn replaced_while_running() -> bool {
+    let (exe, started) = started_from();
+    cfg!(target_os = "macos") && replaced(exe, *started)
+}
+
+/// A file that is gone doesn't count: a restart couldn't start it.
+fn replaced(exe: &Path, started: Option<(u64, u64)>) -> bool {
+    matches!((started, file_id(exe)), (Some(then), Some(now)) if then != now)
 }
 
 /// The AppImage this launcher runs from, when it does: the runtime sets `$APPIMAGE` to the file it
@@ -5389,8 +5425,10 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Starts the launcher again (the updated binary, or the replaced AppImage) with the same
-/// arguments in place of this one: on Unix the process becomes the new binary (exec), on Windows
-/// the new one starts and this one exits. Returns only when the new one could not start.
+/// arguments in place of this one: on Linux the process becomes the new binary (exec), on Windows
+/// and macOS the new one starts and this one exits. On macOS because Keychain's server keeps what
+/// it knows of a process, and exec keeps the process. Returns only when the new one could not
+/// start.
 pub fn restart() -> String {
     restart_with(false)
 }
@@ -5401,12 +5439,12 @@ pub fn restart_with(for_minimum: bool) -> String {
     prepare_job::stop_on_quit();
     let target = update_target();
     let mut cmd = restart_command(&target, std::env::args_os().skip(1), for_minimum);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let error = {
         use std::os::unix::process::CommandExt;
         cmd.exec()
     };
-    #[cfg(not(unix))]
+    #[cfg(any(not(unix), target_os = "macos"))]
     let error = match cmd.spawn() {
         Ok(_) => std::process::exit(0),
         Err(e) => e,
@@ -8444,6 +8482,21 @@ pub fn {f}("
             |for_minimum| restart_command(Path::new("l"), ["play"].map(Into::into), for_minimum);
         assert!(marked(&command(true)));
         assert!(!marked(&command(false)));
+    }
+
+    /// What an update does: the running file moves aside and a new one takes its path.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_replaced_while_it_runs_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("horizon-launcher");
+        fs::write(&exe, "old").unwrap();
+        let started = file_id(&exe);
+        assert!(!replaced(&exe, started), "the same file");
+        fs::rename(&exe, dir.path().join("old")).unwrap();
+        assert!(!replaced(&exe, started), "nothing there to restart into");
+        fs::write(&exe, "new").unwrap();
+        assert!(replaced(&exe, started));
     }
 
     /// The restart after an update never passes on the handoff's variables this launcher was given.

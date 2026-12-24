@@ -295,6 +295,15 @@ pub(in crate::game) fn particle_options(
             ParticleOptions::sculk_charge(field("roll").and_then(tag_f32)?)
         }
         ParticleType::Shriek => ParticleOptions::shriek(field("delay").and_then(tag_i32)?),
+        ParticleType::CurrentDown => {
+            let radius = field("radius").and_then(tag_f32).filter(|r| *r >= 0.0)?;
+            ParticleOptions::current_down(radius)
+        }
+        ParticleType::BubbleColumnUp => {
+            let pop_chance =
+                optional_float("pop_chance", 0.0).filter(|p| (0.0..=1.0).contains(p))?;
+            ParticleOptions::bubble_column_up(pop_chance)
+        }
         // VibrationParticleOption: `destination` and `arrival_in_ticks`.
         // `SAFE_POSITION_SOURCE_CODEC` allows a block position source only,
         // whose centre is the point the signal flies to.

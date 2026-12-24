@@ -19,6 +19,7 @@ horizon-engine-slots = { path = "../horizon-engine-slots" }
 mod-points = { package = "horizon-mod-points", path = "../horizon-mod-points" }
 horizon-guest-stack = { path = "../horizon-guest-stack" }
 horizon-hooks = { path = "../horizon-hooks" }
+horizon-pregen-runner = { path = "../horizon-pregen-runner" }
 horizon-client = { path = "../horizon-client", default-features = false }
 horizon-pack-formats = { path = "../horizon-pack-formats" }
 horizon-chunk-native = { path = "../horizon-chunk-native" }

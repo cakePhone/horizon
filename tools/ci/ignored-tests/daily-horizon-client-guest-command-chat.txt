@@ -1,0 +1,4 @@
+# Daily tests for guest command chat capture: each is #[ignore = "daily"] in its source.
+# Rows: PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::commands::team_chat_tests::a_guest_that_hides_chat_gets_no_captured_messages_but_teams_still_hear_it lib daily resources
+horizon-client game::commands::team_chat_tests::a_guest_whisper_to_itself_is_chat_and_the_harness_records_both_lines lib daily resources

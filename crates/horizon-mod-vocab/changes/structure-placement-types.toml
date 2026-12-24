@@ -1,0 +1,8 @@
+ids = [
+    "trait:StructurePlacementType",
+    "type:StructurePlacementSet",
+    "trait:StructurePlacementBiomes",
+    "handle:Registrar::register_structure_placement_type",
+]
+why = "Registers a structure placement type, so a structure set can start in chunks a mod works out from the seed and the biomes, by a list or chunk by chunk, with the set's own frequency, salt and exclusion zone."
+migrate = "Additive. No change needed."

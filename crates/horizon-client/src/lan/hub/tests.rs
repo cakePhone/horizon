@@ -5505,13 +5505,13 @@ fn a_level_change_and_a_respawn_end_the_use_the_hub_heard() {
         hub.guests.update(0, |g| {
             g.riptide_charge = Some(Charge {
                 since: 0,
-                level: 3,
+                strength: 3.0,
                 off_hand: false,
                 wet: true,
             });
             g.riptide_launch = Some(Told {
                 at: 0,
-                level: 3,
+                strength: 3.0,
                 lift: false,
                 from: g.position,
                 look: None,
@@ -5528,12 +5528,12 @@ fn a_level_change_and_a_respawn_end_the_use_the_hub_heard() {
             let mut replay = None;
             let _ = turn(&mut record, &mut replay, &server, at(from), run);
             // The push's tick, where the launch takes it.
-            let push = Launch::new(3, 0.0, -80.0, false).push();
+            let push = Launch::new(3.0, 0.0, -80.0, false).push();
             let pushed = [from[0] + push[0], from[1] + push[1], from[2] + push[2]];
             record.released();
             record.moved(Some(pushed), Some((0.0, -80.0)), 0);
             record.tick_end(0, false);
-            record.launched(3, false);
+            record.launched(3.0, false);
             if played {
                 let _ = turn(&mut record, &mut replay, &server, at(from), run);
             }

@@ -351,8 +351,7 @@ impl super::Device {
                 .map_err(|e| crate::PipelineError::Linkage(stage_bit, format!("MSL: {e:?}")))?;
 
                 let source = if naga_stage == naga::ShaderStage::Compute
-                    && (self.shared.private_caps.legacy_intel
-                        || std::env::var_os("HORIZON_METAL_LEGACY_INTEL").is_some())
+                    && self.shared.private_caps.legacy_intel
                 {
                     legacy_intel_compute(&source)
                 } else {

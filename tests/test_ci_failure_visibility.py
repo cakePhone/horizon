@@ -72,7 +72,7 @@ class Visibility(unittest.TestCase):
                 Path("crates/private.rs").write_text("PRIVATE_UNTRACKED")
                 ignored_tests.source_lines.cache_clear()
                 with contextlib.redirect_stdout(io.StringIO()) as log:
-                    ignored_tests.panic_source(str(path) + ":1:1")
+                    ignored_tests.panic_source(path.as_posix() + ":1:1")
                     ignored_tests.panic_source("crates/private.rs:1:1")
                     ignored_tests.panic_source("crates/link.rs:1:1")
                     for invalid in ("/tmp/private.rs", "crates/../private.rs", "target/private.rs", ".local/private.rs"):

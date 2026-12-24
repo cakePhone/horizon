@@ -1436,6 +1436,7 @@ impl Plan<'_> {
 }
 
 mod block_rules;
+mod data_repair;
 /// Content entity rows preserve template numbers and carry sound selections.
 mod entity_sounds;
 mod light_rows;
@@ -3768,7 +3769,7 @@ pub use root_lifetime::{RootHold, retain_root};
 mod load_conditions;
 mod old_names;
 use load_conditions::{TagLayers, TagMerge, merge_tag, tag_list};
-pub use load_conditions::{build_with_conditions, resource_root_with_conditions};
+pub use load_conditions::{VANILLA_ENTRIES, build_with_conditions, resource_root_with_conditions};
 
 /// The block and item ids and tags a content root has, for tag entries.
 struct Known {
@@ -4113,14 +4114,22 @@ pub fn resolved_resources(
         for layer in &group.layers {
             for name in layer.data.list("data/") {
                 if !name.starts_with(&declarations) {
+                    // The mods' files of a tag become one.
+                    let owner = match changes.get(&name).and_then(Resource::owner) {
+                        Some(others) if name.contains("/tags/") && others != &*owner => {
+                            format!("{others}, {owner}").into()
+                        }
+                        _ => owner.clone(),
+                    };
                     changes.insert(
                         name.clone(),
-                        Resource::file(layer.data.source().clone(), name).owned_by(owner.clone()),
+                        Resource::file(layer.data.source().clone(), name).owned_by(owner),
                     );
                 }
             }
         }
     }
+    data_repair::drop_invalid(&mut changes);
     old_names::update(&mut changes);
     let mut assets_base = base_source.clone();
     if prepared != base {
@@ -4135,6 +4144,10 @@ pub fn resolved_resources(
             }
             let resource = Resource::file(generated_source.clone(), name.clone());
             if name.starts_with("data/") {
+                let resource = match changes.get(&name).and_then(Resource::owner) {
+                    Some(owner) => resource.owned_by(owner.into()),
+                    None => resource,
+                };
                 changes.insert(name, resource);
             } else if name.starts_with("assets/") {
                 generated_assets.insert(name, resource);

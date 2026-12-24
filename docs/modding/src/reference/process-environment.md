@@ -26,7 +26,7 @@ the engine's constant `DataVersion` written into level data and chunks (`horizon
 not a remote server's version or an older save's version.
 
 `game_protocol_version() -> i32` is the network protocol number of this build (`SharedConstants.getProtocolVersion()`,
-777 for 26.3). `protocol_name(protocol) -> Option<&str>` gives the Minecraft version name for that number, "26.3" for
+779 for 26.4.1). `protocol_name(protocol) -> Option<&str>` gives the Minecraft version name for that number, "26.4.1" for
 this build's own protocol and None for any other: this build carries no names of older protocols.
 
 ## Game tests

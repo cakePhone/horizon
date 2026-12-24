@@ -35,9 +35,7 @@
    "exclude": {}
   }
  },
- "local_only": {
-  "save_roundtrip": "runs the game on a virtual screen (vscreen) with a null ALSA device, or offscreen in the logged-in macOS session"
- },
+ "local_only": {},
  "linux_only": {},
  "solo": {
   "remote_fireball": "two game windows (lan_e2e); on 4 CPUs beside other harnesses, screenshots and control requests take ticks the check needs",

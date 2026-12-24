@@ -120,19 +120,39 @@ class EntityConservation(unittest.TestCase):
         got = we.conservation({OW: [entity('u9')]}, found, self.STATS, self.STATS)
         self.assertEqual((got['duplicates_before'], got['duplicates_after']), (0, 1))
 
-    def test_reads_the_26_3_entity_region_in_its_dimension(self):
-        # A single uncompressed chunk with one cow, UUID [1, 2, 3, 4].
-        nbt = (b'\x0a\x00\x00\x09\x00\x08Entities\x0a\x00\x00\x00\x01'
-               b'\x08\x00\x02id\x00\x0dminecraft:cow\x0b\x00\x04UUID'
-               + struct.pack('>5I', 4, 1, 2, 3, 4) + b'\x00\x00')
-        with tempfile.TemporaryDirectory() as root:
-            folder = Path(root) / 'dimensions/minecraft/the_end/entities'
+    def test_reads_nested_custom_dimensions_and_prefers_modern_builtin_paths(self):
+        def region(world, dimension, uuid):
+            # A single uncompressed chunk with one cow.
+            nbt = (b'\x0a\x00\x00\x09\x00\x08Entities\x0a\x00\x00\x00\x01'
+                   b'\x08\x00\x02id\x00\x0dminecraft:cow\x0b\x00\x04UUID'
+                   + struct.pack('>5I', 4, *uuid) + b'\x00\x00')
+            folder = world / dimension / 'entities'
             folder.mkdir(parents=True)
-            (folder / 'r.0.0.mca').write_bytes(
-                struct.pack('>I', 513).ljust(8192, b'\0')
-                + (struct.pack('>IB', len(nbt) + 1, 3) + nbt).ljust(4096, b'\0'))
-            found = we.read_world(root)
-        self.assertEqual(found[END], [entity('00000001-00000002-00000003-00000004', 'cow')])
+            path = folder / 'r.0.0.mca'
+            path.write_bytes(struct.pack('>I', 513).ljust(8192, b'\0')
+                             + (struct.pack('>IB', len(nbt) + 1, 3) + nbt).ljust(4096, b'\0'))
+            return path
+
+        custom = 'fixture:outer/inner'
+        nether = 'minecraft:the_nether'
+        with tempfile.TemporaryDirectory() as root:
+            world = Path(root)
+            region(world, 'dimensions/minecraft/the_end', (1, 2, 3, 4))
+            region(world, 'DIM1', (9, 9, 9, 9))
+            region(world, 'DIM-1', (5, 6, 7, 8))
+            custom_file = region(world, 'dimensions/fixture/outer/inner', (10, 11, 12, 13))
+            before_stats, after_stats = {}, {}
+            before = we.read_world(world, before_stats)
+            custom_file.unlink()
+            after = we.read_world(world, after_stats)
+
+        self.assertEqual(before[END], [entity('00000001-00000002-00000003-00000004', 'cow')])
+        self.assertEqual(before[nether], [entity('00000005-00000006-00000007-00000008', 'cow')])
+        self.assertEqual(before[custom], [entity('0000000a-0000000b-0000000c-0000000d', 'cow')])
+        self.assertEqual((before_stats['files'], after_stats['files']), (3, 2))
+        report = we.conservation(before, after, before_stats, after_stats)
+        self.assertEqual(report['compare'][custom]['lost_kinds'], {'cow': 1})
+        self.assertEqual((report['lost'], report['data_problems']), (1, []))
 
     def test_no_data_is_never_a_pass(self):
         # Nothing persistent before, no entity file, chunks left unread and an entity with no UUID are each a problem.

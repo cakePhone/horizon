@@ -38,6 +38,32 @@ pub use crate::mesher::packed::FULL;
 /// a far tile and a chunk section can share one arena and one pipeline.
 pub const FAR_BASE: u32 = 1 << 29;
 
+/// The draws' base vertex of a 12-byte far mesh (two records per 24-byte arena
+/// slot): `FAR_NARROW_BASE + 4 * r + corner` is a corner of the quad whose
+/// 12-byte record is the `r`th of the page's (`2 * slot` on). Strictly between
+/// `FAR_BASE` (`0x2000_0000`) and `NARROW_BASE` (`0x4000_0000`).
+pub const FAR_NARROW_BASE: u32 = 0x3000_0000;
+
+/// Word 1's top 3 bits (`tag`) marking an indirect 12-byte far record whose
+/// word 0 is the slot distance from `r / 2` to its 24-byte `lod::packed` record
+/// (which may itself be `FULL`).
+pub const INDIRECT_TAG: u32 = 7;
+
+/// Bias applied to `v0` (world Y) in 10-bit X/Z 12-byte far records (`-256..=767`).
+const XZ_V0_BIAS: i32 = 256;
+
+/// Whether far tiles meshed from now on get the 12-byte half-slot layout:
+/// set by the renderer alongside `mesher::narrow`.
+static FAR_NARROW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn far_narrow_quads(on: bool) {
+    FAR_NARROW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn far_narrowing() -> bool {
+    FAR_NARROW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether far tiles meshed from now on get this layout: `HORIZON_FAR_PACK=0`
 /// stops them and leaves chunk sections' own layout alone, so the two can be
 /// told apart in one build. `HORIZON_PACKED_QUADS=0` stops both.
@@ -256,8 +282,187 @@ pub fn lay_out(mesh: &mut crate::mesher::SectionMesh) {
     if !packed::packing() || !far_packing() {
         return;
     }
+    let quads = mesh.solid.len() / 4;
     mesh.packed = layout(&mesh.solid);
     mesh.packed_far = !mesh.packed.is_empty();
+    mesh.narrow = mesh.packed_far && far_narrowing() && narrow(&mut mesh.packed, quads);
+}
+
+/// Packs a 24-byte far record (`FULL == 0`) into a 12-byte (3-word) half-slot
+/// record `[w0, w1, w2]`, or `None` if it must go through an `INDIRECT` 24-byte
+/// record.
+///
+/// - `w0`: `color` (exact RGBA8)
+/// - `w1`: `layer` (bits 0..16) | `light8` (bits 16..24, requires `light & 0x0f0f == 0`)
+///   | `shift` (bits 24..29, `0..=22`) | `tag` (bits 29..32, `(axis << 1) | reversed`,
+///   with `7` reserved for `INDIRECT`)
+/// - `w2`:
+///   - `Axis::Y`: `(u0 >> shift)` (0..4) | `(v0 >> shift)` (4..8)
+///     | `((du >> shift) - 1)` (8..12) | `((dv >> shift) - 1)` (12..16)
+///     | `(plane as i16 as u16)` (16..32)
+///   - `Axis::Z` / `Axis::X`: `(plane >> shift)` (0..5) | `(u0 >> shift)` (5..9)
+///     | `((du >> shift) - 1)` (9..13) | `(v0 + 256)` (13..23) | `(dv - 1)` (23..32)
+fn pack_narrow_record(w: [u32; 6]) -> Option<[u32; 3]> {
+    if w[5] & FULL != 0 {
+        return None;
+    }
+    let axis = w[5] & 3;
+    let rev = (w[5] >> 2) & 1;
+    if axis > 2 {
+        return None;
+    }
+    let light = w[1] >> 16;
+    if light & 0x0f0f != 0 {
+        return None;
+    }
+    let light8 = ((light >> 4) & 0x0f) | ((light >> 8) & 0xf0);
+    let layer = w[1] & 0xffff;
+    let plane = w[2] as i32;
+    let u0 = w[3] as i32;
+    let v0 = w[4] as i32;
+    let du = (w[5] >> 3) & 0x7ff;
+    let dv = (w[5] >> 14) & 0x7ff;
+    if du == 0 || dv == 0 {
+        return None;
+    }
+    let tag = (axis << 1) | rev;
+    let (shift, w2) = if axis == 0 {
+        if !(i32::from(i16::MIN)..=i32::from(i16::MAX)).contains(&plane) || u0 < 0 || v0 < 0 {
+            return None;
+        }
+        let (u0, v0) = (u0 as u32, v0 as u32);
+        let shift = (u0 | v0 | du | dv).trailing_zeros().min(22);
+        let (uc, vc) = (u0 >> shift, v0 >> shift);
+        let (duc, dvc) = (du >> shift, dv >> shift);
+        if uc >= 16 || vc >= 16 || duc == 0 || duc > 16 || dvc == 0 || dvc > 16 {
+            return None;
+        }
+        let w2 = uc
+            | (vc << 4)
+            | ((duc - 1) << 8)
+            | ((dvc - 1) << 12)
+            | ((plane as i16 as u16 as u32) << 16);
+        (shift, w2)
+    } else {
+        if plane < 0 || u0 < 0 || !(-XZ_V0_BIAS..=1023 - XZ_V0_BIAS).contains(&v0) || dv > 512 {
+            return None;
+        }
+        let (plane, u0) = (plane as u32, u0 as u32);
+        let shift = (plane | u0 | du).trailing_zeros().min(22);
+        let (pc, uc, duc) = (plane >> shift, u0 >> shift, du >> shift);
+        if pc > 16 || uc >= 16 || duc == 0 || duc > 16 {
+            return None;
+        }
+        let w2 = pc
+            | (uc << 5)
+            | ((duc - 1) << 9)
+            | (((v0 + XZ_V0_BIAS) as u32) << 13)
+            | ((dv - 1) << 23);
+        (shift, w2)
+    };
+    let w1 = layer | (light8 << 16) | (shift << 24) | (tag << 29);
+    Some([w[0], w1, w2])
+}
+
+/// Rewrites `layout`, a far tile's 24-byte compact layout of `quads` quads
+/// (`lod::packed::layout`), into 12-byte half-slot records in place. Leaves
+/// `layout` unchanged and returns `false` where the 12-byte form would not be
+/// strictly smaller.
+pub fn narrow(layout: &mut Vec<[u32; 6]>, quads: usize) -> bool {
+    if quads == 0 || layout.len() < quads {
+        return false;
+    }
+    let mut picks: Vec<Option<[u32; 3]>> = Vec::with_capacity(quads);
+    let mut indirect: Vec<[u32; 6]> = Vec::new();
+    for &w in &layout[..quads] {
+        let p = pack_narrow_record(w);
+        if p.is_none() {
+            indirect.push(w);
+        }
+        picks.push(p);
+    }
+    // Where the wide layout's spilled vertices start, after its padded records.
+    let tail = quads.next_multiple_of(4).min(layout.len());
+    let records = quads.div_ceil(2);
+    let wide = records;
+    // Keep the total slot count a multiple of 4 (as `mesher::packed::place` and
+    // `mesher::narrow` do) so unsplit translucent quads placed at `start + solid_slots`
+    // stay 4-slot aligned for `pack_atlas::PULL_FLAT`'s `hz_qv & ~3u`.
+    let moved = (wide + indirect.len()).next_multiple_of(4);
+    let len = moved + (layout.len() - tail);
+    if len >= layout.len() {
+        return false;
+    }
+    // Re-base FULL spilled vertex offsets from the indirect 24-byte record's new slot.
+    let mut next = 0usize;
+    for (i, pick) in picks.iter().enumerate() {
+        if pick.is_none() {
+            let w = &mut indirect[next];
+            if w[5] & FULL != 0 {
+                let to = moved + (i + w[0] as usize - tail) - (wide + next);
+                w[0] = to as u32;
+            }
+            next += 1;
+        }
+    }
+    // In-place forward write: record `i` sits at words `3*i..3*i+3`, never past
+    // unread `layout[i+1..]` (words `6*(i+1)..`).
+    let words: &mut [u32] = bytemuck::cast_slice_mut(layout);
+    let mut next = wide;
+    for (i, pick) in picks.iter().enumerate() {
+        let slot = i / 2;
+        let rec = match *pick {
+            Some(r) => r,
+            None => {
+                let at = next;
+                next += 1;
+                [(at - slot) as u32, INDIRECT_TAG << 29, 0]
+            }
+        };
+        words[3 * i..3 * i + 3].copy_from_slice(&rec);
+    }
+    words[3 * quads..6 * wide].fill(0);
+    layout[wide..wide + indirect.len()].copy_from_slice(&indirect);
+    layout[wide + indirect.len()..moved].fill([0; 6]);
+    layout.copy_within(tail.., moved);
+    layout.truncate(len);
+    true
+}
+
+/// The 24-byte far record of quad `q` of a 12-byte far layout, and the slot its
+/// `FULL` distance counts from, mirroring terrain.wgsl's `far_narrow_record`.
+#[cfg(test)]
+pub fn wide_record(layout: &[[u32; 6]], q: usize) -> ([u32; 6], usize) {
+    let words: &[u32] = bytemuck::cast_slice(layout);
+    let [w0, w1, w2] = [words[3 * q], words[3 * q + 1], words[3 * q + 2]];
+    let slot = q / 2;
+    let tag = w1 >> 29;
+    if tag == INDIRECT_TAG {
+        let at = slot + w0 as usize;
+        return (layout[at], at);
+    }
+    let axis = tag >> 1;
+    let rev = tag & 1;
+    let shift = (w1 >> 24) & 0x1f;
+    let light = ((w1 >> 12) & 0x00f0) | ((w1 >> 8) & 0xf000);
+    let lo_y = (w1 & 0xffff) | (light << 16);
+    let (plane, u0, v0, du, dv) = if axis == 0 {
+        let plane = ((w2 >> 16) as i32) - if w2 & 0x8000_0000 != 0 { 65_536 } else { 0 };
+        let u0 = (w2 & 0xf) << shift;
+        let v0 = ((w2 >> 4) & 0xf) << shift;
+        let du = (((w2 >> 8) & 0xf) + 1) << shift;
+        let dv = (((w2 >> 12) & 0xf) + 1) << shift;
+        (plane as u32, u0, v0, du, dv)
+    } else {
+        let plane = (w2 & 0x1f) << shift;
+        let u0 = ((w2 >> 5) & 0xf) << shift;
+        let v0 = (((w2 >> 13) & 0x3ff) as i32 - XZ_V0_BIAS) as u32;
+        let du = (((w2 >> 9) & 0xf) + 1) << shift;
+        let dv = ((w2 >> 23) & 0x1ff) + 1;
+        (plane, u0, v0, du, dv)
+    };
+    let hi_z = axis | (rev << 2) | (du << 3) | (dv << 14);
+    ([w0, lo_y, plane, u0, v0, hi_z], slot)
 }
 
 /// A far tile's solid quads laid out compactly: a record each in mesh order,
@@ -434,5 +639,347 @@ mod tests {
             solid.extend(quad);
         }
         assert!(layout(&solid).is_empty(), "no layout smaller than vertices");
+    }
+
+    #[test]
+    fn narrow_round_trips_all_axes_and_l0_to_l4_levels() {
+        let mut solid = Vec::new();
+        for level in 0u32..=4 {
+            let stride = 1i32 << level;
+            let extent = stride as u32;
+            for axis in Axis::ALL {
+                for reversed in [false, true] {
+                    let (plane, u0, v0, du, dv) = match axis {
+                        Axis::Y => (
+                            71 - level as i32 * 20,
+                            3 * stride,
+                            5 * stride,
+                            4 * extent,
+                            2 * extent,
+                        ),
+                        Axis::Z | Axis::X => (
+                            16 * stride,
+                            2 * stride,
+                            -64 + level as i32 * 40,
+                            3 * extent,
+                            17 + level * 60,
+                        ),
+                    };
+                    let f = Face {
+                        axis,
+                        reversed,
+                        plane,
+                        u0,
+                        v0,
+                        du,
+                        dv,
+                        layer: 0x8000 | (level as u16 * 37 + 5),
+                        light: ((level as u16 * 3) << 4) | ((15 - level as u16) << 12),
+                        color: 0xFE_11_22_33u32.wrapping_add(level * 0x01_05_03_01),
+                    };
+                    solid.extend(f.vertices());
+                }
+            }
+        }
+        let quads = solid.as_chunks::<4>().0;
+        let mut buf = layout(&solid);
+        let wide_len = buf.len();
+        assert_eq!(wide_len, quads.len().next_multiple_of(4));
+        assert!(narrow(&mut buf, quads.len()));
+        assert_eq!(
+            buf.len(),
+            quads.len().div_ceil(2).next_multiple_of(4),
+            "all L0..L4 quads fit in 12-byte half-slots with zero indirect records"
+        );
+        for (q, quad) in quads.iter().enumerate() {
+            let (rec, _) = wide_record(&buf, q);
+            let face = Face::from_words(rec).expect("direct 12-byte record");
+            assert_eq!(words_of(face.vertices()), words_of(*quad), "quad {q}");
+        }
+    }
+
+    #[test]
+    fn narrow_handles_boundary_values_and_odd_quad_padding() {
+        let faces = [
+            // Y face at i16::MIN / i16::MAX, max 4-bit cell indices and shift=4 (L4).
+            Face {
+                axis: Axis::Y,
+                reversed: false,
+                plane: i32::from(i16::MIN),
+                u0: 15 << 4,
+                v0: 15 << 4,
+                du: 1 << 4,
+                dv: 1 << 4,
+                layer: u16::MAX,
+                light: 0xF0F0,
+                color: u32::MAX,
+            },
+            Face {
+                axis: Axis::Y,
+                reversed: true,
+                plane: i32::from(i16::MAX),
+                u0: 0,
+                v0: 0,
+                du: 16 << 4,
+                dv: 16 << 4,
+                layer: 0,
+                light: 0x0000,
+                color: 0,
+            },
+            // X/Z faces at min/max v0 (-256..=767), min/max dv (1..=512), plane = 16 << shift.
+            Face {
+                axis: Axis::Z,
+                reversed: false,
+                plane: 16 << 4,
+                u0: 15 << 4,
+                v0: -XZ_V0_BIAS,
+                du: 1 << 4,
+                dv: 512,
+                layer: 0x7FFF,
+                light: 0xF000,
+                color: 0xAA_BB_CC_DD,
+            },
+            Face {
+                axis: Axis::X,
+                reversed: true,
+                plane: 0,
+                u0: 0,
+                v0: 1023 - XZ_V0_BIAS,
+                du: 16 << 4,
+                dv: 1,
+                layer: 0x8001,
+                light: 0x00F0,
+                color: 0x12_34_56_78,
+            },
+            // 5th quad -> odd count, checks zeroed trailing half-slot.
+            Face {
+                axis: Axis::Y,
+                reversed: false,
+                plane: 64,
+                u0: 16,
+                v0: 32,
+                du: 48,
+                dv: 64,
+                layer: 9,
+                light: 0x00E0,
+                color: 0xFF_00_80_FF,
+            },
+        ];
+        let solid: Vec<_> = faces.iter().flat_map(|f| f.vertices()).collect();
+        let quads = solid.as_chunks::<4>().0;
+        let mut buf = layout(&solid);
+        assert!(narrow(&mut buf, quads.len()));
+        assert_eq!(
+            buf.len(),
+            4,
+            "5 quads take 3 slots, padded to multiple of 4"
+        );
+        let words: &[u32] = bytemuck::cast_slice(&buf);
+        assert_eq!(&words[15..18], &[0, 0, 0], "trailing half-slot is zeroed");
+        assert_eq!(buf[3], [0; 6], "alignment pad slot is zeroed");
+        for (q, quad) in quads.iter().enumerate() {
+            let (rec, _) = wide_record(&buf, q);
+            let face = Face::from_words(rec).expect("direct 12-byte record");
+            assert_eq!(words_of(face.vertices()), words_of(*quad), "quad {q}");
+        }
+    }
+
+    #[test]
+    fn narrow_spills_out_of_range_and_full_quads_via_indirect() {
+        let mut solid = Vec::new();
+        // Quad 0: fractional Y -> FULL spilled 4 vertices placed BEFORE the direct quads
+        // so rebasing genuinely shifts the slot offset relative to the wide layout.
+        let mut frac = face().vertices();
+        for v in &mut frac {
+            v.pos[1] += 0.25;
+        }
+        solid.extend(frac);
+        // Quads 1..17: 16 normal L0..L4 quads so the narrowed layout is strictly smaller.
+        for n in 0..16 {
+            solid.extend(
+                Face {
+                    u0: n * 16,
+                    du: 16,
+                    dv: 16,
+                    ..face()
+                }
+                .vertices(),
+            );
+        }
+        // Quad 17: non-zero low nibble in light -> indirect 24-byte record.
+        let low_light = Face {
+            light: 0x1234,
+            ..face()
+        };
+        solid.extend(low_light.vertices());
+        // Quad 18: X/Z v0 below -256 -> indirect 24-byte record.
+        let deep_xz = Face {
+            axis: Axis::Z,
+            plane: 16,
+            u0: 0,
+            v0: -300,
+            du: 16,
+            dv: 32,
+            ..face()
+        };
+        solid.extend(deep_xz.vertices());
+        // Quad 19: unaligned cut L5 border strip (duc = 31 > 16) -> indirect.
+        let unaligned_l5 = Face {
+            axis: Axis::Y,
+            plane: 70,
+            u0: 16,
+            v0: 0,
+            du: 496,
+            dv: 16,
+            ..face()
+        };
+        solid.extend(unaligned_l5.vertices());
+
+        let quads = solid.as_chunks::<4>().0;
+        let orig_buf = layout(&solid);
+        let orig_full_dist = orig_buf[0][0];
+        let mut buf = orig_buf.clone();
+        let wide_len = buf.len();
+        assert!(narrow(&mut buf, quads.len()));
+        assert_eq!(buf.len() % 4, 0, "total slots stay 4-aligned");
+        assert!(
+            buf.len() < wide_len,
+            "narrowed {} < wide {wide_len}",
+            buf.len()
+        );
+
+        for (q, quad) in quads.iter().enumerate() {
+            let (rec, at) = wide_record(&buf, q);
+            if rec[5] & FULL != 0 {
+                assert_ne!(
+                    rec[0], orig_full_dist,
+                    "FULL spill offset must be rebased to the new indirect slot"
+                );
+                let first = at + rec[0] as usize;
+                let got: [TerrainVertex; 4] =
+                    bytemuck::cast([buf[first], buf[first + 1], buf[first + 2], buf[first + 3]]);
+                assert_eq!(words_of(got), words_of(*quad), "FULL spill quad {q}");
+            } else {
+                let face = Face::from_words(rec).expect("far record");
+                assert_eq!(words_of(face.vertices()), words_of(*quad), "quad {q}");
+            }
+        }
+        // Confirm quads 0 and 17..20 actually took the indirect path.
+        let words: &[u32] = bytemuck::cast_slice(&buf);
+        for q in [0, 17, 18, 19] {
+            assert_eq!(words[3 * q + 1] >> 29, INDIRECT_TAG, "quad {q} is indirect");
+        }
+    }
+
+    #[test]
+    fn narrow_refuses_when_not_smaller() {
+        // 4 direct quads -> wide is 4 slots, narrow rounded to multiple of 4 is 4 slots.
+        let mut four = Vec::new();
+        for n in 0..4 {
+            four.extend(
+                Face {
+                    u0: n * 16,
+                    du: 16,
+                    dv: 16,
+                    ..face()
+                }
+                .vertices(),
+            );
+        }
+        let mut buf = layout(&four);
+        assert_eq!(buf.len(), 4);
+        let orig = buf.clone();
+        assert!(!narrow(&mut buf, 4));
+        assert_eq!(buf, orig);
+
+        // 4 quads that all spill to indirect -> wide is 4 slots, narrow is 8 slots.
+        let mut all_indirect = Vec::new();
+        for n in 0..4 {
+            all_indirect.extend(
+                Face {
+                    u0: n * 16,
+                    light: 0x0101,
+                    ..face()
+                }
+                .vertices(),
+            );
+        }
+        let mut buf = layout(&all_indirect);
+        let orig = buf.clone();
+        assert!(!narrow(&mut buf, 4));
+        assert_eq!(buf, orig);
+    }
+
+    #[test]
+    fn narrow_base_constants_are_disjoint() {
+        const {
+            assert!(FAR_BASE == 0x2000_0000);
+            assert!(FAR_NARROW_BASE == 0x3000_0000);
+            assert!(FAR_BASE < FAR_NARROW_BASE);
+            assert!(FAR_NARROW_BASE < crate::mesher::narrow::NARROW_BASE);
+            assert!(INDIRECT_TAG == 7);
+            assert!(XZ_V0_BIAS == 256);
+        }
+    }
+
+    /// Mirrors `terrain.wgsl`'s `far_narrow_record` + `far_corner` integer math
+    /// verbatim (including the explicit `i32` plane sign-extension) so any bit
+    /// drift between encoder and shader decode fails on CPU too.
+    #[test]
+    fn narrow_shader_decode_equivalence() {
+        for (axis, reversed, plane, u0, v0, du, dv) in [
+            (Axis::Y, false, -64, 0, 0, 256, 256),
+            (Axis::Y, true, 319, 16, 240, 16, 16),
+            (Axis::Z, false, 256, 240, -64, 16, 384),
+            (Axis::Z, true, 0, 0, 128, 128, 64),
+            (Axis::X, false, 16, 32, -256, 64, 512),
+            (Axis::X, true, 128, 0, 767, 16, 1),
+        ] {
+            let f = Face {
+                axis,
+                reversed,
+                plane,
+                u0,
+                v0,
+                du,
+                dv,
+                layer: 0x802A,
+                light: 0xA0B0,
+                color: 0xF1_23_45_67,
+            };
+            let w = pack_narrow_record(f.words()).expect("packs into 12 bytes");
+            // Exact `far_narrow_record` / `hz_far_narrow_expand` decode:
+            let tag = w[1] >> 29;
+            assert_ne!(tag, 7);
+            let dec_axis = tag >> 1;
+            let dec_rev = tag & 1;
+            let shift = (w[1] >> 24) & 0x1f;
+            let light = ((w[1] >> 12) & 0x00f0) | ((w[1] >> 8) & 0xf000);
+            let lo_y = (w[1] & 0xffff) | (light << 16);
+            let (dec_plane, dec_u0, dec_v0, dec_du, dec_dv) = if dec_axis == 0 {
+                (
+                    ((w[2] >> 16) as i32 - if (w[2] & 0x8000_0000) != 0 { 65_536 } else { 0 })
+                        as u32,
+                    (w[2] & 0xf) << shift,
+                    ((w[2] >> 4) & 0xf) << shift,
+                    (((w[2] >> 8) & 0xf) + 1) << shift,
+                    (((w[2] >> 12) & 0xf) + 1) << shift,
+                )
+            } else {
+                (
+                    (w[2] & 0x1f) << shift,
+                    ((w[2] >> 5) & 0xf) << shift,
+                    (((w[2] >> 13) & 0x3ff) as i32 - 256) as u32,
+                    (((w[2] >> 9) & 0xf) + 1) << shift,
+                    ((w[2] >> 23) & 0x1ff) + 1,
+                )
+            };
+            let hi_z = dec_axis | (dec_rev << 2) | (dec_du << 3) | (dec_dv << 14);
+            assert_eq!(
+                [w[0], lo_y, dec_plane, dec_u0, dec_v0, hi_z],
+                f.words(),
+                "{axis:?} {reversed}"
+            );
+        }
     }
 }

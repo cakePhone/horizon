@@ -1,0 +1,3 @@
+ids = ["call:Registrar::ask_player_exhaustion", "method:PayloadsRegistrar::ask_player_exhaustion"]
+why = "A client HUD mod can ask for the local player's exhaustion. The client then offers the optional horizon:exhaustion_sync channel; a Horizon server sends the value in 0.05 steps, and only to a client that offered it. player.food(host).exhaustion reports the synced value, otherwise the documented 0. HealthInputs is unchanged."
+migrate = "Additive. Call Registrar::ask_player_exhaustion from Hooks::register in a client mod that reads player.food(host).exhaustion. Rebuild wasm mods that make the new call. Existing player_food readers keep seeing 0 until a Horizon server delivers a value."

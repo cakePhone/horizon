@@ -243,6 +243,13 @@ pub fn installed_payloads() -> Option<Arc<Payloads>> {
     installed().and_then(|installed| installed.keys.payloads.clone())
 }
 
+/// Whether a loaded mod asked for the local player's exhaustion.
+// hidden: engine capture reads this through __private::game.
+#[doc(hidden)]
+pub fn asked_player_exhaustion() -> bool {
+    installed().is_some_and(|installed| installed.keys.asked_player_exhaustion)
+}
+
 /// Check `token` against the installed load: what the host runs before every typed send.
 /// With no payloads installed, every token is stale.
 // hidden: engine send check exported only through __private::game.
@@ -287,4 +294,9 @@ pub trait PayloadsRegistrar {
     /// Reserved namespaces, a second declaration by the same mod and an id a
     /// typed payload uses refuse startup, naming the mods involved.
     fn add_raw_payload(&mut self, id: PayloadId, server: Option<Arc<dyn IPayloadHandler>>);
+    /// Ask this client to offer `horizon:exhaustion_sync`, so `player.food(host).exhaustion`
+    /// can report the value a Horizon server sends. Called from `Hooks::register`. A client
+    /// with no asking mod does not offer the channel. The default does nothing, so registrars
+    /// written against an older SDK still compile.
+    fn ask_player_exhaustion(&mut self) {}
 }

@@ -314,11 +314,6 @@ impl Game<'_> {
         w.bind_lan_residents();
         self.lend_server_trips(&mut w, &conns);
         self.lend_guest_combat(&mut w, &conns);
-        for (_, parcel) in
-            self.take_arrivals_by(|d, c| (d == dim && layout.of_chunk(c).is_some()).then_some(()))
-        {
-            w.give_arrivals(parcel);
-        }
         self.lan = Some(host);
         w.regions.area = area;
         w.regions.topology_seen = None;
@@ -331,6 +326,11 @@ impl Game<'_> {
         });
         if let Some(link) = w.regions.link.clone() {
             w.own_region_streaming(&link);
+        }
+        for (_, parcel) in
+            self.take_arrivals_by(|d, c| (d == dim && layout.of_chunk(c).is_some()).then_some(()))
+        {
+            w.give_arrivals(parcel);
         }
         for other in neighbours {
             set.shared.ask_merge(id, other);

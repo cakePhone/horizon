@@ -1107,8 +1107,11 @@ impl Replay {
         // and the body spins as the client's does (`Player.startAutoSpinAttack`: a third as
         // tall, it passes under what the standing body would hit).
         let mut lifting = false;
-        if let Some((level, lift)) = tick.launch {
-            let launch = launch::Launch::new(level, tick.yaw, tick.pitch, lift);
+        if let Some((strength, lift)) = tick
+            .launch
+            .filter(|&(strength, _)| strength.is_finite() && strength > 0.0)
+        {
+            let launch = launch::Launch::new(strength, tick.yaw, tick.pitch, lift);
             let push = launch.push();
             self.body.velocity = self
                 .body
@@ -4447,7 +4450,7 @@ mod tests {
             body.ground.on_ground = body.position.y <= at[1];
             Ok(())
         };
-        let push = launch::Launch::new(3, 0.0, -80.0, true).push();
+        let push = launch::Launch::new(3.0, 0.0, -80.0, true).push();
         // 0.7 of the lift, then the push's tick.
         let to = [at[0] + push[0], at[1] + 0.7 + push[1], at[2] + push[2]];
         for tolerance in [0.03, f64::INFINITY] {
@@ -4459,7 +4462,7 @@ mod tests {
             record.released();
             record.moved(Some(to), None, 0);
             record.tick_end(0, false);
-            record.launched(3, true);
+            record.launched(3.0, true);
             let over = replay
                 .catch_up_with(&record, &server, tolerance, 0.25, run)
                 .unwrap();

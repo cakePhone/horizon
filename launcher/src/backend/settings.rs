@@ -200,6 +200,9 @@ pub struct Settings {
     /// move even when the system asks for less.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reduce_motion: Option<bool>,
+    /// A hosted server's port is opened on the router by itself while it runs (`router_port`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub router_port: bool,
 }
 
 /// Writes `bytes` to `path`, owner-only on Unix (`0600`): `settings.json` can hold a proxy's
@@ -585,6 +588,7 @@ impl Settings {
             drop_bad::<bool>(fields, "partner_hidden");
             drop_bad::<Option<String>>(fields, "theme");
             drop_bad::<Option<bool>>(fields, "performance");
+            drop_bad::<bool>(fields, "router_port");
             drop_bad::<Option<String>>(fields, "background");
             drop_bad::<Option<bool>>(fields, "mods_auto_update");
             drop_bad::<Option<u64>>(fields, "native_mods_allowed_at");
@@ -692,6 +696,26 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_router_port_switch_is_off_until_turned_on_and_kept_when_saved() {
+        assert!(!Settings::parse("{}").router_port);
+        assert!(!Settings::parse("not json").router_port);
+        let on = Settings::parse(r#"{"router_port": true, "keep_versions": 3}"#);
+        assert!(on.router_port);
+        // A mistyped switch is off, and loses no other setting.
+        let bad = Settings::parse(r#"{"router_port": "yes", "keep_versions": 3}"#);
+        assert!(!bad.router_port);
+        assert_eq!(bad.keep_versions, Some(3));
+        let saved = serde_json::to_value(&on).unwrap();
+        assert_eq!(saved["router_port"], true);
+        assert_eq!(saved["keep_versions"], 3);
+        // Off is the default, and nothing is written for it.
+        assert!(serde_json::to_value(Settings::default())
+            .unwrap()
+            .get("router_port")
+            .is_none());
+    }
 
     fn with_consents(allowed: bool, consents: &[(&str, &str)]) -> Settings {
         let mut native_mod_consents: std::collections::BTreeMap<

@@ -1422,6 +1422,15 @@ impl World {
             .1
             .get("lock")
     }
+    /// The table the container at `key` has yet to roll, whichever alias names it.
+    pub fn pending_loot(
+        &self,
+        key: (i32, i32, i32),
+    ) -> Option<&crate::chunk::PendingContainerLoot> {
+        let key = self.block_entities.stored(key);
+        let chunk = self.chunks.get_chunk(key.0 >> 4, key.2 >> 4)?;
+        chunk.saved.as_ref()?.pending_loot.get(&key)
+    }
     /// The tag a modelled block entity was loaded or set with: the fields
     /// Horizon keeps outside its model (`components`, `lock`, a container's
     /// name) survive on it for a save or a loot roll.
@@ -1530,8 +1539,7 @@ impl World {
             } else {
                 let mut source = tag.clone();
                 if let Tag::Compound(map) = &mut source {
-                    map.remove(&"LootTable".into());
-                    map.remove(&"LootTableSeed".into());
+                    crate::chunk::PendingContainerLoot::clear_tags(map);
                 }
                 extras.block_entity_sources.push((key, source));
             }

@@ -1,0 +1,3 @@
+ids = ["hook:item_activation", "type:ItemActivationEvent", "method:prelude::EffectsClientHost::show_item_activation"]
+why = "Adds a client hook asked once before the item activation animation starts (GameRenderer.displayItemActivation: the totem of undying flying up to the screen), and ClientHost::show_item_activation to play it with any item (#27275). entity_event_received heard event 35 but could not stop or change the animation."
+migrate = "Additive. Register item_activation(stack, canceled) and change stack or cancel. With no listener nothing changes."

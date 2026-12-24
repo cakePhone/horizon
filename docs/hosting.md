@@ -1388,8 +1388,25 @@ wait (bounded by `HORIZON_REGION_WATCHDOG_MS`, logging a warning naming any regi
 resident region has finished writing and flushing that save round, so backups taken once the command succeeds see every
 region's state on disk. A save that fails is logged (`the autosave failed`) and tried again; it never stops the server.
 `stop` brings no region home either: each region stops between two ticks, its players leave, are saved and sent away
-there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. A
-save that drops any expected entities logs `regions: save lost entities` with per-entity diagnostics: please report it.
+there, and it writes its own part with its chunks on disk, while the server thread does the same for what it holds. The
+tasks the last ticks queued for a region or for the server run first, and what those queue, for up to five rounds; one
+queued for an entity does not. A save that drops any expected entities logs `regions: save lost entities` with
+per-entity diagnostics: please report it.
+
+**Entities on their way.** An entity that went through a portal is in neither level until the other side has loaded.
+From then until a save has it in its new level it is in one list for the whole server, whichever region has it, and
+every save and the stop write that list to `data/horizon_portal_arrivals.dat`; a save that cannot write it fails. An
+entity for a level that is not there now, of a mod or a data pack that was removed, stays in that file until the level
+is back. The list and the chunks are not written at one moment yet
+([#25473](https://github.com/horizon-rust/horizon/issues/25473)): a server killed in the middle of a save can lose an
+entity that left after the list was written, or have one twice. An entity that has landed stays in the file until a save
+that has it is complete, on the disk and with every region's part. If its new chunk is written before that, because it
+unloads for example, a killed server has the entity twice: until the next autosave as a rule (five minutes), and longer
+when that save fails or a region comes home before it has written its part. An entity that walks into another region is
+handed over in memory. It joins that region a tick or two later, or, while a save runs, once that region has written its
+part of it. It is lost if the region it left writes its old chunk in that time and the server is killed before the new
+region has saved. That gap is accepted: closing it would mean writing every crossing entity out as data. All this is
+about a killed server (`kill -9`, a crash); a power cut with `sync-chunk-writes=false` can lose more.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,
 commands, menus, Input and Sneak events and payloads, their region's block and entity hooks, and `level_tick_pre`
@@ -1407,7 +1424,9 @@ until it does so.
 **When a region fails.** A watchdog looks after each region alone. A region whose tick panics, or runs for longer
 than a minute (`HORIZON_REGION_WATCHDOG_MS`), is let go: its players are disconnected unsaved (their files stay as
 the last save left them), its part of the level is freed, and its chunks and entities are read again from disk by
-whoever needs them next, so what changed there since the last save is lost. A raid it held goes on in the server
+whoever needs them next, so what changed there since the last save is lost. An entity that left the region through a
+portal since that save still arrives, so it can be there twice: where the save had it and where it went. One that arrived
+in the region since is lost with the rest. A raid it held goes on in the server
 thread's game as the region last told it at the end of a tick (and in the region that owns its centre when one
 does); the End's fight it held is read again from its file, so its progress since the last save is lost. The other regions tick on, and the log names the region and why.
 

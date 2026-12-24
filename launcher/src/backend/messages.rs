@@ -7,8 +7,9 @@ pub struct PlayFound {
     /// owns the game (the window opens its owner screen); none when it wasn't asked or the
     /// keychain didn't answer.
     pub owner: Option<bool>,
-    /// What the window says although the game starts (playing offline, a sign-in the keychain
-    /// didn't keep, an unsigned developer build, an invite that can't be read).
+    /// What the window says although the game starts (playing offline, an unsigned developer
+    /// build, an invite that can't be read). A sign-in the keychain didn't keep is said whether it
+    /// starts or not (`account::with_unsaved`).
     pub notice: Option<String>,
     /// The instance's variables, for its after-exit command.
     pub vars: crate::launch::Vars,
@@ -58,6 +59,8 @@ pub enum Msg {
     Updates(Result<Box<Updates>, String>),
     LauncherProgress(f32),
     LauncherUpdated(Result<Option<Staged>, String>),
+    /// The restarted launcher could not start, and why.
+    LauncherRestartFailed(String),
     /// `reuse_prepared_everywhere` prepared these versions.
     Reused(Vec<(String, String)>),
     /// None when secrets are kept in the OS keychain, else what to say: they last only until

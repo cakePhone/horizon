@@ -444,7 +444,11 @@ impl Launcher {
         };
         if !t.glass {
             page = page.children(self.held_notice(cx));
-            page = page.children(self.client_error.clone().map(|error| notice(error, &t)));
+            page = page.children(
+                self.client_error
+                    .clone()
+                    .map(|error| notice(tr(&error).into(), &t)),
+            );
         }
         page
     }

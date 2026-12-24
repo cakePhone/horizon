@@ -6,12 +6,20 @@
 //! other end has it before anything there can fail. Vanilla clients discard the payload, as they
 //! discard the negotiation's Query; builds from before this never send it, which is how an end
 //! knows the other is older.
+//!
+//! A mod's payload that one end lacks has nothing to do with builds: [`missing_mod`] names the mod.
 use crate::{lang::Language, text::Text};
+use horizon_protocol::payload_negotiation::{Error, Mismatch, Negotiation};
+use mod_api::PackageInfo;
 use std::cmp::Ordering;
 
 pub const CHANNEL: &str = "horizon:build";
 /// The refusal's key: the auto-reconnect never retries it.
 pub const KEY: &str = "horizon.multiplayer.build_mismatch";
+// Under `KEY`, so the auto-reconnect of any client never retries them either.
+const SERVER_LACKS_MOD: &str = "horizon.multiplayer.build_mismatch.server_lacks_mod";
+const CLIENT_LACKS_MOD: &str = "horizon.multiplayer.build_mismatch.client_lacks_mod";
+const DIFFERENT_MOD: &str = "horizon.multiplayer.build_mismatch.different_mod_version";
 /// The longest build name read from the other end.
 const MAX_BUILD: usize = 128;
 
@@ -32,6 +40,54 @@ pub fn decode(data: &[u8]) -> Option<String> {
         .ok()
 }
 
+fn translated(key: &str, args: &[Text]) -> Text {
+    let english = Language::load(&[], crate::lang::DEFAULT);
+    Text::translate_with_fallback(key, english.get(key).unwrap(), args)
+}
+
+/// The refusal when one end lacks a payload the other's mod needs; `None` for any other error.
+/// `negotiation` is the one that failed with `error`. `at_server`: whether it is the server's, so
+/// its `local` side is the server's. The mod is named by its display name among `mods`, this
+/// end's, else by the payload's namespace.
+pub fn missing_mod<'a>(
+    negotiation: &Negotiation,
+    error: &Error,
+    at_server: bool,
+    mods: impl IntoIterator<Item = &'a PackageInfo>,
+) -> Option<Text> {
+    let Error::Incompatible {
+        id,
+        reason: Mismatch::Missing,
+        local,
+        ..
+    } = error
+    else {
+        return None;
+    };
+    let namespace = id.split_once(':').map_or(id.as_str(), |(n, _)| n);
+    let mods: Vec<_> = mods.into_iter().collect();
+    let name = mods
+        .iter()
+        .find(|m| m.id() == namespace)
+        .or_else(|| mods.iter().find(|m| m.namespaces().any(|n| n == namespace)))
+        .map(|m| m.name())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(namespace);
+    // `local` is the end that has the payload.
+    let key = if negotiation.lacking_end_has_namespace(error) {
+        DIFFERENT_MOD
+    } else if local.is_some() != at_server {
+        SERVER_LACKS_MOD
+    } else {
+        CLIENT_LACKS_MOD
+    };
+    Some(
+        translated(key, &[Text::literal(name)])
+            .append("\n")
+            .append(Text::literal(error.to_string())),
+    )
+}
+
 /// The refusal for a failed negotiation between `server` and `client`; `None` for a build that
 /// never announced itself, so one older than this code. `detail` is the negotiation's error, kept
 /// on its own line for reports. `None` when both ends run the same build: then the builds are
@@ -40,10 +96,6 @@ pub fn refusal(server: Option<&str>, client: Option<&str>, detail: &str) -> Opti
     if server.is_some() && server == client {
         return None;
     }
-    let english = Language::load(&[], crate::lang::DEFAULT);
-    let translated = |key: &str, args: &[Text]| {
-        Text::translate_with_fallback(key, english.get(key).unwrap(), args)
-    };
     let named = |build: Option<&str>| match build {
         Some(build) => translated(
             "horizon.multiplayer.build_mismatch.build",
@@ -115,6 +167,72 @@ fn key(build: &str) -> Option<Key<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_mod_is_named_on_whichever_end_lacks_it() {
+        use horizon_protocol::payload_negotiation::{Control, Flow, Manifest, RegistrationPhase};
+        let manifest = |payloads: &[&str]| {
+            let mut builder = Manifest::builder();
+            for id in payloads {
+                builder
+                    .register(RegistrationPhase::Play, id, Flow::ToServer, "1", false)
+                    .unwrap();
+            }
+            builder.finish().unwrap()
+        };
+        let with_mod = manifest(&["smart_inventory:action"]);
+        // An older copy of the mod, from before `action`.
+        let older = manifest(&["smart_inventory:open"]);
+        let newer = manifest(&["smart_inventory:action", "smart_inventory:open"]);
+        let mut details = mod_api::PackageDetails::default();
+        details.name = "Smart Inventory".into();
+        let mods = [PackageInfo::new(
+            "smart_inventory".into(),
+            "1".into(),
+            mod_api::PackageKind::Code,
+            mod_api::Side::Client,
+            vec!["smart_inventory".into()],
+            vec![],
+        )
+        .with_details(details)];
+        let server_lacks = "This server doesn't have the mod Smart Inventory, and the mod only works if the server has it too. Turn the mod off to join.";
+        let different = "This server has a different version of the mod Smart Inventory. Use the same version to join.";
+        let client_lacks =
+            "This server needs the mod Smart Inventory. Install it or turn it on to join.";
+        for (local, peer, at_server, expected) in [
+            (&with_mod, Manifest::default(), false, server_lacks),
+            (&with_mod, Manifest::default(), true, client_lacks),
+            // The older server, seen by the client and by the server itself.
+            (&newer, older.clone(), false, different),
+            (&older, newer.clone(), true, different),
+        ] {
+            let mut negotiation = Negotiation::new(local.clone());
+            let error = negotiation.receive(Control::Offer(peer)).unwrap_err();
+            let text = missing_mod(&negotiation, &error, at_server, &mods)
+                .unwrap()
+                .plain();
+            assert_eq!(text.lines().next(), Some(expected));
+            assert!(text.contains("incompatible payload smart_inventory:action"));
+        }
+        // The end without the mod can only name it by its namespace.
+        for (at_server, expected) in [
+            (
+                false,
+                "This server needs the mod smart_inventory. Install it or turn it on to join.",
+            ),
+            (
+                true,
+                "This server doesn't have the mod smart_inventory, and the mod only works if the server has it too. Turn the mod off to join.",
+            ),
+        ] {
+            let mut negotiation = Negotiation::new(Manifest::default());
+            let error = negotiation
+                .receive(Control::Offer(with_mod.clone()))
+                .unwrap_err();
+            let text = missing_mod(&negotiation, &error, at_server, []).unwrap();
+            assert_eq!(text.plain().lines().next(), Some(expected));
+        }
+    }
 
     #[test]
     fn the_newer_build_is_told_by_date_or_release() {

@@ -1746,9 +1746,7 @@ impl Game<'_> {
         };
         for (dest, parcel) in parcels {
             log::debug!("regions: {} portal arrivals sent to {dest}", parcel.len());
-            self.regions
-                .tasks
-                .region(dest, move |w| w.give_arrivals(parcel));
+            self.regions.tasks.send_arrivals(dest, parcel);
         }
         if self.regions.link.is_some() {
             let waiting = self.arrivals_waiting_here() > 0;

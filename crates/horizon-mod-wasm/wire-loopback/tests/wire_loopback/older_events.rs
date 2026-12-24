@@ -157,3 +157,124 @@ fn an_older_mod_hears_that_an_entity_left_without_the_reason_and_stack() {
     assert_eq!(event.entity, 9);
     assert!(event.reason == reason);
 }
+
+/// The SDK of 7ec3f5b46c, whose blast had no `tnt_owner`.
+const FIRST_SDK: u32 = 2;
+
+/// [`told`], by a part of a mod of [`FIRST_SDK`]. `guest` gets what follows the part's index.
+fn told_part(guest: fn(&[u8]) -> Vec<u8>, call: impl FnOnce(&WasmHandler)) {
+    let index = guest::add_handler(vec![guest::view::<dyn mod_api::BlockPart>(Arc::new(Silent))]);
+    let part = WasmHandler {
+        index,
+        module: WasmMod::default(),
+    };
+    OLDER_GUEST.set(Some((FIRST_SDK, guest)));
+    call(&part);
+    OLDER_GUEST.set(None);
+}
+struct Silent;
+#[mod_api::horizon_part]
+impl mod_api::BlockPart for Silent {}
+
+/// What `values` puts as [`FIRST_SDK`] wrote it.
+fn first(values: impl FnOnce(&mut Writer)) -> Vec<u8> {
+    let mut out = Writer::for_revision(FIRST_SDK);
+    values(&mut out);
+    out.into_bytes()
+}
+
+#[test]
+fn an_older_mod_spares_a_block_of_a_blast() {
+    let mut blocks = vec![[1, 2, 3], [4, 5, 6]];
+    let mut entities = Vec::new();
+    let mut event = mod_api::ExplosionDetonateEvent {
+        dimension: "minecraft:overworld",
+        center: [0.5; 3],
+        tnt_owner: Some(9),
+        entities: &mut entities,
+        blocks: &mut blocks,
+    };
+    OLDER_GUEST.set(Some((FIRST_SDK, |sent| {
+        let known = first(|out| {
+            out.put("minecraft:overworld");
+            out.put(&[0.5f64; 3]);
+            out.put(&Vec::<mod_api::EntityRef>::new());
+            out.put(&vec![[1i32, 2, 3], [4, 5, 6]]);
+        });
+        assert_eq!(sent, known);
+        first(|out| {
+            out.put(&[0.5f64; 3]);
+            out.put(&Vec::<mod_api::EntityRef>::new());
+            out.put(&vec![[4i32, 5, 6]]);
+        })
+    })));
+    WasmMod::default().explosion_detonate(&mut guest::Guest, &mut event);
+    OLDER_GUEST.set(None);
+    assert_eq!(event.tnt_owner, Some(9));
+    assert_eq!(blocks, [[4, 5, 6]]);
+}
+
+#[test]
+fn an_older_block_entity_part_answers_its_update_tag_without_the_level() {
+    let entity = mod_api::ModBlockEntity::default();
+    let mut event = mod_api::BlockEntityUpdateTagEvent {
+        pos: [1, 64, 2],
+        level: mod_api::LevelRef::new(
+            mod_api::WorldEpoch::new(1),
+            mod_api::DimensionKey::OVERWORLD,
+        ),
+        entity: &entity,
+    };
+    told_part(
+        |sent| {
+            let known = first(|out| {
+                out.put(&[1i32, 64, 2]);
+                out.put(&mod_api::ModBlockEntity::default());
+            });
+            // It ends with the position, then the entity, whose revision is its own.
+            let tail = &sent[sent.len() - known.len()..];
+            assert_eq!(tail[..12], known[..12]);
+            first(|out| {
+                out.put(&Some(mod_api::Compound::from([(
+                    "count".into(),
+                    mod_api::Tag::Int(7),
+                )])));
+                out.put(&[1i32, 64, 2]);
+            })
+        },
+        |part| {
+            use mod_api::BlockEntityPart as _;
+            let tag = part.block_entity_update_tag(&mut event).unwrap();
+            assert_eq!(tag.get(&"count".into()), Some(&mod_api::Tag::Int(7)));
+        },
+    );
+}
+
+#[test]
+fn an_older_block_part_is_told_the_view_of_whoever_places_it() {
+    use mod_api::{Direction, PlacementContext};
+    let pos = mod_api::BlockPos::new(1, 64, 2);
+    let mut placed = PlacementContext::new(pos, Direction::Up, None);
+    placed.set_source(mod_api::PlacementSource::Player {
+        yaw: 90.0,
+        pitch: 10.0,
+        sneaking: true,
+    });
+    // Hit block, face, point and `inside`, then the view as three values.
+    let view = |context: PlacementContext, view: (f32, f32, bool)| {
+        let sent = first(|out| {
+            out.put(&mod_api::wire::published::PlacementContext::from(&context));
+        });
+        let tail = first(|out| {
+            out.put(&view.0);
+            out.put(&view.1);
+            out.put(&view.2);
+            out.put(&None::<mod_api::ItemKey>);
+            out.put(&false);
+        });
+        assert!(sent.ends_with(&tail));
+    };
+    view(placed, (90.0, 10.0, true));
+    let dispensed = PlacementContext::directional(pos, Direction::West, Direction::Up, None);
+    view(dispensed, (90.0, 0.0, false));
+}

@@ -5,3 +5,4 @@ horizon-client game::native_hit_causing_tests::a_players_blast_lends_them_to_a_h
 horizon-client game::native_hit_causing_tests::a_players_cloud_lends_them_to_a_hit_on_a_guest lib daily resources
 horizon-client game::native_hit_causing_tests::a_players_cloud_lends_them_to_a_hit_on_a_mob lib daily resources
 horizon-client game::native_hit_causing_tests::a_players_splash_potion_lends_them_to_a_hit_on_a_guest lib daily resources
+horizon-client game::native_hit_causing_tests::a_potion_nobody_threw_is_still_what_hurts_the_host lib daily resources

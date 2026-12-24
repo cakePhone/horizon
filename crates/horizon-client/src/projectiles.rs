@@ -432,6 +432,7 @@ pub struct Projectile {
     /// `updateFluidInteraction` found around the box after the move, read by
     /// the next tick's inertia (false until the first tick has moved it).
     pub touching_water: bool,
+    touching_lava: bool,
     /// `Entity.noGravity` (`NoGravity` in its save): `getGravity` is 0.
     pub no_gravity: bool,
     /// `Entity.onGround` (`OnGround` in its save). A projectile moves by
@@ -445,8 +446,8 @@ pub struct Projectile {
     pub random: OwnRandom,
     pub air_supply: i32,
     pub has_visual_fire: bool,
-    /// `Entity.fallDistance` (`fall_distance` in its save): a projectile sets
-    /// its position without `Entity.move`, so it keeps what it was given.
+    /// `Entity.fallDistance` (`fall_distance` in its save), updated when the
+    /// authoritative projectile applies block effects after moving.
     pub fall_distance: f64,
     /// `Entity.DATA_SHARED_FLAGS_ID`'s fire bit, set by the server's base tick.
     pub synced_fire: bool,
@@ -537,6 +538,10 @@ pub trait ProjectileWorld {
     /// `Entity.isInWater` as `updateFluidInteraction` sets it: some water
     /// block's surface reaches the bottom of the box (deflated by 0.001).
     fn in_water(&self, bounds: Aabb) -> bool;
+    /// Whether the projectile's movement touched a water shape, including water it crossed.
+    fn crossed_water(&self, _from: Vec3, _to: Vec3, bounds_at_end: Aabb) -> bool {
+        self.in_water(bounds_at_end)
+    }
     /// `Entity.isInLava` as `updateFluidInteraction` sets it, for the box:
     /// `Entity.baseTick` holds its on-fire damage in lava, and lava ignites
     /// (and hurts) what `applyEffectsFromBlocks` reaches.
@@ -931,6 +936,7 @@ impl Projectile {
             last_deflected_by: None,
             bubble_surfaces: Vec::new(),
             touching_water: false,
+            touching_lava: false,
             no_gravity: false,
             on_ground: false,
             support: Default::default(),
@@ -1133,7 +1139,8 @@ impl Projectile {
                 self.ignite_for_ticks(160);
             }
         }
-        if w.in_lava(self.bounds()) {
+        self.touching_lava = w.in_lava(self.bounds());
+        if self.touching_lava {
             // LavaFluid.entityInside's LAVA_IGNITE (`Entity.lavaIgnite`, 15 s).
             // Its lava hurt does nothing to these kinds (`Projectile.hurtServer`
             // only marks them hurt, a hurting projectile's refuses it outright).
@@ -1974,7 +1981,8 @@ impl Projectile {
     /// A `ThrowableProjectile`: the thrown kinds but llama spit, a plain
     /// `Projectile` with its own tick.
     fn is_throwable_projectile(&self) -> bool {
-        self.is_thrown() && self.kind != ProjectileKind::LlamaSpit
+        (self.is_thrown() && self.kind != ProjectileKind::LlamaSpit)
+            || self.kind == ProjectileKind::ExperienceBottle
     }
     /// `ThrowableProjectile.handleFirstTickBubbleColumn`: a thrown item that
     /// spawns inside a bubble column is pushed by every column block in its box
@@ -2114,9 +2122,13 @@ impl Projectile {
             self.first_tick_bubble_column(w);
         }
         let from = self.position;
+        let was_in_water = self.touching_water;
         let mut result = self.tick_inner(w, impact, client_side);
         if self.applies_block_effects() {
             self.bubble_columns_along(w, from);
+            if !client_side {
+                self.update_fall_distance(w, from, was_in_water, base_first);
+            }
         }
         // The block sweep runs at the batch that ticks the projectile
         // (Game::sweep_projectile_inside), where the level host for a part's
@@ -2139,6 +2151,40 @@ impl Projectile {
         // `WindCharge.tick`: counted down after the tick.
         self.no_deflect_ticks = self.no_deflect_ticks.saturating_sub(1);
         result
+    }
+    /// `Entity.updateFallDistanceAndCheckFallDamage`, after the sweep's block effects.
+    fn update_fall_distance(
+        &mut self,
+        w: &impl ProjectileWorld,
+        from: Vec3,
+        was_in_water: bool,
+        base_first: bool,
+    ) {
+        if self.on_ground {
+            self.fall_distance = 0.0;
+            return;
+        }
+        let movement = self.position.subtract(from);
+        if movement.y < 0.0 {
+            self.fall_distance -= movement.y;
+        }
+        if self.fall_distance == 0.0 {
+            return;
+        }
+        let bounds_at_end = self.bounds();
+        // Most projectiles' base tick follows the move. A shulker bullet's base tick
+        // has already refreshed its fluid heights at the start of this movement.
+        let (in_water, in_lava) = if base_first {
+            let bounds_at_start = bounds_at_end.move_by(from.subtract(self.position));
+            (w.in_water(bounds_at_start), w.in_lava(bounds_at_start))
+        } else {
+            (was_in_water, self.touching_lava)
+        };
+        if in_water || w.crossed_water(from, self.position, bounds_at_end) {
+            self.fall_distance *= 0.0;
+        } else if in_lava {
+            self.fall_distance *= 0.5;
+        }
     }
     /// `Projectile.deflect`, which `WindCharge` refuses while its
     /// `noDeflectTicks` last.
@@ -2674,9 +2720,9 @@ mod tests {
     /// `HoneyBlock.entityInside` from `applyEffectsFromBlocks`: a snowball
     /// falling beside honey, 0.6 east of its centre (outside the inset shape,
     /// inside the cell), slides at `getNewDeltaY(-0.05)`, its horizontal
-    /// scaled by `-0.05 / getOldDeltaY`, and its fall resets. A slow one, and
-    /// one beyond the block's cell, keep their motion. Expected values from
-    /// the official 26.3 server (`projectile honey slide` harness group).
+    /// scaled by `-0.05 / getOldDeltaY`. The slide resets the saved fall before
+    /// this tick's descent is added back. Slow or distant shots keep their motion.
+    /// Expected values from the Java server's `projectile honey slide` group.
     #[test]
     fn a_snowball_beside_honey_slides_down_it() {
         let snowball = |x: f64, velocity: Vec3| {
@@ -2688,7 +2734,10 @@ mod tests {
         };
         assert_eq!(
             snowball(6.1, Vec3::new(0.0, -0.5, 0.0)),
-            (Vec3::new(0.0, -0.12740000247955321, 0.0), 0.0)
+            (
+                Vec3::new(0.0, -0.12740000247955321, 0.0),
+                0.5247000050544841
+            )
         );
         assert_eq!(
             snowball(6.1, Vec3::new(0.1, -0.6, 0.05)).0,

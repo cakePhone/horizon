@@ -2479,6 +2479,7 @@ dependencies = [
  "horizon-optifine",
  "horizon-perf",
  "horizon-perf-format",
+ "horizon-pregen-runner",
  "horizon-protocol",
  "horizon-server-files",
  "horizon-shader-api",
@@ -2569,6 +2570,7 @@ dependencies = [
  "horizon-bench",
  "horizon-client-core",
  "horizon-client-input",
+ "horizon-client-perf",
  "horizon-client-render",
  "horizon-command",
  "horizon-core",
@@ -2586,12 +2588,12 @@ dependencies = [
  "horizon-mod-wasm",
  "horizon-narrator",
  "horizon-optifine",
- "horizon-perf",
  "horizon-perf-format",
  "horizon-protocol",
  "horizon-server-files",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-system",
  "horizon-telemetry",
  "horizon-theme",
  "horizon-threads",
@@ -2622,6 +2624,26 @@ dependencies = [
  "winit",
  "xxhash-rust",
  "zip",
+]
+
+[[package]]
+name = "horizon-client-perf"
+version = "0.1.0"
+dependencies = [
+ "fs4",
+ "horizon-bench",
+ "horizon-client-core",
+ "horizon-client-render",
+ "horizon-hooks",
+ "horizon-perf",
+ "horizon-perf-format",
+ "horizon-protocol",
+ "horizon-threads",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wgpu",
 ]
 
 [[package]]
@@ -3037,6 +3059,7 @@ dependencies = [
  "horizon-mod-render",
  "horizon-mod-wasm",
  "horizon-pack-formats",
+ "horizon-pregen-runner",
  "libloading",
  "log",
  "serde",
@@ -3368,6 +3391,13 @@ version = "0.1.0"
 dependencies = [
  "horizon-hooks",
  "horizon-platform",
+]
+
+[[package]]
+name = "horizon-pregen-runner"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
 ]
 
 [[package]]

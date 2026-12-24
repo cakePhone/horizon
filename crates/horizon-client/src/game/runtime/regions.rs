@@ -1065,6 +1065,11 @@ impl Slot {
         }
     }
 
+    /// Whether it split off regions the set has not taken in yet.
+    pub(super) fn has_born(&self) -> bool {
+        !self.born.is_empty() || !self.cell.lock().report.born.is_empty()
+    }
+
     /// What the region's ticks found, taken in.
     fn take_in(&mut self, report: Report) {
         let Report {
@@ -1924,6 +1929,13 @@ impl Game<'_> {
             self.give_arrivals(parcel);
         }
         self.regions.crossing.absorb(&mut w.regions.crossing);
+        if !self.regions.worker {
+            self.arrivals_region_home(w.regions.saves.saved);
+        } else if self.regions.saves.saved != w.regions.saves.saved {
+            let mine = self.regions.saves.saved > w.regions.saves.saved;
+            let ahead = if mine { self.queue_id() } else { w.queue_id() };
+            self.regions.tasks.arrivals.merges_ahead(ahead);
+        }
         self.regions
             .saves
             .absorb(&mut w.regions.saves, self.regions.worker);
@@ -2201,11 +2213,6 @@ impl Game<'_> {
             w.bind_lan_residents();
             self.lend_server_trips(&mut w, &conns);
             self.lend_guest_combat(&mut w, &conns);
-            for (_, parcel) in self
-                .take_arrivals_by(|d, c| (d == dim && regions.of_chunk(c) == Some(k)).then_some(()))
-            {
-                w.give_arrivals(parcel);
-            }
             laps.lap("hub");
             // The region claims its sections in the level's map: from here on it owns them.
             let id = self.regions.ids.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2224,6 +2231,11 @@ impl Game<'_> {
             });
             if let Some(link) = w.regions.link.clone() {
                 w.own_region_streaming(&link);
+            }
+            for (_, parcel) in self
+                .take_arrivals_by(|d, c| (d == dim && regions.of_chunk(c) == Some(k)).then_some(()))
+            {
+                w.give_arrivals(parcel);
             }
             lent.extend(chunks.iter().map(|c| (c.x, c.z)));
             let mut slot = Slot::new(w, id);
@@ -2603,6 +2615,9 @@ impl Game<'_> {
                     }
                     self.regions.crossing.waiting.push(parcel);
                 }
+                for (_, parcel) in w.take_arrivals_by(|_, _| Some(())) {
+                    self.give_arrivals(parcel);
+                }
                 if let Some(shell) = w.lan.as_mut() {
                     kicked = shell.hub.drop_all_unsaved(&reason);
                 }
@@ -2648,6 +2663,8 @@ impl Game<'_> {
         self.regions
             .tasks
             .merge_region(uid, super::region_tasks::SERVER);
+        // Nothing can be queued for it now: the portal arrivals its game still holds are this game's.
+        self.take_over_arrivals(uid);
         // The raids and the End's fight it held go on in the server's game, and in the region that owns their
         // ground when one does.
         self.recover_level_owned(uid);
@@ -2708,6 +2725,7 @@ impl Game<'_> {
             }
             self.server_trips.append(&mut w.server_trips);
             self.regions.crossing.absorb(&mut w.regions.crossing);
+            self.arrivals_region_home(w.regions.saves.saved);
             self.regions.saves.absorb(&mut w.regions.saves, false);
             self.adopt_parcels_for_landing();
             self.regions.spares.give(w);
@@ -3161,11 +3179,17 @@ impl Game<'_> {
             self.bind_lan_residents();
         }
         drop(transfers_step);
+        // The server's tasks run in the level a tick would run them in, not in the last one parked.
+        if self.dim != home {
+            let _ = self.enter_level(home);
+        }
+        self.run_tasks_left_at_the_stop(&mut parked);
         let _save = horizon_client::spans::startup::quiet_step("stop.regions.save");
         // Pass 2: stop and save every parked region, merge its shutdown player-save ledger back
         // into the server's `stop_players`, and pull back any raids/fight returned on the final tick.
         for (dim, mut set) in parked {
             if dim != self.dim && self.enter_level(dim).is_err() {
+                self.regions.tasks.arrivals.keep_landed();
                 self.regions.resident.insert(dim, set);
                 continue;
             }
@@ -3201,6 +3225,29 @@ impl Game<'_> {
         }
         if self.dim != home {
             let _ = self.enter_level(home);
+        }
+    }
+
+    /// What the last ticks queued for a region or for the server's game is run now, with every region parked and before
+    /// any of them is written: no tick will come for it. A raid, a pearl or a command on its way would be lost.
+    /// A task may queue another one, for a game that has had its turn: a few rounds, as many as such a chain is long.
+    fn run_tasks_left_at_the_stop(&mut self, parked: &mut [(Dim, ResidentSet)]) {
+        const ROUNDS: usize = 5;
+        for _ in 0..ROUNDS {
+            let mut ran = self.run_queued_tasks();
+            for slot in parked.iter_mut().flat_map(|(_, set)| &mut set.games) {
+                if let Some(w) = slot.game.as_deref_mut() {
+                    let _scope = w.regions.pass_owner.scope();
+                    ran |= w.run_queued_tasks();
+                }
+            }
+            if !ran {
+                return;
+            }
+        }
+        let left = self.regions.tasks.region_tasks();
+        if left > 0 {
+            log::warn!("regions: {left} tasks queued during the stop were not run");
         }
     }
 
@@ -3896,11 +3943,6 @@ impl Game<'_> {
         self.bind_lan_residents();
         self.lend_server_trips(&mut dest, &conns);
         self.lend_guest_combat(&mut dest, &conns);
-        for (_, parcel) in
-            self.take_arrivals_by(|d, c| (d == dim && layout.of_chunk(c).is_some()).then_some(()))
-        {
-            dest.give_arrivals(parcel);
-        }
         for other in neighbours {
             link.shared.ask_merge(id, other);
         }
@@ -3928,6 +3970,11 @@ impl Game<'_> {
         let born_link = RegionLink { id, ..link.clone() };
         dest.own_region_streaming(&born_link);
         dest.regions.link = Some(born_link);
+        for (_, parcel) in
+            self.take_arrivals_by(|d, c| (d == dim && layout.of_chunk(c).is_some()).then_some(()))
+        {
+            dest.give_arrivals(parcel);
+        }
         Ok(Born {
             game: dest,
             id,

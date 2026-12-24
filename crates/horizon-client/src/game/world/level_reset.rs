@@ -209,10 +209,7 @@ impl Game<'_> {
             failed.push(format!("wandering_trader.dat: {why}"));
         }
         self.creatures.reset_trader();
-        // The active level is the mod's own: its entities' portal processes and cooldowns stay.
-        let entity_portals = std::mem::take(&mut self.portals.entities);
-        self.portals = Default::default();
-        self.portals.entities = entity_portals;
+        self.forget_portal_trips();
         self.fight = Default::default();
         self.end = Default::default();
         // The world spawn is found again, in the new terrain.

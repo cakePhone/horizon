@@ -8,8 +8,21 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
 
 /// [`client_as`] with the account to recheck once the game runs (its kept ownership answer
 /// started it, [`account::GameSession::recheck`]): the caller runs it only after the command
-/// spawned, so a start that never happens asks nothing.
+/// spawned, so a start that never happens asks nothing. Prints a renewed sign-in that wasn't kept,
+/// also when the game can't start.
 pub fn client_as_with_recheck(
+    tag: &str,
+    who: Option<&str>,
+) -> Result<(Command, Option<String>), String> {
+    let client = client_leaving_unsaved(tag, who);
+    if let Some(e) = account::take_unsaved() {
+        eprintln!("{e}");
+    }
+    client
+}
+
+/// [`client_as_with_recheck`] for a caller that says [`account::take_unsaved`] itself.
+pub fn client_leaving_unsaved(
     tag: &str,
     who: Option<&str>,
 ) -> Result<(Command, Option<String>), String> {
@@ -81,9 +94,6 @@ pub fn client_as_with_recheck(
         cmd.envs(session.env);
         if let Some(e) = session.offline {
             eprintln!("Playing offline: {e}");
-        }
-        if let Some(e) = account::take_unsaved() {
-            eprintln!("{e}");
         }
     } else {
         crate::developer_offline::mark(&mut cmd);

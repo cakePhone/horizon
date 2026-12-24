@@ -1,0 +1,2 @@
+horizon-client-lib mobs::living::fall_break_tests::water_or_a_web_first_touched_by_the_landing_move_breaks_the_fall lib daily resources
+horizon-client-lib motion::tests::a_player_landing_in_the_shallowest_water_in_one_tick_takes_no_fall_damage lib daily resources

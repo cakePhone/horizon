@@ -141,6 +141,7 @@ fn particle_invalid_options(
                 ParticleType::DustColorTransition => "from_color",
                 ParticleType::SculkCharge => "roll",
                 ParticleType::Shriek => "delay",
+                ParticleType::CurrentDown => "radius",
                 _ => "",
             };
             if first.is_empty() {
@@ -174,6 +175,7 @@ fn particle_needs_options(ty: horizon_client::particles::ParticleType) -> bool {
             | ParticleType::Flash
             | ParticleType::SculkCharge
             | ParticleType::Shriek
+            | ParticleType::CurrentDown
     )
 }
 
@@ -1279,6 +1281,9 @@ impl Game<'_> {
                     Ok(_) => return Err(particle_invalid_options(&self.ui.registries, ty, &opts)),
                     Err(e) => return Err(e),
                 }
+            }
+            ParticleType::BubbleColumnUp if options_text.is_empty() => {
+                ParticleOptions::bubble_column_up(0.0)
             }
             // Every other type with options decodes its own codec
             // (`ParticleTypes.CODEC`): dust, spells, trail, vibration, sculk

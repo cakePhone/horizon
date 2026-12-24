@@ -9,7 +9,7 @@
 <!-- Tick one: it sets the pull request's label (CONTRIBUTING.md "Pull requests"). Start the title with it too:
      `kind(area): what changes`, for example `parity(mobs): ...`. -->
 
-- [ ] parity: Horizon now does what vanilla 26.3 does
+- [ ] parity: Horizon now does what vanilla 26.4.1 does
 - [ ] bug: a crash or a breakage
 - [ ] perf: faster, or less memory
 - [ ] feature: something new for players (listed under New in the release notes)

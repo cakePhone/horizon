@@ -2054,6 +2054,34 @@ def loot_set_name_and_components():
     return ops + setup('/setblock 2 220 2 minecraft:air')
 
 
+def loot_block_slot_diagnostic():
+    """Block loot uses numeric slot IDs while /item reports the requested range name."""
+    table = '{pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:apple"}]}]}'
+    return [*setup('/setblock 3 206 3 barrel'),
+            cmd(f'/loot replace block 3 206 3 weapon.offhand loot {table}'),
+            cmd(f'/loot replace block 3 206 3 container.30 loot {table}'),
+            cmd('/item replace block 3 206 3 weapon.offhand with minecraft:apple')]
+
+
+def saved_passenger_horizontal_position():
+    """Saved riders take the vehicle's X/Z and keep their own Y and live position."""
+    stand = '@e[type=armor_stand,tag=saved_mount,limit=1]'
+    item = '@e[type=item,tag=saved_rider,limit=1]'
+    pig = '@e[type=pig,tag=saved_base,limit=1]'
+    return [*setup('/summon armor_stand 8.5 220 9.5 {NoGravity:1b,Tags:["saved_mount"]}',
+                   '/summon item 12.5 224 14.5 {Item:{id:"minecraft:stone",count:1},'
+                   'NoGravity:1b,PickupDelay:32767s,Tags:["saved_rider"]}',
+                   '/summon pig 5.5 222 6.5 {NoAI:1b,Tags:["saved_base"]}'),
+            cmd(f'/ride {item} mount {stand}', expect_result=1),
+            cmd(f'/data get entity {item} Pos', expect_result=3),
+            cmd(f'/data get entity {stand} Passengers[0].Pos', expect_result=3),
+            cmd('/execute positioned 12.5 224 14.5 if entity @e[type=item,tag=saved_rider,distance=..0.1]',
+                expect_result=1),
+            cmd(f'/ride {stand} mount {pig}', expect_result=1),
+            cmd(f'/data get entity {pig} Passengers[0].Pos', expect_result=3),
+            cmd(f'/data get entity {pig} Passengers[0].Passengers[0].Pos', expect_result=3)]
+
+
 def items_and_loot():
     return [
         *setup('/clear @s', '/gamemode survival'),
@@ -9486,6 +9514,8 @@ def groups():
         ('levels', levels()),
         ('end portal entities', end_portal_entities()),
         ('items and loot', items_and_loot()),
+        ('loot block slot diagnostic', loot_block_slot_diagnostic()),
+        ('saved passenger horizontal position', saved_passenger_horizontal_position()),
         ('loot world pack tables', loot_world_pack_tables()),
         ('numeric array edits', numeric_array_edits()),
         ('projectile saved UUID', projectile_saved_uuid()),

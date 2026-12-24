@@ -5375,7 +5375,14 @@ mod tests {
             let error = root.unwrap_err().to_string();
             assert!(error.contains("be_test:shared"), "{error}");
             assert!(error.contains("be_test:missing"), "{error}");
-            assert!(!std::path::Path::new(".horizon-cache").exists());
+            // Nothing was prepared: at most the lock the preparation ran under.
+            for entry in std::fs::read_dir(".horizon-cache/mod-content")
+                .into_iter()
+                .flatten()
+            {
+                let path = entry.unwrap().path();
+                assert_eq!(path.extension(), Some("lock".as_ref()), "{path:?}");
+            }
             return;
         }
         if let Some(id) = unknown {

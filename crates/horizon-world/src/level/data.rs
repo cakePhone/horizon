@@ -370,6 +370,7 @@ named_blocks! {
     blue_ice = "blue_ice",
     ice = "ice",
     frosted_ice = "frosted_ice",
+    brittle_ice = "brittle_ice",
     snow = "snow",
     snow_block = "snow_block",
     powder_snow = "powder_snow",

@@ -89,6 +89,24 @@ stack, and, for the hotbar and other icons that arrive with `slot = -1`, per `at
 `draw.game_time_delta_ticks()` for the frame time. `item_stack` called from this hook draws the item model only, so the
 bar and count are not drawn twice. NeoForge has no counterpart.
 
+## Changing or hiding an item's count
+
+`item_count_text` is asked just before the count in an item's corner is drawn, wherever the shared decorations path
+draws one. `event.text` arrives as the game would draw it (`"64"`, or a caller's own text: a quick craft drag's yellow
+capped count, or a mod's `gui_draw_item_with` text) and `event.color` as white (`0xFFFFFFFF`, ARGB). Write a shorter
+text, clear it to hide the count, or change the colour; the text stays right-aligned to the slot's corner. A caller's
+own text is yours to keep or change, so leave text you don't recognise as it is. A stack of one shows no count and is
+not asked about, unless its caller gives text of its own. The hook runs each frame a count is drawn, so keep it cheap.
+
+```rust,ignore
+fn item_count_text(&self, _: &dyn ClientHost, event: &mut ItemCountTextEvent<'_>) {
+    let count = event.stack.count();
+    if count >= 1000 {
+        *event.text = format!("{:.1}k", count as f32 / 1000.0);
+    }
+}
+```
+
 ## Replace the ping bars in the player list
 
 Use the client hooks `tab_list_latency_width` and `tab_list_latency_draw` together. The first runs

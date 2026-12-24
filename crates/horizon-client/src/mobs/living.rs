@@ -3,6 +3,7 @@
 //! fluid slowdown and falling adjustment), fluid immersion heights, fall
 //! damage, fire and the walk animation.
 use super::{Mob, MobEvent, MobWorld};
+use crate::block_contact::{FallBreak, FallCell};
 use crate::health::DamageLevel;
 use crate::{blocks::Fluid, collisions::SceneCollisions};
 use horizon_core::jmath::Floor;
@@ -15,7 +16,7 @@ use horizon_world::native_load_context::{LoopContext, LoopSide};
 use horizon_world::{
     block_landing::LandingEntityKind,
     entity_fluid::{CurrentAccumulator, CurrentTarget},
-    entity_move::MoverType,
+    entity_move::{MovementRecord, MoverType},
     fluid::{FluidKind, FluidState},
     fluid_flow::FluidFlowWorld,
     move_gate::MoveGate,
@@ -111,6 +112,9 @@ pub struct Fluids {
     pub in_lava: bool,
     pub eye_in_water: bool,
     pub eye_in_lava: bool,
+    /// `EntityFluidInteraction.Tracker.touchedWhileMoving` for water: a move since the last
+    /// `update_fluids` passed through some, however shallow.
+    pub touched_water: bool,
 }
 impl Fluids {
     /// No water or lava in the box, and no boat interaction: the dry state
@@ -840,7 +844,7 @@ impl Mob {
                 && s.bounds.intersects(area)
                 && !self.passenger_of_same_vehicle(s.id, s.vehicle)
         };
-        match w.others_solid {
+        let mut boxes: Vec<Aabb> = match w.others_solid {
             Some(slots) => slots
                 .iter()
                 .map(|&i| &w.others[i as usize])
@@ -848,7 +852,16 @@ impl Mob {
                 .map(|s| s.bounds)
                 .collect(),
             None => w.others.iter().filter(blocks).map(|s| s.bounds).collect(),
+        };
+        for &(id, vehicle, bounds) in w.solid_entities {
+            if id != self.id
+                && bounds.intersects(area)
+                && !self.passenger_of_same_vehicle(id, vehicle)
+            {
+                boxes.push(bounds);
+            }
         }
+        boxes
     }
     /// `Entity.isPassengerOfSameVehicle` toward the entity `id` riding
     /// `vehicle`: one rides the other, or both ride the same one.
@@ -957,6 +970,16 @@ impl Mob {
         // this move's recorded position difference (`fall_dy` above), as
         // `applyEffectsFromBlocks` sums the tick's `Movement` records.
         let fall_moved = Vec3::new(moved.x, fall_dy, moved.z);
+        if self.fall_distance > 0.0 || fall_dy < 0.0 {
+            self.break_fall(
+                w,
+                MovementRecord {
+                    from,
+                    to: self.position,
+                    original: Some(wanted),
+                },
+            );
+        }
         self.check_fall_damage(w, level, fall_moved, events);
         self.restitute_movement(w, level, wanted, moved);
         self.movement_emission(w, moved, events);
@@ -1191,6 +1214,37 @@ impl Mob {
             self.impulse_grace_time = prev_grace;
         }
     }
+    /// The part of `Entity.checkInsideBlocks` the fall check waits for: a resetting block the
+    /// move's centre passes through (`Entity.onInsideBlock`) and water its box touches
+    /// (`visitedFluidDuringMovement`). The rest of the walk is `effects_from_blocks`.
+    fn break_fall(&mut self, w: &MobWorld, movement: MovementRecord) {
+        let resetting = w.block_tags.get("minecraft:fall_damage_resetting");
+        let resets = |state| resetting.is_some_and(|tag| tag.contains(&*w.facts.get(state).name));
+        let (lo, hi) = crate::block_contact::swept_cells(
+            self.bounds_at(movement.from),
+            self.bounds_at(movement.to),
+        );
+        if !crate::block_contact::may_hold_near(w.world, lo, hi, |state| {
+            w.facts.get(state).fluid == Fluid::Water || resets(state)
+        }) {
+            return;
+        }
+        let broken = FallBreak::along(
+            movement,
+            |at| self.bounds_at(at),
+            |at| {
+                let (fluid, height) = w.fluid_height(at.x, at.y, at.z);
+                FallCell {
+                    resets: resets(w.world.block(at.x, at.y, at.z)),
+                    water: (fluid == Fluid::Water).then(|| FallCell::fluid_box(at, height as f32)),
+                }
+            },
+        );
+        if broken.reset {
+            self.fall_distance = 0.0;
+        }
+        self.fluids.touched_water |= broken.water;
+    }
     /// `Entity.updateFallDistanceAndCheckFallDamage(moved.y, onGround, …)`
     /// dispatching to the species' `checkFallDamage`: the drop accumulates
     /// in double and scales by the fluids multiplier (water 0, lava 0.5)
@@ -1203,13 +1257,14 @@ impl Mob {
         events: &mut Vec<MobEvent>,
     ) {
         // 26.4 `Entity.updateFallDistanceAndCheckFallDamage` reads the
-        // tick-start fluid interaction state; fluids are not recomputed
-        // after the move (that recomputation, and its splash, moved to
-        // the tick's `updateFluidInteraction`).
+        // tick-start fluid interaction state and the water the move itself
+        // touched (`break_fall`); fluids are not recomputed after the move
+        // (that recomputation, and its splash, moved to the tick's
+        // `updateFluidInteraction`).
         if moved.y < 0.0 {
             self.fall_distance -= moved.y;
         }
-        self.fall_distance *= if self.fluids.in_water {
+        self.fall_distance *= if self.fluids.in_water || self.fluids.touched_water {
             0.0
         } else if self.fluids.in_lava {
             0.5
@@ -4253,6 +4308,8 @@ mod size_answer_tests;
 pub mod teleports;
 
 #[cfg(test)]
+mod fall_break_tests;
+#[cfg(test)]
 mod farmland_event_tests;
 #[cfg(test)]
 mod fluid_measure_tests;
@@ -4284,3 +4341,82 @@ mod name_tag_nbt_tests;
 #[cfg(test)]
 #[path = "splash_sound_tests.rs"]
 mod splash_sound_tests;
+
+#[cfg(test)]
+mod solid_entity_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn mob_collides_with_solid_general_entity_and_skips_own_nested_passenger() {
+        let mut ran = false;
+        let mut blocked_x = 0.0;
+        let mut free_x = 0.0;
+        let mut carrier_x = 0.0;
+        crate::mobs::world::with_built_test_world(
+            &[],
+            |world, registry| {
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                for cx in -1..1 {
+                    for cz in -1..1 {
+                        world
+                            .chunks
+                            .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                    }
+                }
+                for x in -4..4 {
+                    for z in -4..4 {
+                        world.set(x, 1, z, stone).unwrap();
+                    }
+                }
+            },
+            |w, types| {
+                ran = true;
+                let kind = Arc::new(types.types["minecraft:pig"].clone());
+                let box_ahead =
+                    Aabb::new(Vec3::new(1.375, 2.0, 0.375), Vec3::new(1.625, 2.375, 0.625));
+                let solid = [(42u32, None, box_ahead)];
+                let mut blocked_world = w.clone();
+                blocked_world.solid_entities = &solid;
+
+                let mut mob = Mob::new(1, Arc::clone(&kind), Vec3::new(0.5, 2.0, 0.5), 0.0);
+                mob.velocity = Vec3::new(1.5, 0.0, 0.0);
+                let mut events = Vec::new();
+                let mut test_level = crate::health::TestLevel::new(0);
+                let mut level = test_level.level();
+                let mut gate = MoveGate::default();
+                mob.do_move(&blocked_world, &mut level, &mut events, &mut gate);
+                blocked_x = mob.position.x;
+
+                let mut free_mob = Mob::new(2, Arc::clone(&kind), Vec3::new(0.5, 2.0, 0.5), 0.0);
+                free_mob.velocity = Vec3::new(1.5, 0.0, 0.0);
+                let mut gate = MoveGate::default();
+                free_mob.do_move(w, &mut level, &mut events, &mut gate);
+                free_x = free_mob.position.x;
+
+                // A collidable general entity riding this mob (directly or via an
+                // intermediate passenger, so its root vehicle is this mob's id)
+                // must not stop its own vehicle.
+                let nested_passenger = [(43u32, Some(3u32), box_ahead)];
+                let mut carrier_world = w.clone();
+                carrier_world.solid_entities = &nested_passenger;
+                let mut carrier = Mob::new(3, kind, Vec3::new(0.5, 2.0, 0.5), 0.0);
+                carrier.velocity = Vec3::new(1.5, 0.0, 0.0);
+                let mut gate = MoveGate::default();
+                carrier.do_move(&carrier_world, &mut level, &mut events, &mut gate);
+                carrier_x = carrier.position.x;
+            },
+        );
+        if !ran {
+            return;
+        }
+        assert!(
+            blocked_x < free_x - 0.5,
+            "collidable general entity should stop a moving mob (blocked_x={blocked_x}, free_x={free_x})"
+        );
+        assert!(
+            (carrier_x - free_x).abs() < 1.0e-6,
+            "a mob must not collide with its own indirect collidable passenger (carrier_x={carrier_x}, free_x={free_x})"
+        );
+    }
+}

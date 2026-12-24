@@ -52,11 +52,12 @@ const AIR_UP: f64 = 0.98;
 const AIR_ACROSS: f64 = 0.91;
 
 /// A Riptide trident raised, as the use packet told: the client's ticks ended when it came,
-/// the enchantment's level, the hand, and whether the player may have been wet then.
+/// the spin strength its component gave, the hand, and whether the player may have been wet
+/// then.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Charge {
     pub since: u64,
-    pub level: u8,
+    pub strength: f64,
     pub off_hand: bool,
     pub wet: bool,
 }
@@ -68,8 +69,9 @@ impl Charge {
     }
 }
 
-/// `trident_spin_attack_strength`: 1.5, and 0.75 for each level above the first.
-pub fn strength(level: u8) -> f64 {
+/// The stock Riptide formula, for old recordings that stored a level: 1.5, and 0.75 for
+/// each level above the first.
+pub fn stock_strength(level: u8) -> f64 {
     1.5 + 0.75 * (f64::from(level.max(1)) - 1.0)
 }
 
@@ -78,12 +80,13 @@ fn length(v: [f64; 3]) -> f64 {
 }
 
 /// A launch told to the hub, for its own limit on a move (`moved too quickly`): the client ticks
-/// ended when the release came, the trident's level and the lift, where the release found the
-/// player, and the look the launch's own move came with (the replay's), once the hub has it.
+/// ended when the release came, the trident's spin strength and the lift, where the release
+/// found the player, and the look the launch's own move came with (the replay's), once the hub
+/// has it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Told {
     pub at: u64,
-    pub level: u8,
+    pub strength: f64,
     pub lift: bool,
     pub from: [f64; 3],
     pub look: Option<[f64; 3]>,
@@ -109,7 +112,7 @@ impl Told {
         };
         let n = (ended - self.at + 1) as f64;
         let moved = [0, 1, 2].map(|k| to[k] - self.from[k]);
-        let speed = strength(self.level) + MARGIN;
+        let speed = self.strength + MARGIN;
         let kept = |drag: f64| (1.0 - drag.powf(n)) / (1.0 - drag);
         let bend = look[1].abs() * speed * (kept(AIR_UP) - kept(AIR_ACROSS));
         let (mut low, mut high) = (-FALL * n * (n + 1.0), if self.lift { LIFT } else { 0.0 });
@@ -168,19 +171,19 @@ pub struct Launch {
 }
 
 impl Launch {
-    /// A launch of a trident of `level`, let go looking along `yaw` and `pitch`, standing on the
-    /// ground (`lift`) or not.
-    pub fn new(level: u8, yaw: f32, pitch: f32, lift: bool) -> Self {
+    /// A launch of a trident with spin `strength`, let go looking along `yaw` and `pitch`,
+    /// standing on the ground (`lift`) or not.
+    pub fn new(strength: f64, yaw: f32, pitch: f32, lift: bool) -> Self {
         Self {
             look: view(yaw, pitch),
-            strength: strength(level),
+            strength,
             lift,
             ticks: 0,
             pushed: 0.0,
         }
     }
 
-    /// The velocity `TridentItem.releaseUsing` adds: the look, times the level's strength.
+    /// The velocity `TridentItem.releaseUsing` adds: the look, times the strength.
     pub fn push(&self) -> [f64; 3] {
         self.look.map(|v| v * self.strength)
     }
@@ -228,7 +231,7 @@ mod tests {
     /// (MarlBerry, 2026-11-30 00:09:52: 2.985 from the ground, of which 1.2 the lift).
     #[test]
     fn the_live_launches_fit_their_level() {
-        let launch = Launch::new(3, 20.0, -80.0, false);
+        let launch = Launch::new(3.0, 20.0, -80.0, false);
         let push = launch.push();
         assert!((length(push) - 3.0).abs() < 1e-9 && push[1] > 2.9);
         let mut launch = launch;
@@ -239,36 +242,35 @@ mod tests {
         }
         assert!(launch.over());
         assert!(!launch.allows([0.0, 0.0, 0.0]), "the spin is over");
-        let mut ground = Launch::new(3, 20.0, -80.0, true);
+        let mut ground = Launch::new(3.0, 20.0, -80.0, true);
         assert!(ground.allows([0.01, 1.2, -0.02]));
         assert!(ground.allows([0.0, -0.54, 0.0]));
         assert!(ground.allows([0.0, 0.2, 0.0]));
         // Under a ceiling, part of the lift.
-        assert!(Launch::new(3, 20.0, -80.0, true).allows([0.0, 0.4, 0.0]));
+        assert!(Launch::new(3.0, 20.0, -80.0, true).allows([0.0, 0.4, 0.0]));
     }
 
     /// A launch stronger than the level's, one not along the look, a second push, and a flight
     /// kept up after the push are not the trident's: past the replay's push, they are off.
     #[test]
     fn what_a_launch_does_not_explain() {
-        let up = |level| Launch::new(level, 0.0, -90.0, false);
-        // Level III's push is the replay's; a level I trident's tick with level III's 3 blocks is
-        // 1.5 off, twice the strength 3.
-        assert!(!up(1).allows([0.0, 1.5, 0.0]));
-        assert!(!up(3).allows([0.0, 3.0, 0.0]));
+        let up = |strength| Launch::new(strength, 0.0, -90.0, false);
+        // Strength 3's push is the replay's; strength 1.5's tick with 3 blocks is 1.5 off.
+        assert!(!up(1.5).allows([0.0, 1.5, 0.0]));
+        assert!(!up(3.0).allows([0.0, 3.0, 0.0]));
         // Looking up, pushed across.
-        assert!(!up(3).allows([2.8, -2.8, 0.0]));
-        assert!(!up(3).allows([0.3, 0.0, 0.0]));
+        assert!(!up(3.0).allows([2.8, -2.8, 0.0]));
+        assert!(!up(3.0).allows([0.3, 0.0, 0.0]));
         // The lift is only from the ground, and only up.
-        assert!(!up(3).allows([0.0, 1.2, 0.0]));
-        assert!(Launch::new(3, 0.0, -90.0, true).allows([0.0, 1.2, 0.0]));
-        assert!(!Launch::new(3, 0.0, -90.0, true).allows([0.0, -1.2, 0.0]));
+        assert!(!up(3.0).allows([0.0, 1.2, 0.0]));
+        assert!(Launch::new(3.0, 0.0, -90.0, true).allows([0.0, 1.2, 0.0]));
+        assert!(!Launch::new(3.0, 0.0, -90.0, true).allows([0.0, -1.2, 0.0]));
         // The push again on the next tick, and on a later one.
-        let mut launch = up(3);
+        let mut launch = up(3.0);
         assert!(launch.allows([0.0, 0.0, 0.0]));
         assert!(!launch.allows([0.0, 3.0, 0.0]));
         assert!(launch.over());
-        let mut launch = Launch::new(3, 0.0, -90.0, true);
+        let mut launch = Launch::new(3.0, 0.0, -90.0, true);
         assert!(launch.allows([0.0, 1.2, 0.0]) && launch.allows([0.0, -0.6, 0.0]));
         assert!(launch.allows([0.0, 0.1, 0.0]) && launch.allows([0.0, 0.0, 0.0]));
         assert!(
@@ -282,16 +284,16 @@ mod tests {
     fn a_charge_is_nine_client_ticks_and_the_hub_follows_the_path() {
         let charge = Charge {
             since: 40,
-            level: 3,
+            strength: 3.0,
             off_hand: false,
             wet: true,
         };
         assert!(!charge.full(48) && charge.full(49) && charge.full(60));
-        assert_eq!(strength(1), 1.5);
-        assert_eq!(strength(3), 3.0);
+        assert_eq!(stock_strength(1), 1.5);
+        assert_eq!(stock_strength(3), 3.0);
         let told = Told {
             at: 100,
-            level: 3,
+            strength: 3.0,
             lift: false,
             from: [10.0, 60.0, 10.0],
             look: Some(view(0.0, -90.0)),

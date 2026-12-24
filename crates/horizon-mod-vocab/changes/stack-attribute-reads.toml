@@ -1,0 +1,6 @@
+ids = [
+    "method:prelude::ItemsHost::item_default_attribute_modifiers",
+    "method:prelude::ItemsHost::item_stack_attribute_modifiers",
+]
+why = "Reads the attribute modifiers an item type has by default and those a stack grants in a slot, with the item_attribute_modifier hook's edits and the enchantments' attribute effects."
+migrate = "Additive. No change needed."

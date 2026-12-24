@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::control::Request;
 
 mod autotune;
+mod sampler;
 pub use autotune::{WORLD_GENERATION_FILE, WORLD_PROGRESS_FILE, WORLD_SCENARIO, WorldGeneration};
 
 pub const SEED: i64 = 1234;
@@ -277,7 +278,7 @@ fn run(control: &Control, setup: Setup) -> Result<PathBuf, String> {
     let pid = std::process::id();
     report.conditions.load_avg_1m = horizon_bench::load_average();
     report.conditions.power = horizon_bench::power_source().map(str::to_owned);
-    let rss = RssSampler::start(pid);
+    let sampler = sampler::Sampler::start(pid);
 
     let title = poll(control, LOAD_LIMIT, |s| {
         s["screen"] == "title" && !s["renderer"].is_null()
@@ -368,7 +369,13 @@ fn run(control: &Control, setup: Setup) -> Result<PathBuf, String> {
     if let Some(bytes) = renderer["gpu_allocated_bytes"].as_f64() {
         report.metric("memory.gpu_mb", &[bytes / f64::from(1 << 20)]);
     }
-    let samples = rss.stop();
+    let sampler::Samples {
+        rss: samples,
+        thermal,
+    } = sampler.stop();
+    if let Some(percent) = sampler::throttled_pct(&thermal) {
+        report.metric("thermal.throttled_pct", &[percent]);
+    }
     if let Some(peak) = samples.iter().map(|s| s.1).max() {
         report.metric("memory.rss_peak_mb", &[peak as f64 / f64::from(1 << 20)]);
     }
@@ -893,32 +900,6 @@ fn ms(d: Duration) -> f64 {
 
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
-}
-
-/// Samples the process's resident memory four times a second, as `tools/perf_bench.py` does.
-struct RssSampler {
-    stop: Sender<()>,
-    thread: thread::JoinHandle<Vec<(Instant, u64)>>,
-}
-
-impl RssSampler {
-    fn start(pid: u32) -> Self {
-        let (stop, stopped) = mpsc::channel();
-        let thread = thread::spawn(move || {
-            let mut samples = Vec::new();
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                stopped.recv_timeout(Duration::from_millis(250))
-            {
-                samples.extend(horizon_bench::rss_bytes(pid).map(|b| (Instant::now(), b)));
-            }
-            samples
-        });
-        Self { stop, thread }
-    }
-    fn stop(self) -> Vec<(Instant, u64)> {
-        let _ = self.stop.send(());
-        self.thread.join().unwrap_or_default()
-    }
 }
 
 #[cfg(test)]

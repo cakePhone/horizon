@@ -63,6 +63,48 @@ impl ProjectileWorld for ProjWorld<'_, '_> {
     fn in_water(&self, bounds: Aabb) -> bool {
         self.w.fluids(bounds, bounds.max_position().y).in_water
     }
+    fn crossed_water(&self, from: Vec3, to: Vec3, bounds_at_end: Aabb) -> bool {
+        use horizon_world::fluid::FluidKind;
+
+        let water = |state| {
+            self.w
+                .fluid_tables
+                .fluid(state)
+                .kind()
+                .same_family(FluidKind::Water)
+        };
+        let movement = to.subtract(from);
+        let bounds_at_start = bounds_at_end.move_by(from.subtract(to));
+        let swept = bounds_at_start.union_bounds(bounds_at_end);
+        let floor = |p: Vec3| p.components().map(horizon_core::jmath::floor_i32);
+        let lo = floor(swept.min_position());
+        let hi = floor(swept.max_position());
+        let one_column = (lo[0] >> 4, lo[2] >> 4) == (hi[0] >> 4, hi[2] >> 4);
+        if one_column && !self.w.world.may_hold(lo, hi, water) {
+            return false;
+        }
+        let lookup = |p: BlockPos| self.w.fluid_tables.fluid(self.w.world.block(p.x, p.y, p.z));
+        let eps = f64::from(1.0e-5_f32);
+        let deflated = bounds_at_end.deflate(Vec3::new(eps, eps, eps));
+        horizon_client::projectiles::swept_cells(from, to, deflated)
+            .into_iter()
+            .any(|p| {
+                let fluid = lookup(p);
+                if !fluid.kind().same_family(FluidKind::Water) {
+                    return false;
+                }
+                // `Entity.collidedWithFluid`: sweep against the fluid's own height.
+                let above = lookup(BlockPos::new(p.x, p.y.wrapping_add(1), p.z));
+                let height = if fluid.kind().same_family(above.kind()) {
+                    1.0
+                } else {
+                    fluid.own_height()
+                };
+                let at = Vec3::from_block(p);
+                let shape = Aabb::new(at, at.add_vector(Vec3::new(1.0, f64::from(height), 1.0)));
+                bounds_at_start.collided_along_vector(movement, &[shape])
+            })
+    }
     fn in_lava(&self, bounds: Aabb) -> bool {
         self.w.fluids(bounds, bounds.max_position().y).in_lava
     }

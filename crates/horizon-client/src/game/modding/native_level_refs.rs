@@ -473,11 +473,11 @@ impl Game<'_> {
         zoomed: bool,
     ) -> Option<u16> {
         let world = self.native_level_read_world(level)?;
-        // A 26.4 server's columns hold a biome per block, zoomed already: the block's, or for the noise
+        // A 26.4 server's sections hold a biome per block: the block's, or for the noise
         // biome its quart cell's centre block (`chunk::noise_biomes_of`).
         let chunk_here = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4));
         if let Some(chunk) = chunk_here
-            && chunk.block_biomes()
+            && chunk.block_biomes_at_y(pos[1])
         {
             let y = pos[1].clamp(world.shape.min_y, world.shape.max_y() - 1);
             let at = [pos[0], y, pos[2]];

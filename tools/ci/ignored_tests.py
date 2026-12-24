@@ -29,7 +29,8 @@ reason is `resources` or `game-boot` and every `harness`, `needs`, `needs-plain`
 tests it left out. The tests left out run nowhere until a machine with the data runs the shards without the flag.
 
 A row marked `daily` (`PACKAGE TEST TARGET daily REASON`, in `daily-<package>.txt`) is a test moved out of
-`verify` into the daily run with `#[ignore = "daily"]` (tools/ci/move_to_daily.py): not a known failure, it must
+`verify` into the daily run with `#[ignore = "daily"]` (tools/ci/move_to_daily.py; horizon-client's run every night,
+each in its own process: tools/ci/daily_each.py): not a known failure, it must
 pass, and its row must name a test that still runs. A package's shard runs the daily rows of the targets it
 already runs (its library; every target for the packages in INTEGRATION_TESTS); the shard `daily-rows`
 (tools/ci/ignored_shards.py; `daily-rows-launcher` for the launcher's) runs every other daily row, one `cargo test -p PACKAGE TARGET -- --ignored --exact
@@ -41,7 +42,7 @@ own lockfile (`--locked`).
 renamed test would otherwise match nothing and pass. Every test runs, then the step fails if any did.
 `--daily-tests PACKAGE TARGET` prints the tests one target's daily rows list, one per line (the Windows daily job
 runs horizon-mod-package's with `-- --ignored --exact`).
-`--report FILE` also writes the run's verdict as JSON for the daily run's summary (tools/ci/daily_summary.py): each
+`--report FILE` also writes the run's verdict as JSON: each
 problem's package, test identity, kind, panic location and policy file, the tests that passed, and the runs that
 did not complete with why (stopped()). It is written before each run too, naming that run as in progress, so a job
 stopped at its time limit still leaves one. It holds only names and numbers this script prints anyway, never test
@@ -1090,7 +1091,7 @@ if __name__ == "__main__":
     each.add_argument("--one-process-each", action="store_true", help="run them, each alone in its own process")
     each.add_argument("--list", action="store_true", help="print their commands")
     parser.add_argument("--jobs", type=int, help="cargo's -j for --needs")
-    parser.add_argument("--report", metavar="FILE", help="also write the verdict as JSON for the daily summary")
+    parser.add_argument("--report", metavar="FILE", help="also write the verdict as JSON")
     parser.add_argument("--without-data", action="store_true",
                         help="leave out the tests that need the prepared vanilla data (a runner that has none)")
     parser.add_argument("--daily-tests", nargs=2, metavar=("PACKAGE", "TARGET"),

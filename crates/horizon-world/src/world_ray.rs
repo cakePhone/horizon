@@ -165,6 +165,10 @@ pub trait FallResetHackWorld {
     type Error;
     type Block: Copy;
     type Fluid: Copy;
+    /// The player's box at `at`, in its current pose; standing by default.
+    fn player_box(&self, at: Vec3) -> Aabb {
+        fall_reset_player_box(at)
+    }
     fn block_state(&mut self, p: BlockPos) -> Result<Self::Block, Self::Error>;
     fn is_end_portal(&mut self, state: Self::Block) -> Result<bool, Self::Error>;
     fn is_end_gateway(&mut self, state: Self::Block) -> Result<bool, Self::Error>;
@@ -241,7 +245,7 @@ pub fn fall_reset_hack<W: FallResetHackWorld>(
     to: Vec3,
     max_work: usize,
 ) -> Result<i32, FallHackError<W::Error>> {
-    let entity_box = fall_reset_player_box(from);
+    let entity_box = world.player_box(from);
     let mut positions = Vec::new();
     // `ServerPlayer.fallDamageResettingHack` calls
     // `forEachBlockIntersectedBetween(to, position(), getBoundingBox())`: the

@@ -493,7 +493,7 @@ with `"replace": true` is carried as it is: the game honours it as a data pack's
 A byte-order mark is dropped. For ATM10's 42 mods that is 6 files in 4 mods, and the 42 load as
 carried. No class file is copied. It upgrades from 1.21.1 to 26.3: vanilla-type recipes (ingredients), loot tables
 (`conditions` lists become one `condition`, `functions` become `modifier`, kinds move to `type`,
-`block_state_property` becomes `match_block`, tool matches on silk touch or shears become `minecraft:tool/can_silk_touch` and
+`block_state_property` becomes `match_block`, a tag entry's `name` becomes `items`, tool matches on silk touch or shears become `minecraft:tool/can_silk_touch` and
 `minecraft:tool/can_shear`, and number providers written as a bare `{"min", "max"}` get
 `"type": "minecraft:uniform"`), and the `items/` definitions 1.21.4 introduced. 1.21.1 read such
 a bare range as uniform and 26.3 refuses it: 304 of ATM10's carried tables have them (rolls,

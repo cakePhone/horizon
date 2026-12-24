@@ -130,13 +130,26 @@ def read_world(world, stats=None):
     world = Path(world)
     if stats is not None:
         stats.update(files=0, external_chunks=0)
-    found = {}
+    dimensions = world / 'dimensions'
+    files = {}
     for dim, folder in DIMENSIONS.items():
-        base = world / 'dimensions' / dim.replace(':', '/')
+        base = dimensions / dim.replace(':', '/')
         if not base.is_dir():
             base = world / folder  # Legacy worlds use the root, DIM-1 and DIM1.
+        files[dim] = sorted((base / 'entities').glob('r.*.mca'))
+    for path in sorted(dimensions.rglob('entities/r.*.mca')):
+        parts = path.parent.parent.relative_to(dimensions).parts
+        if len(parts) < 2:
+            continue  # A resource ID needs both its namespace and a path.
+        namespace, *location = parts
+        dim = f"{namespace}:{'/'.join(location)}"
+        if dim not in DIMENSIONS:
+            files.setdefault(dim, []).append(path)
+
+    found = {}
+    for dim, regions in files.items():
         entities = []
-        for path in sorted((base / 'entities').glob('r.*.mca')):
+        for path in regions:
             if stats is not None:
                 stats['files'] += 1
             for root in chunks(path, stats):

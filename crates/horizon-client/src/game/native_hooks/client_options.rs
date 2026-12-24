@@ -58,6 +58,14 @@ impl Game<'_> {
     pub(in crate::game) fn dark_mojang_studios_background(&self) -> bool {
         dark_mojang_studios_background_snapshot(&self.settings)
     }
+    /// Whether the Toggle Attack option is on (`Options.toggleAttack`).
+    pub(in crate::game) fn toggle_attack(&self) -> bool {
+        self.settings.toggle_attack
+    }
+    /// Whether the Toggle Use option is on (`Options.toggleUse`).
+    pub(in crate::game) fn toggle_use(&self) -> bool {
+        self.settings.toggle_use
+    }
     /// A snapshot of the current chat preferences.
     pub(in crate::game) fn chat_options(&self) -> ClientChatOptions {
         let s = &self.settings;

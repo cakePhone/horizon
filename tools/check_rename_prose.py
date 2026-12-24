@@ -23,10 +23,12 @@ def check(text):
 
 
 if __name__ == '__main__':
-    changed = subprocess.check_output(['git', 'diff', '--unified=0', 'origin/main'], text=True)
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
+    changed = subprocess.check_output(['git', 'diff', '--unified=0', 'origin/main'],
+                                      encoding='utf-8', errors='replace')
     sources = [('diff', '\n'.join(line[1:] for line in changed.splitlines()
                                   if line.startswith('+') and not line.startswith('+++')))]
-    sources += [(name, Path(name).read_text()) for name in sys.argv[1:]]
+    sources += [(name, Path(name).read_text(encoding='utf-8')) for name in sys.argv[1:]]
     errors = [(name, line) for name, text in sources for line in check(text)]
     for name, line in errors:
         print(f'{name}: self-mapping in rename prose: {line}', file=sys.stderr)

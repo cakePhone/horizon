@@ -133,6 +133,13 @@ impl SaveDir {
     /// When chunk `x z`'s region record was written, as a far read finds it;
     /// None while its region is being written, or for a chunk not saved.
     pub(super) fn far_timestamp(&self, x: i32, z: i32) -> Option<u32> {
+        self.far_saved_at(x, z).flatten()
+    }
+
+    /// `far_timestamp`, telling its two answers apart: `Some(None)` for a
+    /// chunk not saved, and `None` while its region is being written, when
+    /// nothing can be said about the chunk without reading it.
+    pub(super) fn far_saved_at(&self, x: i32, z: i32) -> Option<Option<u32>> {
         let region = (x >> 5, z >> 5);
         let stamp = || {
             let cache = self.regions.lock().ok()?;
@@ -145,9 +152,9 @@ impl SaveDir {
         let path = || self.region_path("region", region.0, region.1);
         let timestamp = self
             .far_regions
-            .header(region, before, path)?
-            .timestamp(ChunkPos::new(x, z));
-        (stamp()? == before).then_some(timestamp).flatten()
+            .header(region, before, path)
+            .and_then(|header| header.timestamp(ChunkPos::new(x, z)));
+        (stamp()? == before).then_some(timestamp)
     }
 
     fn far_region_record(&self, x: i32, z: i32) -> Option<NamedTag> {

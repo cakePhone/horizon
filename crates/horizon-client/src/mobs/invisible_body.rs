@@ -1,7 +1,7 @@
 //! `LivingEntityRenderer.submit` for an invisible body its viewer still sees.
 use super::{
-    Atlas, Mob, MobData, Part, Species, WornArmor, base_transform, body_color, render_visible,
-    render_with_hidden,
+    Atlas, Mob, MobData, Part, Species, WornArmor, base_transform, render_visible,
+    render_with_hidden, translucent_body_color,
 };
 use crate::mesher::Vertex;
 
@@ -32,7 +32,7 @@ pub fn render_seen_invisible(
         );
         return;
     }
-    let tint = (body_color(m, alpha) & 0x00FF_FFFF) | 0x2600_0000;
+    let tint = translucent_body_color(m, alpha);
     render_visible(
         m,
         alpha,

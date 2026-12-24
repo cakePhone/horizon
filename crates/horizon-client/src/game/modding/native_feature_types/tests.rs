@@ -174,7 +174,7 @@ impl ModFeatureWorld for World {
 }
 
 /// A random whose bounded draws are always `next`.
-struct Fixed(i32);
+pub(in crate::game) struct Fixed(pub(in crate::game) i32);
 impl ModFeatureRandom for Fixed {
     fn next_int(&mut self) -> i32 {
         self.0
@@ -214,7 +214,7 @@ fn unbound_registry() -> &'static BlockRegistry {
 }
 
 /// Air and stone, resolved for the mods as the game resolves a world's blocks.
-fn registry() -> &'static BlockRegistry {
+pub(in crate::game) fn registry() -> &'static BlockRegistry {
     let registry = unbound_registry();
     crate::game::api_values::resolve_block_definitions(registry).unwrap();
     registry

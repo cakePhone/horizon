@@ -3,6 +3,7 @@
 //! (`ItemStack::default_attribute_modifiers`), then the mods' answer to
 //! `item_attribute_modifier` (`ItemAttributeModifierEvent`). Every reader of a
 //! stack's modifiers goes through here.
+use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_items::item_data::ModifierRow;
 use horizon_items::items::{ItemStack, Items};
 use mod_api::{
@@ -50,6 +51,50 @@ fn modified<'a>(stack: &ItemStack, rows: Cow<'a, [ModifierRow]>) -> Cow<'a, [Mod
         }
         None => rows,
     }
+}
+
+/// `EquipmentSlot`'s row name: `MainHand` is `mainhand`.
+pub fn slot_name(slot: EquipmentSlot) -> &'static str {
+    horizon_items::equipment::SLOT_NAMES[slot as usize]
+}
+
+/// `ItemAttributeModifiers.forEach(EquipmentSlot, ...)`: the rows of `rows` whose slot
+/// group applies in `slot`, as API entries. Rows the API cannot name (an unknown
+/// operation, a malformed id or slot group) are left out.
+pub fn modifiers_for_slot(rows: &[ModifierRow], slot: EquipmentSlot) -> Vec<ItemAttributeModifier> {
+    let name = slot_name(slot);
+    rows.iter()
+        .filter(|row| {
+            crate::living_attributes::modifier_applies_covered(
+                &row.slot,
+                row.coverage.as_ref(),
+                name,
+            )
+        })
+        .filter_map(entry)
+        .collect()
+}
+
+/// `EnchantmentHelper.forEachModifier(ItemStack, EquipmentSlot, ...)`: `stack`'s
+/// enchantment attribute effects that apply in `slot`, as API entries. Vanilla
+/// suffixes each effect's modifier id with `/<slot>` (`EnchantmentAttributeEffect
+/// .getModifier(level, slot)`), which is kept here.
+pub fn enchantment_modifiers_for_slot(
+    enchantments: &horizon_items::enchant::Enchantments,
+    stack: &ItemStack,
+    slot: EquipmentSlot,
+) -> Vec<ItemAttributeModifier> {
+    let name = slot_name(slot);
+    enchantments
+        .modifier_rows_in_slot(stack, |group| {
+            crate::living_attributes::modifier_applies_covered(group, None, name)
+        })
+        .into_iter()
+        .filter_map(|mut row| {
+            row.id = format!("{}/{name}", row.id);
+            entry(&row)
+        })
+        .collect()
 }
 
 const SLOT_GROUPS: [(&str, EquipmentSlotGroup); 11] = [
@@ -166,5 +211,143 @@ mod tests {
             "Bad Name!",
         );
         assert!(entry(&bad).is_none());
+    }
+
+    /// Per-slot reads keep only the rows whose slot group covers the slot,
+    /// including a mod group's declared coverage, and skip rows the API cannot
+    /// name instead of losing the whole list.
+    #[test]
+    fn modifiers_for_slot_filters_groups_and_named_coverage() {
+        let id = |text: &str| Identifier::parse(text).unwrap();
+        let rows = vec![
+            ModifierRow::new(
+                "minecraft:attack_damage",
+                "test:main",
+                3.0,
+                "add_value",
+                "mainhand",
+            ),
+            ModifierRow::new("minecraft:armor", "test:any", 1.0, "add_value", "any"),
+            ModifierRow::new("minecraft:luck", "test:hand", 0.5, "add_value", "hand"),
+            ModifierRow::new("minecraft:armor", "test:armor", 2.0, "add_value", "armor"),
+            ModifierRow::new(
+                "minecraft:luck",
+                "test:ring",
+                1.5,
+                "add_value",
+                "curios:ring",
+            )
+            .with_coverage(Some([EquipmentSlot::OffHand].into_iter().collect())),
+            ModifierRow::new("minecraft:luck", "test:bad", 1.0, "bad_op", "any"),
+            ModifierRow::new("minecraft:luck", "Bad Id!", 1.0, "add_value", "any"),
+        ];
+        let ids = |slot| -> Vec<String> {
+            modifiers_for_slot(&rows, slot)
+                .into_iter()
+                .map(|entry| entry.modifier.id.to_string())
+                .collect()
+        };
+        assert_eq!(
+            ids(EquipmentSlot::MainHand),
+            ["test:main", "test:any", "test:hand"]
+        );
+        assert_eq!(
+            ids(EquipmentSlot::OffHand),
+            ["test:any", "test:hand", "test:ring"]
+        );
+        assert_eq!(ids(EquipmentSlot::Head), ["test:any", "test:armor"]);
+        assert_eq!(ids(EquipmentSlot::Body), ["test:any"]);
+        let main = modifiers_for_slot(&rows, EquipmentSlot::MainHand);
+        assert_eq!(main[0].attribute, id("minecraft:attack_damage"));
+        assert_eq!(main[0].slot, EquipmentSlotGroup::MainHand);
+        assert_eq!(main[0].modifier.amount, 3.0);
+        let ring = modifiers_for_slot(&rows, EquipmentSlot::OffHand)
+            .into_iter()
+            .find(|entry| entry.modifier.id == id("test:ring"))
+            .expect("named modifier covers the off hand");
+        assert_eq!(
+            ring.named_slot.as_ref().unwrap().slots,
+            Some([EquipmentSlot::OffHand].into_iter().collect())
+        );
+    }
+
+    /// Enchantment attribute effects of a slot take vanilla's `/<slot>`
+    /// modifier id and keep the enchantment's slot group.
+    #[test]
+    fn enchantment_modifiers_for_slot_suffixes_slot_and_filters() {
+        let definition = serde_json::json!({
+            "description": "Respiration",
+            "max_level": 3,
+            "supported_items": "minecraft:diamond_helmet",
+            "weight": 2,
+            "min_cost": {"base": 1, "per_level_above_first": 0},
+            "max_cost": {"base": 1, "per_level_above_first": 0},
+            "anvil_cost": 4,
+            "slots": ["head"],
+            "effects": {"minecraft:attributes": [{
+                "attribute": "minecraft:oxygen_bonus",
+                "id": "minecraft:enchantment.respiration",
+                "amount": {"type": "minecraft:linear", "base": 1.0, "per_level_above_first": 1.0},
+                "operation": "add_value"
+            }]}
+        });
+        let enchantments = horizon_items::enchant::Enchantments::default()
+            .with_entries([("minecraft:respiration", &definition)])
+            .unwrap()
+            .unwrap();
+        let mut helmet = ItemStack::new("minecraft:diamond_helmet", 1);
+        helmet.enchant("minecraft:respiration", 3);
+        let head = enchantment_modifiers_for_slot(&enchantments, &helmet, EquipmentSlot::Head);
+        assert_eq!(head.len(), 1);
+        assert_eq!(
+            head[0].attribute,
+            Identifier::parse("minecraft:oxygen_bonus").unwrap()
+        );
+        assert_eq!(
+            head[0].modifier.id,
+            Identifier::parse("minecraft:enchantment.respiration/head").unwrap()
+        );
+        assert_eq!(head[0].modifier.amount, 3.0);
+        assert_eq!(head[0].modifier.operation, AttributeOperation::AddValue);
+        assert_eq!(head[0].slot, EquipmentSlotGroup::Head);
+        assert!(
+            enchantment_modifiers_for_slot(&enchantments, &helmet, EquipmentSlot::Chest).is_empty()
+        );
+    }
+
+    /// An enchantment whose slot groups overlap grants each of its effects once in a slot,
+    /// two effects that look alike included.
+    #[test]
+    fn overlapping_slot_groups_grant_an_effect_once() {
+        let effect = serde_json::json!({
+            "attribute": "minecraft:armor",
+            "id": "test:guard",
+            "amount": 2.0,
+            "operation": "add_value"
+        });
+        let definition = serde_json::json!({
+            "description": "Guard",
+            "max_level": 1,
+            "supported_items": "minecraft:diamond_sword",
+            "weight": 1,
+            "min_cost": {"base": 1, "per_level_above_first": 0},
+            "max_cost": {"base": 1, "per_level_above_first": 0},
+            "anvil_cost": 1,
+            "slots": ["any", "mainhand", "hand"],
+            "effects": {"minecraft:attributes": [effect.clone(), effect]}
+        });
+        let enchantments = horizon_items::enchant::Enchantments::default()
+            .with_entries([("test:guard", &definition)])
+            .unwrap()
+            .unwrap();
+        let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
+        sword.enchant("test:guard", 1);
+        let main = enchantment_modifiers_for_slot(&enchantments, &sword, EquipmentSlot::MainHand);
+        assert_eq!(main.len(), 2, "one entry per effect, not per slot group");
+        assert_eq!(main[0].slot, EquipmentSlotGroup::Any);
+        assert_eq!(
+            enchantment_modifiers_for_slot(&enchantments, &sword, EquipmentSlot::Head).len(),
+            2
+        );
     }
 }

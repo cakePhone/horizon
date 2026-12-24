@@ -3137,6 +3137,7 @@ impl Game<'_> {
                         self.set_mob_hurt_target(attacker, Some(id));
                     }
                 }
+                MobEvent::HitWrite(write) => self.apply_hit_write(*write),
                 MobEvent::ElderCurse { mob, at, silent } => self.elder_curse(mob, at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
                     let v = Vec3::new(velocity[0], velocity[1], velocity[2]);
@@ -3922,6 +3923,9 @@ impl Game<'_> {
                     }
                 }
                 MobEvent::CrackTurtleEgg { pos } => self.crack_turtle_egg(pos)?,
+                MobEvent::StepBrittleIce { pos } => {
+                    self.brittle_ice_step(BlockPos::new(pos[0], pos[1], pos[2]))?
+                }
                 MobEvent::BedOccupied { pos, occupied } => self.set_bed_occupied(pos, occupied),
                 MobEvent::SetDoorOpen { pos, open } => {
                     let pos = BlockPos::new(pos[0], pos[1], pos[2]);
@@ -4488,6 +4492,11 @@ impl Game<'_> {
                 }
             }
         }
+    }
+    /// `BrittleIceBlock.stepOn` for an entity that may crack the ice at `pos`.
+    pub(in crate::game) fn brittle_ice_step(&mut self, pos: BlockPos) -> Result<()> {
+        self.with_level(|b, level, ticks| b.brittle_ice_step(level, ticks, pos));
+        self.process_level_events()
     }
     /// `TurtleEggBlock.decreaseEggs` after an entity's step or landing won its
     /// roll (`destroyEgg`): the break sound and the remaining eggs (a stack of
@@ -9606,6 +9615,7 @@ impl Game<'_> {
     /// poses entities: a new frame of draws, the store restarted when the
     /// renderer's no longer matches. Once per frame, before any entity draws.
     pub(super) fn begin_skinning(&self) {
+        self.prune_stand_draws();
         let renderer = self.renderer.as_ref().filter(|r| r.skins_entities());
         match renderer.and_then(|r| r.skinned_models()) {
             Some(stored) => {
@@ -9902,6 +9912,8 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            // The colour of its own model as a mod's `render_living_tint` gave it.
+            let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);
             let layer_plan = self.entity_layer_plan(mob);
             let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {

@@ -158,6 +158,7 @@ classes! {
     Frogspawn = "FrogspawnBlock" => "horizon:class/frogspawn",
     Ice = "IceBlock" => "horizon:class/ice",
     FrostedIce = "FrostedIceBlock" => "horizon:class/frosted_ice",
+    BrittleIce = "BrittleIceBlock" => "horizon:class/brittle_ice",
     AbstractFurnace = "AbstractFurnaceBlock" => "horizon:class/abstract_furnace",
     GlazedTerracotta = "GlazedTerracottaBlock" => "horizon:class/glazed_terracotta",
     Multiface = "MultifaceBlock" => "horizon:class/multiface",

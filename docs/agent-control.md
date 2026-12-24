@@ -526,8 +526,8 @@ game itself uses. Pass the world's game directory with `--game-dir`: mods are se
 without it the current directory is used.
 
 ```sh
-horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into native
-horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.3 convert /path/to/world-copy --into anvil
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.4.1 convert /path/to/world-copy --into native
+horizon-client --game-dir /path/to/instance --resources /path/to/prepared/26.4.1 convert /path/to/world-copy --into anvil
 ```
 
 For a stopped `horizon-server` instance, `horizon-server [--dir DIR] convert --into native|anvil`

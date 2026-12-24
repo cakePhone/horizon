@@ -850,14 +850,13 @@ impl Minecart {
                 }
                 CartKind::Rideable => {}
             }
-            map.remove(&JavaString::from("LootTable"));
-            map.remove(&JavaString::from("LootTableSeed"));
-            if let Some(pending) = &self.loot {
-                let items = map.get(&"Items".into()).cloned();
-                pending.write_tags(map);
-                if self.items.iter().any(Option::is_some) {
-                    map.extend(items.map(|items| ("Items".into(), items)));
+            horizon_client::save::PendingContainerLoot::clear_tags(map);
+            match &self.loot {
+                Some(pending) if self.items.iter().any(Option::is_some) => {
+                    pending.write_beside_items(map);
                 }
+                Some(pending) => pending.write_tags(map),
+                None => {}
             }
         }
         tag
@@ -909,7 +908,7 @@ impl Minecart {
         c.first_tick = flag("HasTicked", false);
         if kind.slots() > 0 {
             c.loot = horizon_client::save::PendingContainerLoot::from_tag(tag);
-            c.items = if c.loot.is_some() {
+            c.items = if horizon_client::save::PendingContainerLoot::hides_items(tag) {
                 vec![None; kind.slots()]
             } else {
                 horizon_client::save::decode_items(tag.get("Items"), kind.slots())

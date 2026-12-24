@@ -200,6 +200,30 @@ fn an_elder_guardian_particle_spawns_the_apparition_from_any_distance() {
 }
 
 #[test]
+fn freezing_particle_construction_matches_vanilla_local_random_draws() {
+    // Bit-exact initial fields from the actual 26.4.1 FreezingParticle provider,
+    // using the particle-local seed recovered by VanillaParticleProvidersOracle.
+    let mut engine = empty_engine();
+    let particle = engine
+        .make(
+            &ParticleOptions::simple(ParticleType::Freezing),
+            [0.3125, 66.6875, -0.40625],
+            [0.0; 3],
+            -7_170_757_764_064_842_091,
+        )
+        .unwrap();
+    let fields = engine.snapshot(&particle);
+    assert_eq!(fields.lifetime, 34);
+    assert_eq!(
+        fields.velocity.map(f64::to_bits),
+        [0x3f8101d280000000, 0x3f5b858c20000000, 0x3f8279db60000000],
+    );
+    let quad = fields.quad.unwrap();
+    assert_eq!(quad.size.map(f32::to_bits), [0x3e007a1c; 2]);
+    assert_eq!(quad.roll.map(f32::to_bits), [0xbe44c49a, 0]);
+}
+
+#[test]
 fn legacy_spell_providers_use_velocity_rgb_and_their_original_alpha_rules() {
     let mut engine = empty_engine();
     let velocity = [0.25, 0.5, 0.75];

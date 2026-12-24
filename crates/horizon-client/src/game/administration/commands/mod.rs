@@ -1436,15 +1436,8 @@ impl Game<'_> {
         if empty {
             return wrapped;
         }
-        let mut rarity = self.item_rarity(item);
-        if !s.enchantments().is_empty() {
-            rarity = match rarity.as_str() {
-                "rare" => "epic".into(),
-                "epic" => rarity,
-                _ => "rare".into(),
-            };
-        }
-        let color = match rarity.as_str() {
+        let default_rarity = self.item_rarity(item);
+        let color = match horizon_client::item_tooltip::rarity(s, &default_rarity) {
             "uncommon" => text::YELLOW,
             "rare" => text::AQUA,
             "epic" => text::LIGHT_PURPLE,

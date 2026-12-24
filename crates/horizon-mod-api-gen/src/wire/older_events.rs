@@ -1,11 +1,28 @@
-//! Events that got fields after an SDK was published. A mod of that SDK gets the event it knows:
-//! [`names::layouts`](super::names::layouts) hashes the call without those fields for the
-//! revisions before `since`, and the host neither sends them nor waits for them in the answer.
+//! Events that got fields after an SDK was published, or whose host or a field's type changed. A
+//! mod of that SDK gets the event it knows: [`names::layouts`](super::names::layouts) hashes the
+//! call as it was for the revisions before `since`, and the host neither sends what was added nor
+//! waits for it in the answer.
 use super::Method;
 use super::ty::{Field, Ty, Types};
 
-/// Name a hook here when its event gets a field, and the fields that were not in it.
+/// Name a hook here when its event changes, and how it was.
 pub(super) const GROWN: &[Grown] = &[
+    Grown::new("explosion_detonate", 3, &["tnt_owner"]),
+    Grown {
+        owner: "BlockEntityPart",
+        ..Grown::new("block_entity_update_tag", 3, &["level"])
+    },
+    // On the wire this is `neighbor_changed`, which had a host that couldn't write.
+    Grown {
+        owner: "BlockPart",
+        host: Some(("LevelWriteHost", "LevelTicksHost")),
+        ..Grown::new("neighbor_changed_v2", 3, &[])
+    },
+    Grown {
+        owner: "BlockPart",
+        reshaped: Some(("context", "PlacementContext")),
+        ..Grown::new("state_for_placement", 3, &[])
+    },
     Grown::new("entity_leave_level", 4, &["reason", "stack"]),
     Grown {
         owned: Some("crate::published_events::LivingHealEvent"),
@@ -16,23 +33,37 @@ pub(super) const GROWN: &[Grown] = &[
     Grown::new("living_flying_speed", 4, &["living"]),
 ];
 
+/// Each host a hook has now, with the one it had.
+pub(super) fn older_hosts() -> std::collections::BTreeSet<(&'static str, &'static str)> {
+    GROWN.iter().filter_map(|grown| grown.host).collect()
+}
+
 /// What one hook's event got.
 pub(super) struct Grown {
+    owner: &'static str,
     hook: &'static str,
-    /// The wire revision that has the `added` fields.
+    /// The wire revision that has the event as it is now.
     pub(super) since: u32,
     added: &'static [&'static str],
     /// The event as it was, if it borrowed nothing before: it was hashed as an owned type then.
     pub(super) owned: Option<&'static str>,
+    /// The hook's host, and the one it had, a supertrait of it: an older mod is lent only that.
+    pub(super) host: Option<(&'static str, &'static str)>,
+    /// A `&` field, never handed back, that crossed in another form, and the type
+    /// `wire::published` keeps for it.
+    pub(super) reshaped: Option<(&'static str, &'static str)>,
 }
 
 impl Grown {
     const fn new(hook: &'static str, since: u32, added: &'static [&'static str]) -> Self {
         Self {
+            owner: "Hooks",
             hook,
             since,
             added,
             owned: None,
+            host: None,
+            reshaped: None,
         }
     }
 
@@ -40,12 +71,17 @@ impl Grown {
     /// SDKs, whose events have none of it yet.
     pub(super) fn of(types: &Types<'_>, m: &Method) -> Option<&'static Self> {
         (GROWN.iter())
-            .find(|grown| m.owner == "Hooks" && m.name == grown.hook)
-            .filter(|grown| !grown.found(types, m).1.is_empty())
+            .find(|grown| m.owner == grown.owner && m.name == grown.hook)
+            .filter(|grown| grown.added.is_empty() || !grown.found(types, m).1.is_empty())
     }
 
     pub(super) fn adds(&self, field: &str) -> bool {
         self.added.contains(&field)
+    }
+
+    /// The type the event's `field` crossed as, if not as it does now.
+    pub(super) fn reshapes(&self, field: &str) -> Option<&'static str> {
+        (self.reshaped).and_then(|(name, was)| (name == field).then_some(was))
     }
 
     /// The definition of `m`'s event, and the fields it got.

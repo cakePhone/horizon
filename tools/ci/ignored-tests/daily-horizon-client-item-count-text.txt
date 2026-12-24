@@ -1,0 +1,2 @@
+# The item_count_text hook test boots a client Game with prepared resources.
+horizon-client game::native_hooks::item_count_text::tests::a_mod_changes_hides_and_recolours_its_item_s_count lib daily resources

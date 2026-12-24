@@ -2083,6 +2083,7 @@ impl Recorder {
         }
         Some(Window {
             legacy_status: false,
+            legacy_launch: false,
             commit: option_env!("HORIZON_COMMIT").unwrap_or("").to_owned(),
             dimension: level.dim.to_owned(),
             config: self.settings.clone(),

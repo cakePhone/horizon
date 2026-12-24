@@ -142,6 +142,7 @@ fn load(folder: &Path) -> Result<Vec<&'static mod_api::__private::native::Native
 pub fn main() {
     horizon_guest_stack::run_main(|| {
         crate::exit_if_compile_child();
+        crate::register_platform();
         let startup = horizon_client::entry::prepare();
         let result = std::env::current_exe()
             .map_err(|e| e.to_string())

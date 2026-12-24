@@ -136,9 +136,9 @@ pub struct ClientTick {
     /// or, when its answers were more than [`UNANSWERED`] pings behind, the one [`UNANSWERED`] ticks
     /// before the last ping.
     pub seen: Option<u64>,
-    /// A Riptide launch the tick's packets told of ([`super::launch`]): the trident's level, and
-    /// whether the player stood on the ground (the lift).
-    pub launch: Option<(u8, bool)>,
+    /// A Riptide launch the tick's packets told of ([`super::launch`]): the trident's spin
+    /// strength, and whether the player stood on the ground (the lift).
+    pub launch: Option<(f64, bool)>,
     /// The tick's last ServerboundUseItemPacket (true) or RELEASE_USE_ITEM (false), if it had
     /// one: from a release on, the client uses no item until its next use, whatever the server
     /// has it using by the time the tick is played.
@@ -438,20 +438,20 @@ impl Record {
     }
 
     /// ServerboundPlayerActionPacket RELEASE_USE_ITEM that lets go of a Riptide trident of
-    /// `level` after a full charge, wet: the tick being heard is a launch's, with the lift off
+    /// `strength` after a full charge, wet: the tick being heard is a launch's, with the lift off
     /// the ground where the player stood (`lift`).
     ///
     /// The game says so after the hub heard the release, and maybe the end of its tick: the
     /// launch is the tick's that had the release.
-    pub fn launched(&mut self, level: u8, lift: bool) {
-        self.note(|| Op::Launched(level, lift));
+    pub fn launched(&mut self, strength: f64, lift: bool) {
+        self.note(|| Op::Launched(strength, lift));
         let tick = if self.current.used == Some(false) {
             Some(&mut self.current)
         } else {
             self.ticks.iter_mut().rev().find(|t| t.used == Some(false))
         };
         if let Some(tick) = tick {
-            tick.launch = Some((level, lift));
+            tick.launch = Some((strength, lift));
         }
     }
 

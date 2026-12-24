@@ -1,1 +1,2 @@
 horizon-client game::functions::loading_tests::datapack_list_rescans_the_world_folder lib daily resources
+horizon-client game::functions::loading_tests::broken_mod_files::a_mods_bad_slot_source_is_skipped_and_a_world_packs_refuses_the_load lib daily resources

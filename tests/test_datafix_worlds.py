@@ -49,6 +49,32 @@ class BotReadVarint(unittest.TestCase):
 
 
 class BotConfiguration(unittest.TestCase):
+    def test_26_4_compression_is_enabled_after_the_options_acknowledgment(self):
+        # A threshold of 256 followed by a LoginFinished profile (UUID, name,
+        # zero properties, and compression option bit). The configuration
+        # finish packet uses the new uncompressed-under-threshold framing.
+        setup = b'\x03\x03\x80\x02'
+        profile = b'\x02' + b'\x00' * 16 + b'\x08Upgrader\x00'
+        for wire, expected in (
+            (setup + b'\x1c' + profile + b'\x02\x02\x00\x03',
+             [b'\x01\x03', b'\x02\x00\x03']),
+            (setup + b'\x02\x06\x02\x1d\x00' + profile + b'\x00\x02\x00\x03',
+             [b'\x01\x05', b'\x02\x00\x03', b'\x02\x00\x03']),
+        ):
+            with self.subTest(wire=wire.hex()):
+                bot = datafix_worlds.Bot.__new__(datafix_worlds.Bot)
+                bot.protocol = 778
+                bot.threshold = -1
+                bot.buffer = wire
+                sent = []
+                bot.sock = SimpleNamespace(sendall=sent.append)
+
+                bot.finish_login()
+                bot.configure()
+
+                self.assertEqual(sent, expected)
+                self.assertEqual(bot.buffer, b'')
+
     def test_unrelated_uuid_payload_does_not_abort_configuration(self):
         bot = datafix_worlds.Bot.__new__(datafix_worlds.Bot)
         bot.protocol = 766
@@ -90,6 +116,7 @@ class Shards(unittest.TestCase):
                 for patch in (mock.patch.object(harness, 'LOCAL', root), mock.patch.object(harness, 'WORLDS', root / 'worlds'),
                               mock.patch.object(harness, 'RUN', root / 'run'), mock.patch.object(tool, 'LOCAL', root),
                               mock.patch.object(harness.subprocess, 'run', generate),
+                              mock.patch.object(harness, 'coverage_26_4', return_value={}),
                               mock.patch.object(harness, 'java_classpath', lambda: ''),
                               mock.patch.object(harness, 'run_vanilla', lambda path, world, *_: mine.append(world.name)),
                               mock.patch.object(sys, 'argv', ['datafix', '--vanilla-only']),

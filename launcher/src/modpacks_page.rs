@@ -737,7 +737,7 @@ impl Launcher {
                 }))
                 .child(counts)
                 .child(buttons)
-                .children(self.client_error.clone().map(|e| notice(e, &t)))
+                .children(self.client_error.clone().map(|e| notice(tr(&e).into(), &t)))
                 .children(notes.into_iter().map(|n| {
                     text(theme::CAPTION)
                         .max_w(px(720.))

@@ -74,7 +74,7 @@ def main():
              '(ProfilerPieChart.extractRenderState, GuiProfilerChartRenderer) is checked in game.')
     harness.differential(
         'rust-profiler-chart-parity', 'VanillaProfilerChartOracle', 'profiler_chart_probe', make_cases, scope,
-        sources=[lab.ROOT / 'crates/horizon-client/src/profiler_chart.rs'])
+        sources=[lab.ROOT / 'crates/horizon-client-perf/src/profiler_chart.rs'])
 
 
 if __name__ == '__main__':

@@ -888,6 +888,7 @@ impl Game<'_> {
         parked.world.game_time = self.world.game_time;
         self.levels.parked.insert(dim, parked);
         self.levels.runtime.mark_open(id);
+        self.place_arrivals_of_new_level();
         self.native_level_opened(dim);
         Ok(())
     }

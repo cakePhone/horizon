@@ -4,6 +4,7 @@
 //! The body is written by destructuring it whole: a field added to `PlayerMotion`, `Replay` or
 //! `Record` stops the build here until it is written or skipped on purpose.
 
+use super::super::launch::stock_strength;
 use super::super::record::{Change, ClientTick, Record, Restart, Worn};
 use super::super::{Over, Played, Replay};
 use crate::effects::StatusFlags;
@@ -82,6 +83,9 @@ pub struct R<'a> {
     at: usize,
     /// Whether a status carries its active effects (format 9 on).
     effects: bool,
+    /// Whether a launch carries its strength as `f64` (format 10 on); earlier formats carry a
+    /// stock Riptide level as `u8`.
+    launch_strength: bool,
 }
 
 impl<'a> R<'a> {
@@ -90,6 +94,7 @@ impl<'a> R<'a> {
             bytes,
             at: 0,
             effects: true,
+            launch_strength: true,
         }
     }
     /// A reader of a format 7 or 8 window, whose statuses carry no effects, when `legacy`.
@@ -98,6 +103,14 @@ impl<'a> R<'a> {
             effects: !legacy,
             ..Self::new(bytes)
         }
+    }
+    /// Reads launches from a format 7..9 window, whose launches carry a stock Riptide level.
+    pub fn with_legacy_launch(mut self, legacy_launch: bool) -> Self {
+        self.launch_strength = !legacy_launch;
+        self
+    }
+    pub fn launch_strength(&self) -> bool {
+        self.launch_strength
     }
     pub fn done(&self) -> bool {
         self.at == self.bytes.len()
@@ -898,8 +911,8 @@ pub fn put_tick(w: &mut W, t: &ClientTick) {
     w.opt(position, W::three);
     w.opt(flags, W::u8);
     w.opt(seen, W::u64);
-    w.opt(launch, |w, (level, lift)| {
-        w.u8(level);
+    w.opt(launch, |w, (strength, lift)| {
+        w.f64(strength);
         w.bool(lift);
     });
     w.opt(used, W::bool);
@@ -918,7 +931,14 @@ pub fn get_tick(r: &mut R) -> Result<ClientTick> {
         position: r.opt(R::three)?,
         flags: r.opt(R::u8)?,
         seen: r.opt(R::u64)?,
-        launch: r.opt(|r| Ok((r.u8()?, r.bool()?)))?,
+        launch: r.opt(|r| {
+            let strength = if r.launch_strength {
+                r.f64()?
+            } else {
+                stock_strength(r.u8()?)
+            };
+            Ok((strength, r.bool()?))
+        })?,
         used: r.opt(R::bool)?,
         slowed: r.opt(|r| Ok((r.f32()?, r.bool()?)))?,
     })

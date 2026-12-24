@@ -1084,6 +1084,10 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> Result<(), String>;
     /// False for memory: secrets are gone when the launcher closes.
     fn persistent(&self) -> bool;
+    /// Whether what [`Self::set`] last took for `key` outlasts the launcher.
+    fn keeps(&self, _key: &str) -> bool {
+        self.persistent()
+    }
     /// Whether `error`, from a call here, only says the answer is still to come (an unlock prompt
     /// left open), not that the store refused.
     fn still_waiting(&self, _error: &str) -> bool {
@@ -1963,9 +1967,21 @@ fn credential_manager_says(code: u32) -> Option<&'static str> {
     (code == ERROR_NOT_ENOUGH_MEMORY).then_some(CREDENTIAL_MANAGER_FULL)
 }
 
-/// A running executable removed by an older macOS updater cannot create Keychain credentials.
-#[cfg(any(target_os = "macos", test))]
+/// A launcher whose files were replaced or removed while it runs can't create Keychain
+/// credentials. The window shows a restart button beside it ([`needs_launcher_restart`]).
+/// In English, translated where it is shown: the launcher tells it by its text, and the language can
+/// change while it is on screen.
 pub const MACOS_LAUNCHER_RESTART: &str = "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.";
+
+/// macOS can't match the running launcher to its signature and refuses to keep a sign-in for it.
+/// What [`ThisRun`] keeps instead, and what the player can do.
+/// In English, as [`MACOS_LAUNCHER_RESTART`].
+pub const MACOS_LAUNCHER_UNVERIFIED: &str = "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.";
+
+/// Whether a failed sign-in works again only once the launcher is restarted.
+pub fn needs_launcher_restart(error: &str) -> bool {
+    error == MACOS_LAUNCHER_RESTART
+}
 
 /// The saved sign-in is another build's: macOS knows an app without a Developer ID by its exact
 /// build, so each update asks, and a dismissed or wrong password refuses the read (#26207).
@@ -1978,9 +1994,12 @@ pub fn macos_keychain_refused() -> &'static str {
 #[cfg(any(target_os = "macos", test))]
 fn macos_keychain_says(code: i32) -> Option<&'static str> {
     match code {
-        // CSSM's Unix ENOENT, and errSecCSStaticCodeNotFound from the item API: Keychain cannot
-        // identify an executable removed by an older updater.
+        // CSSM's Unix ENOENT and errSecCSStaticCodeNotFound: the executable is gone.
         100002 | -67068 => Some(MACOS_LAUNCHER_RESTART),
+        // errSecCSStaticCodeChanged and errSecCSInfoPlistFailed: what macOS finds at the running
+        // launcher's path isn't one whole launcher. Opening it again didn't help the player of
+        // #27130, whose app on disk verified; restarting the Mac did.
+        -67034 | -67030 => Some(MACOS_LAUNCHER_UNVERIFIED),
         // errSecAuthFailed, whose own text blames a user name or passphrase nobody entered.
         -25293 => Some(macos_keychain_refused()),
         _ => None,
@@ -2141,16 +2160,100 @@ pub const NO_KEYCHAIN: &str = "No keychain available: you are signed in until th
 /// What the keychain answered when [`store`] fell back to memory.
 static NO_KEYCHAIN_WHY: OnceLock<String> = OnceLock::new();
 
-/// What the window and the CLI say when sign-ins last only this run: [`NO_KEYCHAIN`] and why.
-/// None while the keychain keeps them.
-pub fn no_keychain() -> Option<String> {
+/// What the window and the CLI say when the sign-ins of `accounts` last only this run:
+/// [`NO_KEYCHAIN`] and why, or that macOS refused some of them ([`ThisRun`]). None while the
+/// keychain keeps them.
+pub fn no_keychain(accounts: &[Account]) -> Option<String> {
     if store().persistent() {
-        return None;
+        return this_run_only(store(), accounts);
     }
     Some(match NO_KEYCHAIN_WHY.get() {
         Some(why) => format!("{NO_KEYCHAIN} The keychain said: {why}"),
         None => NO_KEYCHAIN.into(),
     })
+}
+
+/// [`MACOS_LAUNCHER_UNVERIFIED`] when `store` has a sign-in of `accounts` only for this run, after
+/// the names it is about if there are others.
+fn this_run_only(store: &dyn SecretStore, accounts: &[Account]) -> Option<String> {
+    let names: Vec<&str> = accounts
+        .iter()
+        .filter(|a| !store.keeps(&a.uuid))
+        .map(|a| a.name.as_str())
+        .collect();
+    let said = crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED);
+    match names.len() {
+        0 => None,
+        _ if accounts.len() == 1 => Some(said.into()),
+        _ => Some(format!("{}: {said}", names.join(", "))),
+    }
+}
+
+/// The Keychain, with memory for the sign-ins macOS refuses to keep because it can't verify the
+/// launcher ([`MACOS_LAUNCHER_UNVERIFIED`], #27130): they last until the launcher closes, as
+/// without a keychain, and are never written to disk. Every other refusal stays an error.
+#[cfg(any(target_os = "macos", test))]
+struct ThisRun {
+    keychain: Box<dyn SecretStore>,
+    kept: Mutex<HashMap<String, String>>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ThisRun {
+    fn new(keychain: Box<dyn SecretStore>) -> Self {
+        Self {
+            keychain,
+            kept: Mutex::default(),
+        }
+    }
+    fn kept(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl SecretStore for ThisRun {
+    /// The copy kept here first: the Keychain may still hold the one before it.
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        let kept = self.kept().get(key).cloned();
+        match kept {
+            Some(secret) => Ok(Some(secret)),
+            None => self.keychain.get(key),
+        }
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+        match self.keychain.set(key, secret) {
+            Ok(()) => {
+                self.kept().remove(key);
+                Ok(())
+            }
+            Err(why) if why == MACOS_LAUNCHER_UNVERIFIED => {
+                self.kept().insert(key.into(), secret.into());
+                Ok(())
+            }
+            Err(why) => Err(why),
+        }
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.keychain.delete(key)?;
+        self.kept().remove(key);
+        Ok(())
+    }
+    fn persistent(&self) -> bool {
+        self.keychain.persistent()
+    }
+    fn keeps(&self, key: &str) -> bool {
+        !self.kept().contains_key(key)
+    }
+    fn still_waiting(&self, error: &str) -> bool {
+        self.keychain.still_waiting(error)
+    }
+    fn lock_file(&self) -> Option<PathBuf> {
+        self.keychain.lock_file()
+    }
+    fn operations(&self) -> &Mutex<()> {
+        self.keychain.operations()
+    }
 }
 
 /// What a keychain this run stopped asking answers.
@@ -2349,7 +2452,10 @@ fn keychain_or_why() -> Result<Box<dyn SecretStore>, String> {
             return Err("HORIZON_NO_KEYCHAIN is set.".into());
         }
         let keychain = Bounded::new(SystemStore, KEYCHAIN_WAIT);
-        keychain.get("probe").map(|_| Box::new(keychain) as _)
+        keychain.get("probe")?;
+        #[cfg(target_os = "macos")]
+        let keychain = ThisRun::new(Box::new(keychain));
+        Ok(Box::new(keychain))
     }
     #[cfg(not(all(
         not(test),
@@ -2665,8 +2771,36 @@ pub fn take_unsaved() -> Option<String> {
     (!held.is_empty()).then(|| std::mem::take(&mut *held).join("\n"))
 }
 
+/// What the window says (`said`, a launch error for one), and [`take_unsaved`] after it.
+pub fn with_unsaved(said: Option<String>) -> Option<String> {
+    match (said, take_unsaved()) {
+        (Some(said), Some(unsaved)) => Some(format!("{}\n{unsaved}", crate::i18n::tr(&said))),
+        (said, unsaved) => said.or(unsaved),
+    }
+}
+
 fn note_unsaved(said: String) {
-    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).push(said);
+    let mut held = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.contains(&said) {
+        held.push(said);
+    }
+}
+
+/// Keeps a renewed sign-in. One the keychain kept until now and `store` has only for this run from
+/// here on is said once ([`take_unsaved`]), with the account's `name`.
+fn keep_renewed(
+    store: &dyn SecretStore,
+    uuid: &str,
+    name: &str,
+    secrets: &str,
+) -> Result<(), String> {
+    let kept = store.keeps(uuid);
+    store.set(uuid, secrets)?;
+    if kept && !store.keeps(uuid) {
+        let said = crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED);
+        note_unsaved(format!("{name}: {said}"));
+    }
+    Ok(())
 }
 
 fn unsaved_notice(name: &str, error: &str) -> String {
@@ -2809,7 +2943,7 @@ fn launch_inner(
         if after != before && !beside {
             if let Some(text) = after {
                 // The game still starts; the player hears why the next launch may ask again.
-                if let Err(e) = store.set(&account.uuid, &text) {
+                if let Err(e) = keep_renewed(store, &account.uuid, &account.name, &text) {
                     let said = unsaved_notice(&account.name, &e.to_string());
                     note_unsaved(said.clone());
                     pass.unsaved = Some(said);
@@ -3035,6 +3169,10 @@ impl SignIn {
         std::thread::spawn(move || {
             let set = |s| *thread_state.lock().unwrap_or_else(|e| e.into_inner()) = s;
             let result = (|| {
+                // Before Microsoft's page, not after: the sign-in couldn't be saved.
+                if crate::backend::replaced_while_running() {
+                    return Err(MACOS_LAUNCHER_RESTART.into());
+                }
                 let ep = Endpoints::live();
                 let client_id = client_id().ok_or(NOT_CONFIGURED)?;
                 let code = device_code(&ep, &client_id)?;
@@ -3293,7 +3431,7 @@ fn account_sessions_until(
         // silently stop being offered next launch.
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
-            if let Err(e) = store.set(&uuid, &text) {
+            if let Err(e) = keep_renewed(store, &uuid, &partner_name, &text) {
                 let said = unsaved_notice(&partner_name, &e.to_string());
                 log_line(format_args!("Horizon: {said}"));
                 note_unsaved(said);

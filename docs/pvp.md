@@ -1,7 +1,7 @@
 # PvP & HUD
 
 Settings PvP players expect from a client, on **Options → Horizon Settings... → PvP & HUD...**. Every one is
-off by default: a fresh install looks exactly like vanilla 26.3, and turning one off restores vanilla.
+off by default: a fresh install looks exactly like vanilla 26.4.1, and turning one off restores vanilla.
 
 ## Fair play
 

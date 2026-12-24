@@ -143,3 +143,35 @@ independently and concurrently. Return the same answer for the same inputs; use 
 data rather than the current player, UI, or a mutable global registry.
 The binding is part of the level's generation snapshot. As with other generator settings,
 reopen the world to apply changes to its level stem; `/reload` does not rebuild open generators.
+
+## Naming the start chunks yourself
+
+A structure set's `placement` can name a type of your own when neither `random_spread` nor
+`concentric_rings` can say where its structures go, such as one start per dimension in a chosen
+biome:
+
+```rust,ignore
+registrar.register_structure_placement_type("once", config, Once);
+```
+
+```json
+{
+  "structures": [{ "structure": "mymod:temple", "weight": 1 }],
+  "placement": { "type": "mymod:once", "within": 64, "salt": 1234 }
+}
+```
+
+Implement one of `StructurePlacementType`'s two methods:
+
+- `chunks(&self, set, biomes)` lists every chunk the set may start in. The game asks once per
+  dimension and keeps the answer, so it can search the biomes with `biomes.noise_biome(quart)`.
+  `/locate` and maps find the structures of a set that lists its chunks. A list holds at most
+  4095 chunks (vanilla's limit for concentric rings); a longer one crashes the game, naming the type.
+- `is_placement_chunk(&self, set, chunk)` answers one chunk at a time, for a set too large to list
+  (`chunks` answers `None`, the default). `/locate` does not find these sets.
+
+`set` has the structure set's id, the world seed, the placement's `salt` and its decoded `config`.
+The type only names chunks: `frequency`, `frequency_reduction_method`, `exclusion_zone` and
+`locate_offset` work as they do for vanilla's types, and the structure's biome and height checks run
+after them. Your code runs on worker threads, so keep no mutable state and give the same answer for
+the same inputs. Registration is native-only.

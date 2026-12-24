@@ -152,7 +152,7 @@ impl Game<'_> {
         None
     }
 
-    fn pick_root_vehicle(&self, id: u32) -> u32 {
+    pub(super) fn pick_root_vehicle(&self, id: u32) -> u32 {
         root_with_parents(id, &|id| self.pick_vehicle_parent(id))
     }
 

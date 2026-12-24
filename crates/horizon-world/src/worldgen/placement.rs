@@ -57,6 +57,8 @@ pub enum PlacementModifier {
     RandomChance(f32),
     Fixed(Vec<[i32; 3]>),
     RandomlySelected(Vec<Self>),
+    /// A type a mod registered.
+    Mod(super::mod_placement_modifiers::ModPlacementDefinition),
 }
 #[derive(Debug)]
 pub enum PlacementError<E> {
@@ -276,7 +278,10 @@ impl PlacementModifier {
                         .collect::<Result<_, _>>()?,
                 ))
             }
-            _ => Err(DecodeError::Field("placement modifier type")),
+            id => match super::mod_placement_modifiers::ModPlacementDefinition::decode(id, json) {
+                Some(decoded) => decoded.map(Self::Mod),
+                None => Err(DecodeError::Field("placement modifier type")),
+            },
         }
     }
     /// Return the count for repeating modifiers without allocating or emitting
@@ -503,6 +508,11 @@ impl PlacementModifier {
                 }
                 let index = random.next_int_bound(placements.len() as i32)? as usize;
                 placements[index].modify_inner(context, random, position, emit, remaining)?;
+            }
+            Self::Mod(modifier) => {
+                for p in modifier.positions(context, random, position)? {
+                    emit(random, p).map_err(PlacementError::Output)?;
+                }
             }
         }
         Ok(())

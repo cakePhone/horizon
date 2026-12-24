@@ -4,8 +4,8 @@ Generated from `crates/horizon-shader-api` (`HORIZON_WRITE_DOCS=1 cargo test -p 
 rewrites it; the test fails when it drifts). The API's design and pack format: [shaders.md](shaders.md).
 
 **Preview** ([stability.md](stability.md)), final: `horizon-shader check` takes 0.2 packs, the registry lists them and
-the game draws them. The game alone refuses two keys for now, which a later Horizon draws: `[frame] primaries =
-"bt2020"` and `[motion]`. What this page says stays; a change that breaks a 0.2 pack only comes with a new line
+the game draws them. The game alone refuses one key for now, which a later Horizon draws: `[frame] primaries =
+"bt2020"`. What this page says stays; a change that breaks a 0.2 pack only comes with a new line
 (0.3), after a deprecation.
 The design: [hdr-linear-light.md](../design/hdr-linear-light.md).
 
@@ -765,19 +765,19 @@ edit.
 How each pixel's surface moved since last frame, for temporal passes (TAA, denoisers, light caches) that reproject a
 kept resource of their own (`<name>_previous`). With `[motion]` in the manifest (it has no keys, and needs a
 `[[post]]` pass) every post pass's prelude also has the names below; a pack without the key has none of them, and no
-other stage does. `horizon-shader check` takes it; **the game doesn't draw it yet** and refuses a pack with
-`[motion]`.
+other stage does. The game draws it for a native pack's post passes; until it matches entities posed on the GPU,
+a pack with `[motion]` has its entities posed on the CPU.
 
 - `var scene_motion: texture_2d<f32>` (binding 14): the engine's objects (z 1 matched, xy the delta; w 1
-  nothing to match), and at depth 0 the sky's motion (xy; w 1 behind last frame's view). Read it through `motion_at`.
+  nothing to match), and at depth 0 the sky's motion (xy; w 1 behind last frame's view or without a last frame). Read it through `motion_at`.
 - `fn motion_at(texel: vec2<i32>) -> MotionData`: the motion at a pixel of the world's picture, as `scene_depth` holds it.
 - `struct MotionData { delta: vec2<f32>, kind: u32 }`. `delta` is where the surface was last frame less where it is
   now, in top-left UV of the world's picture (`frame.resolution`): `uv + delta` is its place in last frame's picture.
   `kind` says how far to trust it:
   - `MOTION_CAMERA` (0): everything that isn't one of the engine's objects (terrain, still block entities, the sky),
     moved by the camera alone, through `scene_depth`, `frame.previous_view_projection` and `frame.camera_motion`. The
-    sky (depth 0) is drawn without the view bob, so Horizon writes its motion into `scene_motion` itself, from the
-    unbobbed views. It assumes still geometry: terrain a `[vertex]` stage animates, drifting clouds and
+    sky (depth 0) has no depth to rebuild a point from, so Horizon writes its motion into `scene_motion` itself, from
+    the views it is drawn with. It assumes still geometry: terrain a `[vertex]` stage animates, drifting clouds and
     moving water are wrong here. Mark such surfaces with `set_surface`'s `data` and treat them as reactive.
   - `MOTION_OBJECT` (1): one of the engine's objects matched to last frame's, vertex by vertex, limbs and spin
     included: mobs, dropped items, boats, carts, item frames and their items, armour stands, piston blocks, animated

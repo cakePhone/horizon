@@ -145,7 +145,11 @@ impl WasmMod {
         // Each mock Cx models a fresh store; real stores own their guest string table.
         guest::reset_static_strings();
         let mut cx = Box::new(boundary::Cx::default());
-        cx.frames.push(frame);
+        let older = OLDER_GUEST.get();
+        cx.frames.push(match older {
+            Some((revision, _)) => frame.for_revision(revision),
+            None => frame,
+        });
         cx.module = self as *const Self;
         let pointer = &mut *cx as *mut boundary::Cx;
         let _resources = unsafe { boundary::resource_scope(pointer, true) };
@@ -156,7 +160,6 @@ impl WasmMod {
             LOOPBACK_TRANSPORT.with(|active| active.borrow_mut().replace(transport.clone()));
         let _transport = TransportScope(previous);
         guest::set_transport(Some(transport));
-        let older = OLDER_GUEST.get();
         let mut input =
             older.map_or_else(Writer::new, |(revision, _)| Writer::for_revision(revision));
         if let Some(handler) = handler {

@@ -57,6 +57,9 @@ impl<P: ?Sized> Clone for Attached<P> {
 // exhaustive: its fields are private, so mods cannot build or destructure it
 pub struct Parts {
     pub(crate) key_mappings: Vec<(&'static str, crate::KeyRegistration)>,
+    /// Whether a loaded mod asked for the local player's exhaustion
+    /// (`Registrar::ask_player_exhaustion`).
+    pub(crate) asked_player_exhaustion: bool,
     /// Settings by owner, in registration order (`Registrar::register_setting`).
     pub(crate) settings: Vec<(&'static str, crate::SettingSpec)>,
     /// Categories by owner and setting key (`Registrar::categorize_setting`), one entry per

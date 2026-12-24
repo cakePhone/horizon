@@ -40,7 +40,7 @@ number, removing or redefining one changes it.
 |---|---|
 | `schema` | The index's schema number (1). |
 | `build.commit` | The build id: the game's full commit sha. |
-| `build.game` | The vanilla version the build implements (`26.3`). |
+| `build.game` | The vanilla version the build implements (`26.4.1`). |
 | `build.date` | The commit's date, `YYYY-MM-DD`, UTC. |
 | `build.nightly` | The Nightly name that ships this build, when one does. |
 | `package_format` | The prebuilt package's layout number. A reader takes only the number it was made for. |

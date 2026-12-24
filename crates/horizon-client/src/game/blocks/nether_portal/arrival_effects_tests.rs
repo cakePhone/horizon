@@ -27,8 +27,14 @@ fn depart(game: &mut Game<'_>, id: u32, restart_waiting: bool) -> Vec3 {
     game.send_through_portal(id, entry);
     assert_eq!(game.portals.arrivals.len(), 1);
     if restart_waiting {
-        let saved = arrival_tag(&game.portals.arrivals[0]);
-        game.portals.arrivals[0] = arrival_from_tag(&saved).unwrap();
+        let (saved, ticket) = {
+            let waiting = &game.portals.arrivals[0];
+            (arrival_tag(waiting), waiting.ticket)
+        };
+        game.portals.arrivals[0] = Arrival {
+            ticket,
+            ..arrival_from_tag(&saved).unwrap()
+        };
     }
     game.enter_level(Dim::Nether).unwrap();
     let plan = game.portals.arrivals[0].plan;

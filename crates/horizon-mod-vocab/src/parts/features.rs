@@ -1,10 +1,18 @@
 use super::*;
-use crate::{DatapackField, FeatureType};
+use crate::{DatapackField, FeatureType, PlacementModifierType};
 
 /// The feature types registered at startup, for the executable to hand to the engine.
 pub(crate) fn installed_feature_type_list() -> &'static [crate::world::feature_type::FeatureTypeInfo]
 {
     installed().map_or(&[], |installed| installed.feature_types.as_slice())
+}
+
+/// The placement modifier types registered at startup, for the executable to hand to the engine.
+pub(crate) fn installed_placement_modifier_type_list()
+-> &'static [crate::world::placement_modifier_type::PlacementModifierTypeDeclaration] {
+    installed().map_or(&[], |installed| {
+        installed.placement_modifier_types.as_slice()
+    })
 }
 
 impl dyn Registrar + '_ {
@@ -25,6 +33,21 @@ impl dyn Registrar + '_ {
     ) {
         self.add_feature_type(name, config, Arc::new(ty));
     }
+
+    /// Register placement modifier type `name` (`height_band` or `mymod:height_band`) once at
+    /// startup (`Registries.PLACEMENT_MODIFIER_TYPE`). An entry of a placed feature's `placement`
+    /// list with `"type": "mymod:height_band"` then has its other keys decoded by the game
+    /// against `config`, and gives the positions `ty` answers to the entry after it.
+    ///
+    /// The config is read, and a bad name or schema refused, as for `register_feature_type`.
+    pub fn register_placement_modifier_type<T: PlacementModifierType>(
+        &mut self,
+        name: &str,
+        config: Vec<DatapackField>,
+        ty: T,
+    ) {
+        self.add_placement_modifier_type(name, config, Arc::new(ty));
+    }
 }
 
 /// Registrar operations for worldgen feature types.
@@ -44,6 +67,24 @@ pub trait FeaturesRegistrar {
         panic!(
             "feature type {name:?}: a wasm mod cannot register a feature type, only name one a \
              native mod registered in its data pack's features"
+        );
+    }
+
+    /// Register placement modifier type `name`, its config schema and its rule; mods reach it
+    /// through `register_placement_modifier_type`.
+    ///
+    /// Not on wasm: PlacementModifierType is not bound by the generated worker interface. A wasm
+    /// mod's data pack can name a type a native mod registered.
+    fn add_placement_modifier_type(
+        &mut self,
+        name: &str,
+        config: Vec<DatapackField>,
+        ty: Arc<dyn PlacementModifierType>,
+    ) {
+        let _ = (config, ty);
+        panic!(
+            "placement modifier type {name:?}: a wasm mod cannot register a placement modifier \
+             type, only name one a native mod registered in its data pack's placed features"
         );
     }
 }

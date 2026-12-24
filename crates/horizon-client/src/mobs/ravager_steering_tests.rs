@@ -226,6 +226,7 @@ fn ravager_steering_follows_resolved_raiders_tag() {
         village: None,
         species_slots: None,
         others_solid: None,
+        solid_entities: &[],
         daylight: true,
         monsters_burn: false,
         entity_tags: None,

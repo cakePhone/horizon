@@ -65,6 +65,9 @@ pub struct SkinModels {
     /// render type's (spiders', endermen's...) as [`SkinJob::FLAT_MODEL`] draws, and
     /// `entityTranslucent` layers (a horse's markings, a slime's outer cube).
     pub tagged: bool,
+    /// Counts the store's restarts: draws kept from before one point at
+    /// vertices that are gone.
+    generation: u32,
 }
 
 /// A stored item model: its quads' vertices in order, by runs of quads that
@@ -165,9 +168,15 @@ impl SkinModels {
         self.stored.clear();
         self.items.clear();
         self.vertices = 0;
+        self.generation += 1;
         frame.new_model.clear();
         frame.base = 0;
         frame.reset = true;
+    }
+
+    /// Changes when the store restarts, which [`Retained`] draws don't outlive.
+    pub fn generation(&self) -> u32 {
+        self.generation
     }
 
     /// Returns the precomputed `Poses` reset table for `model` when it is
@@ -454,6 +463,18 @@ pub struct Skin<'a> {
     last: Option<Walked>,
 }
 
+/// Posed draws kept to push again, their parts relative to where the entity
+/// stands ([`Skin::record`], [`Skin::replay`]). Good while the store's
+/// [`SkinModels::generation`] and everything they were drawn from hold.
+#[derive(Default)]
+pub struct Retained {
+    parts: Vec<SkinPart>,
+    /// `part` and `dst` count from the first of these draws.
+    jobs: Vec<SkinJob>,
+    vertices: u32,
+    bounds: Option<(glam::Vec3, glam::Vec3)>,
+}
+
 /// One walk of [`Skin::draw`]: what it drew, and the jobs it pushed.
 struct Walked {
     model: usize,
@@ -484,6 +505,60 @@ impl<'a> Skin<'a> {
             Some((l, h)) => (l.min(a), h.max(b)),
             None => (a, b),
         });
+    }
+
+    /// Keeps what `draw` posed under matrices relative to the entity's
+    /// position, taking it back out of the frame.
+    pub fn record(&mut self, draw: impl FnOnce(&mut Self)) -> Retained {
+        let mark = self.frame.mark();
+        let bounds = self.bounds.take();
+        draw(self);
+        let (jobs, parts, vertices) = mark;
+        let retained = Retained {
+            parts: self.frame.parts[parts..].to_vec(),
+            jobs: self.frame.jobs[jobs..]
+                .iter()
+                .map(|job| SkinJob {
+                    part: job.part - parts as u32,
+                    dst: job.dst - vertices,
+                    ..*job
+                })
+                .collect(),
+            vertices: self.frame.vertices - vertices,
+            bounds: self.bounds,
+        };
+        self.frame.truncate(mark);
+        self.bounds = bounds;
+        self.last = None;
+        retained
+    }
+
+    /// Pushes `retained` again with its entity at `at`.
+    pub fn replay(&mut self, retained: &Retained, at: glam::Vec3) {
+        let part = self.frame.parts.len() as u32;
+        let dst = self.frame.vertices;
+        self.frame.parts.extend(retained.parts.iter().map(|p| {
+            let mut p = *p;
+            p.matrix[12] += at.x;
+            p.matrix[13] += at.y;
+            p.matrix[14] += at.z;
+            p
+        }));
+        self.frame
+            .jobs
+            .extend(retained.jobs.iter().map(|job| SkinJob {
+                part: job.part + part,
+                dst: job.dst + dst,
+                ..*job
+            }));
+        self.frame.vertices += retained.vertices;
+        if let Some((lo, hi)) = retained.bounds {
+            let (lo, hi) = (lo + at, hi + at);
+            self.bounds = Some(match self.bounds {
+                Some((l, h)) => (l.min(lo), h.max(hi)),
+                None => (lo, hi),
+            });
+        }
     }
 
     /// Whether this model can be posed here (stored on first sight).
@@ -956,6 +1031,56 @@ mod tests {
                 "draw {i}"
             );
         }
+    }
+
+    /// Draws recorded without a position and pushed again at one are the
+    /// draws posed there.
+    #[test]
+    fn retained_draws_land_where_posed_draws_do() {
+        let mut root = Part::parse(
+            "root",
+            &serde_json::json!({
+                "pose": [0, 0, 0, 0.4, -0.3, 0.2, 1, 1, 1],
+                "polygons": [[[0, 0, 0, 0, 0], [0, 16, 0, 0, 1],
+                              [0, 16, 16, 1, 1], [0, 0, 16, 1, 0]]],
+                "normals": [[1, 0, 0]]
+            }),
+        );
+        root.children.push(root.clone());
+        let model = Arc::new(root);
+        let poses = Poses::new(&model);
+        let paint = Paint {
+            uv: [0.0, 0.0, 1.0, 1.0],
+            scroll: 0.0,
+            color: !0,
+            light: 0x70a0,
+            overlay: 0,
+        };
+        let local = glam::Mat4::from_rotation_y(0.7);
+        let at = glam::Vec3::new(5.25, -3.5, 11.0);
+        let (mut models, mut frame) = (SkinModels::default(), SkinFrame::default());
+        models.begin(&mut frame, 0);
+        let mut skin = Skin::new(&mut models, &mut frame);
+        assert!(skin.draw(
+            &model,
+            glam::Mat4::from_translation(at) * local,
+            &poses,
+            paint
+        ));
+        let bounds = skin.bounds.take().unwrap();
+        let store = skin.frame.new_model.clone();
+        let posed = expand(&store, skin.frame);
+        let retained = skin.record(|skin| assert!(skin.draw(&model, local, &poses, paint)));
+        assert!(skin.bounds.is_none());
+        skin.replay(&retained, at);
+        let replayed = expand(&store, skin.frame);
+        assert_eq!(replayed.len(), 2 * posed.len());
+        for (a, b) in posed.iter().zip(&replayed[posed.len()..]) {
+            assert!(glam::Vec3::from(a.pos).abs_diff_eq(glam::Vec3::from(b.pos), 1e-5));
+            assert_eq!((a.uv, a.color), (b.uv, b.color));
+        }
+        let kept = skin.bounds.unwrap();
+        assert!(bounds.0.abs_diff_eq(kept.0, 1e-5) && bounds.1.abs_diff_eq(kept.1, 1e-5));
     }
 
     #[test]

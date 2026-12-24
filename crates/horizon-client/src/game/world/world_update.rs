@@ -155,6 +155,56 @@ impl Game<'_> {
             server.ack_lod_eviction(target);
         }
     }
+    /// Local disk-backed `ServerTerrain` for the current remote level (with
+    /// optional read-only Bobby fallback and seedless validation). Returns
+    /// `None` for friend worlds and splitscreen guests.
+    fn server_terrain_source(
+        &mut self,
+    ) -> Option<Arc<horizon_client::server_terrain::ServerTerrain>> {
+        let remote = self.remote.as_ref()?;
+        if self.options.split_guest
+            || remote
+                .session
+                .address
+                .starts_with(horizon_client::net::FRIEND)
+        {
+            return None;
+        }
+        let home = std::env::current_dir().ok()?;
+        use horizon_client::server_terrain as terrain;
+        let address = &remote.session.address;
+        let root = home.join("server-terrain");
+        let dir = terrain::level_dir(&root, address, remote.hashed_seed, &remote.level);
+        self.lod_level = Some(remote.level.clone());
+        // Past them, the player's Bobby cache of the level, only read.
+        let bobby = terrain::bobby_level_dir(
+            &terrain::minecraft_dir().join(".bobby"),
+            address,
+            remote.hashed_seed,
+            &remote.level,
+        )
+        .map(|bobby| {
+            log::info!(
+                "Horizon: far terrain also reads Bobby's chunks of {}",
+                remote.level
+            );
+            let registry = self.pack.assets.registry;
+            let biomes = self.res.biomes().clone();
+            let dimension = &remote.dimension;
+            let layout =
+                horizon_client::chunk::ColumnLayout::of_level(dimension.min_y, dimension.height);
+            let sky_light = dimension.has_skylight;
+            let decode: terrain::DecodeChunk =
+                Box::new(move |root: &horizon_core::nbt::NamedTag| {
+                    horizon_client::save::decode_lit(root, registry, &biomes, layout, sky_light)
+                });
+            terrain::Bobby::new(bobby, decode, self.res.facts())
+        });
+        let validate = remote.session.biome_seed().is_none() && !self.lod_cache_validated;
+        Some(terrain::ServerTerrain::with_bobby_and_validation(
+            dir, bobby, validate,
+        ))
+    }
     pub(super) fn prepare_lod(&mut self) {
         self.service_integrated_lod_eviction();
         let in_world = self.renderer.is_some() && self.player.is_some() && self.title.is_none();
@@ -189,7 +239,7 @@ impl Game<'_> {
         {
             self.clear_lod_for_world_entry();
         }
-        if self.lod_cache_invalidated
+        if (self.lod_cache_invalidated && self.server_far_terrain().is_none())
             || self.lod_source_attempted
             || self.export_server_calls_blocked()
         {
@@ -197,74 +247,30 @@ impl Game<'_> {
         }
         self.lod_level = None;
         let dim = self.dim;
-        let source = match (&self.integrated, self.server_far_terrain(), &self.remote) {
-            (Some(server), ..) => {
-                let Some(source) = server.poll_lod_source(dim, &mut self.lod_request) else {
-                    return;
-                };
-                Some(source)
-            }
-            (None, Some(offer), Some(remote)) => {
-                let states = self.res.facts().states.len() as u32;
-                let biomes = self.res.biomes().index.clone();
-                let source: Arc<dyn horizon_client::streaming::LodSource> =
-                    remote.session.far_terrain(offer, biomes, states);
-                Some(source)
-            }
-            // A friend's world (a new code at every share) or a splitscreen
-            // guest's (the player's own world, its other guests writing the
-            // same folder): nothing to keep.
-            (None, None, Some(remote))
-                if self.options.split_guest
-                    || remote
-                        .session
-                        .address
-                        .starts_with(horizon_client::net::FRIEND) =>
-            {
-                None
-            }
+        let offer = self.server_far_terrain();
+        let source = if let Some(server) = &self.integrated {
+            let Some(source) = server.poll_lod_source(dim, &mut self.lod_request) else {
+                return;
+            };
+            Some(source)
+        } else if let (Some(offer), Some(remote)) = (offer, &self.remote) {
+            let states = self.res.facts().states.len() as u32;
+            let biomes = self.res.biomes().index.clone();
+            let remote_source: Arc<dyn horizon_client::streaming::LodSource> =
+                remote.session.far_terrain(offer, biomes, states);
+            let source = if self.lod_cache_invalidated {
+                remote_source
+            } else if let Some(local) = self.server_terrain_source() {
+                local.overlay(remote_source)
+            } else {
+                remote_source
+            };
+            Some(source)
+        } else if self.remote.is_some() {
             // No offer from a server: draw what it sent, on this visit and before.
-            (None, None, Some(remote)) => std::env::current_dir().ok().map(|home| {
-                use horizon_client::server_terrain as terrain;
-                let address = &remote.session.address;
-                let root = home.join("server-terrain");
-                let dir = terrain::level_dir(&root, address, remote.hashed_seed, &remote.level);
-                self.lod_level = Some(remote.level.clone());
-                // Past them, the player's Bobby cache of the level, only read.
-                let bobby = terrain::bobby_level_dir(
-                    &terrain::minecraft_dir().join(".bobby"),
-                    address,
-                    remote.hashed_seed,
-                    &remote.level,
-                )
-                .map(|bobby| {
-                    log::info!(
-                        "Horizon: far terrain also reads Bobby's chunks of {}",
-                        remote.level
-                    );
-                    let registry = self.pack.assets.registry;
-                    let biomes = self.res.biomes().clone();
-                    let dimension = &remote.dimension;
-                    let layout = horizon_client::chunk::ColumnLayout::of_level(
-                        dimension.min_y,
-                        dimension.height,
-                    );
-                    let sky_light = dimension.has_skylight;
-                    let decode: terrain::DecodeChunk =
-                        Box::new(move |root: &horizon_core::nbt::NamedTag| {
-                            horizon_client::save::decode_lit(
-                                root, registry, &biomes, layout, sky_light,
-                            )
-                        });
-                    terrain::Bobby::new(bobby, decode, self.res.facts())
-                });
-                terrain::ServerTerrain::with_bobby_and_validation(
-                    dir,
-                    bobby,
-                    remote.session.biome_seed().is_none() && !self.lod_cache_validated,
-                ) as _
-            }),
-            _ => Some(self.streaming.lod_source()),
+            self.server_terrain_source().map(|local| local as _)
+        } else {
+            Some(self.streaming.lod_source())
         };
         self.lod_source_attempted = true;
         let arm_first_load = std::mem::take(&mut self.lod_first_load);
@@ -292,6 +298,9 @@ impl Game<'_> {
         {
             self.lod_cache_invalidated = true;
             self.clear_lod();
+            if self.server_far_terrain().is_some() {
+                self.prepare_lod();
+            }
         } else if self
             .lod
             .as_ref()

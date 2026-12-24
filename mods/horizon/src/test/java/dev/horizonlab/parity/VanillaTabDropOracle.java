@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import net.minecraft.client.InputType;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.components.Button;
@@ -31,7 +32,8 @@ public final class VanillaTabDropOracle {
     public static final class Inventory extends InventoryScreen {
         Inventory() { super(null); }
         @Override protected void slotClicked(SlotWidget widget, int slotId, int button, ContainerInput input) {
-            // Observe the actual screen's action, then apply the throw without a world.
+            // Record the actual screen action. Apply throws to the one-slot fixture.
+            record(slotId, button, input);
             if (slotId == 9 && input == ContainerInput.THROW) {
                 var slot = widget.slot();
                 slot.remove(button == 0 ? 1 : slot.getItem().getCount());
@@ -40,6 +42,8 @@ public final class VanillaTabDropOracle {
     }
 
     public static void main(String[] args) throws Exception {
+        String mode = args.length == 1 ? "drop" : args[1];
+        if (!mode.equals("drop") && !mode.equals("hotbar")) throw new IllegalArgumentException(mode);
         ParityData.init();
         var u = Class.forName("sun.misc.Unsafe");
         Field field = u.getDeclaredField("theUnsafe");
@@ -55,7 +59,13 @@ public final class VanillaTabDropOracle {
         put(shell, Minecraft.class, "options", options);
         // 26.4 keys are SDL: Tab is scancode KEY_TAB with keycode 9 (as VanillaChatScreenOracle.key).
         var tab = new KeyEvent(InputConstants.KEY_TAB, 9, 0, false);
-        options.keyDrop.setKey(InputConstants.getKey(tab));
+        if (mode.equals("hotbar")) {
+            var hotbar = Options.class.getDeclaredField("keyHotbarSlots");
+            hotbar.setAccessible(true);
+            ((KeyMapping[]) hotbar.get(options))[5].setKey(InputConstants.getKey(tab));
+        } else {
+            options.keyDrop.setKey(InputConstants.getKey(tab));
+        }
 
         Inventory screen = alloc(Inventory.class);
         put(screen, Screen.class, "minecraft", shell);
@@ -88,9 +98,14 @@ public final class VanillaTabDropOracle {
 
         try (var out = Files.newBufferedWriter(Path.of(args[0]))) {
             screen.keyPressed(tab);
-            out.write((screen.getFocused() == first) + " " + contents.getItem(0).getCount() + "\n");
-            screen.keyPressed(new KeyEvent(InputConstants.KEY_TAB, 9, InputConstants.MOD_CONTROL, false));
-            out.write((screen.getFocused() == second) + " " + contents.getItem(0).getCount() + "\n");
+            if (mode.equals("hotbar")) {
+                // No mock inventory swap: report the slot and button selected by the real screen.
+                out.write((screen.getFocused() == first) + clicks.toString() + "\n");
+            } else {
+                out.write((screen.getFocused() == first) + " " + contents.getItem(0).getCount() + "\n");
+                screen.keyPressed(new KeyEvent(InputConstants.KEY_TAB, 9, InputConstants.MOD_CONTROL, false));
+                out.write((screen.getFocused() == second) + " " + contents.getItem(0).getCount() + "\n");
+            }
         }
         System.exit(0);
     }

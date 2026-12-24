@@ -932,7 +932,11 @@ impl Game<'_> {
     }
     /// Changes a player's velocity with `change` and sends their client the
     /// result: the acting player's record (`Target::Player`) or a guest's.
-    fn native_player_motion(&mut self, target: Target, change: impl FnOnce(Vec3) -> Vec3) -> bool {
+    pub(super) fn native_player_motion(
+        &mut self,
+        target: Target,
+        change: impl FnOnce(Vec3) -> Vec3,
+    ) -> bool {
         let conn = match target {
             Target::Player => self.lan_acting,
             Target::Guest(conn) => Some(conn),

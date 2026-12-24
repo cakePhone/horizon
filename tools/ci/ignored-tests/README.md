@@ -5,8 +5,8 @@ policy (`parity-harness.txt`, `wasm-fixture.txt`, `gpu.txt`, `flaky.txt`, ...) o
 its issue (`issue-2177.txt`). A lane that adds a known failure writes its own file; fixing it deletes that file.
 A test may be listed in one file only: a second listing fails naming both files.
 
-Horizon keeps its own CI workflows; the fork-only daily, wasm-mods and launcher-windows-check workflows are not
-adopted here. This catalogue describes the standalone runners' selections, not automatic CI coverage. Run the
+`.github/workflows/daily-tests.yml` runs horizon-client's `daily` rows every night (docs/ci-runners.md, "The daily
+tests"); no workflow runs the other packages' rows. This catalogue describes the standalone runners' selections, not automatic CI coverage. Run the
 full matrix explicitly with prepared data where available; `by-hand` rows require an explicit local invocation
 and their stated inputs. A workflow owner is valid only when that workflow exists in `.github/workflows/`.
 
@@ -34,7 +34,9 @@ names its cargo target
 (`lib`, `bin:NAME` or `test:NAME`) and why it is a daily test (`slow`, `game-boot`, `resources`, `child-process`,
 `network`, `wasm-fixture`). It is not a known failure: it must pass when the catalogue runner is invoked, and a row
 whose test no longer runs fails. Its package's shard runs it when that shard builds its target, and the `daily-rows`
-leg runs every other one; the static guard fails a row no full-matrix leg selects. `python3 tools/ci/move_to_daily.py apply LIST` writes the
+leg runs every other one; the static guard fails a row no full-matrix leg selects. A daily test that is known
+to fail becomes a known failure: a bare `#[ignore]` in its source, and its row `PACKAGE TEST REFERENCE` with the issue that
+tracks it. `python3 tools/ci/move_to_daily.py apply LIST` writes the
 attribute and the row (its docstring has the list format). The attribute is the source's mark and the row is the
 daily run's list of what must run: an attribute without a row in a package no shard covers would run nowhere.
 A launcher test is moved the same way (a new `daily-horizon-launcher-TOPIC.txt`): its own leg, `daily-rows-launcher`,

@@ -212,8 +212,28 @@ impl Game<'_> {
         let local = self.lan_acting.is_none()
             && self.player.is_some()
             && (entity == Target::Player || same_team(self.acting_player_name()));
+        let capture = self.cmds.record_own_chat
+            && self.chat_capture.is_some()
+            && match entity {
+                Target::Player => self.lan_acting.is_some(),
+                Target::Guest(conn) => self.lan_acting == Some(conn),
+                _ => false,
+            };
+        let capture_conn = if capture {
+            self.lan_acting.filter(|&conn| {
+                self.lan.as_ref().is_some_and(|host| {
+                    host.hub
+                        .guests
+                        .iter()
+                        .any(|g| g.conn == conn && g.info.chat_visibility == 0)
+                })
+            })
+        } else {
+            None
+        };
         let mut receivers = i32::from(local);
         let mut local_line = None;
+        let mut captured_line = None;
         if let Some(host) = &mut self.lan {
             let team = component_nbt(&team_name.component_view());
             let name = component_nbt(&sender.component_view());
@@ -236,6 +256,19 @@ impl Game<'_> {
                     .sync_data()
                     .pack_chat(bound, || message.component());
             }
+            if capture_conn.is_some() {
+                captured_line = Some(
+                    host.hub
+                        .sync_data()
+                        .pack_chat(&outgoing, || message.component())
+                        .unwrap_or_else(|| {
+                            Text::translate(
+                                "chat.type.team.sent",
+                                &[team_name.clone(), sender.clone(), message.clone()],
+                            )
+                        }),
+                );
+            }
             let text = || component_nbt(&message.component_view());
             for k in 0..host.hub.guests.len() {
                 let guest = &host.hub.guests[k];
@@ -248,6 +281,10 @@ impl Game<'_> {
                     continue;
                 }
                 receivers += 1;
+                // The harness records the acting guest's own line instead.
+                if sent && Some(guest.conn) == capture_conn {
+                    continue;
+                }
                 let bound = if sent { &outgoing } else { &incoming };
                 host.hub.send_command_chat(k, signed.as_ref(), bound, text);
             }
@@ -267,7 +304,11 @@ impl Game<'_> {
                 }
             }
         }
-        if local {
+        if let Some(line) = captured_line {
+            if let Some(capture) = self.chat_capture.as_mut() {
+                capture.push(line);
+            }
+        } else if local {
             self.player_message(local_line.unwrap_or_else(|| {
                 let key = if entity == Target::Player {
                     "chat.type.team.sent"

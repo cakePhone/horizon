@@ -60,6 +60,31 @@ impl Game<'_> {
         )
     }
 
+    /// `ItemStack.forEachModifier(EquipmentSlot, ...)`: the attribute modifiers
+    /// `stack` grants in `slot`, its own `minecraft:attribute_modifiers` component
+    /// (or its item type's), after `item_attribute_modifier` edits, then its
+    /// enchantments' `minecraft:attributes` effects, filtered to the slot. None
+    /// for an item the registry does not hold.
+    pub(in crate::game) fn item_stack_attribute_modifiers(
+        &self,
+        stack: &ItemStack,
+        slot: mod_api::EquipmentSlot,
+    ) -> Option<Vec<mod_api::ItemAttributeModifier>> {
+        let items = self.items();
+        items.get(&stack.item)?;
+        let rows = horizon_client::item_attributes::attribute_modifiers(stack, items);
+        let mut entries = horizon_client::item_attributes::modifiers_for_slot(&rows, slot);
+        let effective = self.item_combat_stack(stack);
+        entries.extend(
+            horizon_client::item_attributes::enchantment_modifiers_for_slot(
+                self.active_enchantment_definitions(),
+                &effective,
+                slot,
+            ),
+        );
+        Some(entries)
+    }
+
     /// How `attribute`'s modifier lines read, from its declaration in the attribute catalog;
     /// none for vanilla's look, so the vanilla attributes clone and look up nothing. `player`
     /// adds the local player's base value for a declared base modifier's total line; the

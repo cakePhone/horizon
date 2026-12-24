@@ -188,6 +188,12 @@ one is selected. "Sign out" deletes the account's secrets from the keychain.
   (Internet servers) administers the player's whole tailnet, so without a keychain it stays in
   memory for the run (`account::keychain`). MCP's `account_list` says `secrets_file: true` while
   the file holds a sign-in (sign-out marks alone, or a file that can't be read, don't count).
+- macOS refusing a write because it can't match the running launcher to its signature (OSStatus
+  -67030 or -67034, #27130): that sign-in stays in memory for the run and the launcher says so. The
+  Keychain checks the program and the `Info.plist` it finds at the process's path, so a launcher
+  copied out of its bundle, or one whose two files are of different versions there, gets -67030.
+  A command ends right after, so `account sign-in` fails with the reason and `account refresh` says
+  `retry` instead of `ready`.
 - No keychain on macOS or Windows, or `HORIZON_NO_KEYCHAIN` (the launcher's own tests): secrets
   stay in memory for the run, and the launcher says "No keychain available: you are signed in until
   the launcher closes".

@@ -958,6 +958,8 @@ impl Game<'_> {
         // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn: its
         // armour, wings, held and head items read it; the screens' previews don't.
         let _equipment = self.mod_render_equipment(m, true, alpha as f32);
+        // The colour of its own model as a mod's `render_living_tint` gave it.
+        let _tint = self.mod_render_tint(m, true, alpha as f32);
         let _model_posed = self.mod_model_posed_scope(true);
         // The mods' layers' posed parts, kept from the draw below while they want them.
         let mut parts = None;

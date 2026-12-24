@@ -235,6 +235,7 @@ impl Game<'_> {
             self.leash_boats
                 .extend(self.boats.iter().map(super::super::boat_leads::boat_state));
             self.stand_targets = self.armor_stand_targets();
+            self.solid_general_entities = self.collidable_general_entities();
             // Every mob of the pass has ticked (or none was ever there): the loan
             // below would be built for no mob, so an empty level skips it.
             if cursor < original_len {

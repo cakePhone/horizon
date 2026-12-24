@@ -72,6 +72,7 @@ MAX_DIFF_LINES = 120
 MAX_LISTED = 40
 ROOT_MARK = "<repository>"
 REMOVED = "tools/mod_api_removed_internals.txt"
+DECLARED = "crates/horizon-mod-api-gen/internals.txt"
 NOTE_UPDATES = "tools/mod_api_hook_notes_updates.txt"
 # Files the generator writes into the output folder that are not output: phase timings (and incremental-*/ or, from
 # older builds, interfaces-*/, its cache).
@@ -1174,6 +1175,43 @@ def removed_internals(internals, listed, head_keys):
     return accepted, failing, stale
 
 
+MEMBER = re.compile(r"((\w+)::(?:\w+::)*)(\w+)(?:<.*>)?::(\w+)")
+IMPL_BLOCK = re.compile(r"^impl\b([^{;]*)\{\n(.*?)^\}", re.MULTILINE | re.DOTALL)
+
+
+def moved_methods(failing, root):
+    """The internals.txt lines that may keep `failing`'s methods: a module right below the type's has an `impl` with a
+    method of that name, takes its names from there and has no type of that name itself. The game crate's methods are
+    listed under their own module, so they have none."""
+    wanted = {}
+    # A type that is gone itself has no path left to list its methods under.
+    gone = {path.partition("<")[0] for path, kind, _ in failing if kind != "method"}
+    for path, kind, _ in failing:
+        match = MEMBER.fullmatch(path)
+        if (kind == "method" and match and match.group(2) != "horizon_client"
+                and match.group(1) + match.group(3) not in gone):
+            wanted.setdefault(match.group(2), []).append((match.group(1), match.group(3), match.group(4)))
+    lines = set()
+    for crate, methods in wanted.items():
+        source = Path(root) / "crates" / crate.replace("_", "-") / "src"
+        for file in source.rglob("*.rs"):
+            parts = file.relative_to(source).with_suffix("").parts
+            module = "::".join((crate, *(parts[:-1] if parts[-1] in ("lib", "mod") else parts))) + "::"
+            text = file.read_text(encoding="utf-8")
+            if not re.search(r"^use super::\*;", text, re.MULTILINE):
+                continue
+            for header, body in IMPL_BLOCK.findall(text):
+                for home, owner, name in methods:
+                    if (module.rpartition("::")[0].rpartition("::")[0] + "::" == home
+                            and not re.search(rf"\b(?:struct|enum|union|type) {owner}\b", text) and not re.search(r"\bfor\b", header)
+                            and re.search(rf"(?:^|[\s>:]){owner}\b", header)
+                            and re.search(rf"^    (?:\w+(?:\([^)]*\))? )*fn {name}\b", body, re.MULTILINE)):
+                        lines.add(module + owner)
+    if lines:
+        lines.difference_update((Path(root) / DECLARED).read_text(encoding="utf-8").splitlines())
+    return sorted(lines)
+
+
 def summary(files_added, files_removed, diffs, max_lines=MAX_DIFF_LINES, max_listed=MAX_LISTED, internals=None,
             accepted=(), stale=(), ambiguous=()):
     """The report as a list of lines. `internals` is internals_diff's result, or None when internals.json is the
@@ -1325,6 +1363,10 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
         if failing:
             print(f"An internal a native mod may declare is removed only when {REMOVED} lists its path "
                   "(`path  #issue`).")
+            moved = moved_methods(failing, head_root or ROOT)
+            if moved:
+                print(f"If the methods only moved to a file of their own, do not list them as removed: this may keep "
+                      f"them, in {DECLARED}\n  " + "\n  ".join(moved))
         if ambiguous:
             print("A path a native mod could declare without a kind now has several kinds (E_INTERNAL_AMBIGUOUS): "
                   "give the new member another name.")

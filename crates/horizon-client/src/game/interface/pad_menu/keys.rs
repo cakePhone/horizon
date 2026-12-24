@@ -193,11 +193,22 @@ impl Game<'_> {
             return false;
         }
         // Vanilla moves keyboard focus without changing the hovered slot.
-        // A Tab bound to Drop still throws from the slot under the pointer.
-        let drop_with_tab = self.title.is_none()
+        // `AbstractContainerScreen.getSlotWidgetToMove` prefers the hovered
+        // slot for a hotbar swap, then falls back to the focused slot.
+        let container_tab = self.title.is_none()
+            && (self.screen == Screen::Inventory
+                || (self.screen == Screen::Creative && !self.creative_screen.tab().search))
+            && key == KeyCode::Tab;
+        let hovered = if container_tab
             && self.screen == Screen::Inventory
-            && key == KeyCode::Tab
-            && keybinds::key_name(key) == Some(self.settings.keys.get("key.drop"));
+            && keybinds::key_name(key) == Some(self.settings.keys.get("key.drop"))
+        {
+            Some(self.cursor.input())
+        } else if container_tab && self.settings.keys.container_hotbar_key(key).is_some() {
+            self.tab_hotbar_hover()
+        } else {
+            None
+        };
         if !self.pad.menu.keyboard {
             self.pad.menu.key_screen = self.key_screen();
             self.pad.menu.key_restart = None;
@@ -212,10 +223,12 @@ impl Game<'_> {
         }
         self.key_focus_sends(|game| match (act, focus) {
             (Act::Focus(i), _) => {
-                let hovered = game.cursor.input();
-                game.focus_on(event_loop, targets[i], !drop_with_tab);
-                // Focusing a text field may synthesize a click at its caret.
-                if drop_with_tab && game.cursor.input() != hovered {
+                game.focus_on(event_loop, targets[i], hovered.is_none());
+                // A previous focus move or a text field's caret click can put
+                // the virtual pointer away from the slot under the mouse.
+                if let Some(hovered) = hovered
+                    && game.cursor.input() != hovered
+                {
                     game.pad_pointer_to(event_loop, hovered);
                 }
                 game.pad.menu.slider_edit = key_focus::slider_edit_on_focus(nav);
@@ -260,6 +273,20 @@ impl Game<'_> {
         let container =
             self.title.is_none() && matches!(self.screen, Screen::Inventory | Screen::Creative);
         !key_focus::passes_on(act, container)
+    }
+
+    fn tab_hotbar_hover(&self) -> Option<(f32, f32)> {
+        let batch = self.gui_batch()?;
+        // The last keyboard focus can leave a virtual pointer on a slot even
+        // though the mouse is outside the inventory.
+        let (x, y) = if self.pad.menu.keyboard {
+            self.pointer_metrics()?
+                .project(self.pad.menu.real_pointer?)
+                .input()
+        } else {
+            self.cursor.input()
+        };
+        self.slot_at(&batch, x, y).map(|_| (x, y))
     }
 
     /// Which screen is open, as far as the keyboard's focus cares.

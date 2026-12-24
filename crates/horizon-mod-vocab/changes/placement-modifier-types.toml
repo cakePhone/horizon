@@ -1,0 +1,7 @@
+ids = [
+    "trait:PlacementModifierType",
+    "trait:PlacementModifierContext",
+    "handle:Registrar::register_placement_modifier_type",
+]
+why = "Registers a placement modifier type, so a placed feature's placement list can name a mod's own rule beside vanilla's modifiers instead of the rule being copied into each feature type's place."
+migrate = "Additive. No change needed; a feature type that filters its own origin can move that rule to a modifier type and use it with any feature."

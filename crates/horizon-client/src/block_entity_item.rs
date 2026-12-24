@@ -8,6 +8,7 @@
 //! `collectImplicitComponents`) leaves its NBT; the rest goes to
 //! `minecraft:block_entity_data`, tagged with the type's id.
 use crate::block_entity_nbt::{self, canonical};
+use crate::save::PendingContainerLoot;
 use horizon_core::nbt::{Compound, JavaString, Tag};
 
 pub const BLOCK_ENTITY_DATA: &str = "minecraft:block_entity_data";
@@ -393,13 +394,9 @@ fn collect(part: Part, tag: &Tag) -> Option<(&'static str, Option<Tag>)> {
             (CONTAINER, Some(Tag::List(slots)))
         }
         Part::Loot => {
-            let table = tag.get("LootTable").cloned();
-            let loot = table.map(|t| {
-                let mut entries = vec![("loot_table", t)];
-                if let Some(seed) = tag.get("LootTableSeed") {
-                    entries.push(("seed", seed.clone()));
-                }
-                Tag::compound(entries)
+            let loot = PendingContainerLoot::from_tag(tag).map(|loot| {
+                let seed = loot.seed.map(|seed| ("seed", seed));
+                Tag::compound([("loot_table", loot.table)].into_iter().chain(seed))
             });
             ("minecraft:container_loot", loot)
         }
@@ -521,8 +518,8 @@ pub fn pick(saved: &Tag) -> Compound {
             Part::Same(key, _) | Part::Drop(key) => key,
             Part::Items(_) => "Items",
             Part::Loot => {
-                data.remove(&JavaString::from("LootTableSeed"));
-                "LootTable"
+                PendingContainerLoot::clear_tags(&mut data);
+                continue;
             }
             Part::Waxed => "is_waxed",
             Part::PotItem => "item",
@@ -595,6 +592,7 @@ pub fn place(saved: &Tag, components: &Compound, game_master: bool) -> Tag {
         None if components.contains_key(&JavaString::from(format!("!{c}").as_str())) => None,
         None => item_default(c),
     };
+    let mut beside_items = false;
     let mut set = |key: &str, value: Option<Tag>| match value {
         Some(v) => tag.insert(key.into(), v),
         None => tag.remove(&JavaString::from(key)),
@@ -629,6 +627,8 @@ pub fn place(saved: &Tag, components: &Compound, game_master: bool) -> Tag {
                 if let Some(loot) = get("minecraft:container_loot") {
                     set("LootTable", loot.get("loot_table").cloned());
                     set("LootTableSeed", loot.get("seed").cloned());
+                    // The placed container has both, and its items must still be read.
+                    beside_items = container_slots(get(CONTAINER).as_ref()).next().is_some();
                 }
             }
             Part::Waxed => {
@@ -645,6 +645,11 @@ pub fn place(saved: &Tag, components: &Compound, game_master: bool) -> Tag {
             }
             Part::Drop(_) => {}
         }
+    }
+    if beside_items && let Some(loot) = PendingContainerLoot::from_tag(&Tag::Compound(tag.clone()))
+    {
+        PendingContainerLoot::clear_tags(&mut tag);
+        loot.write_beside_items(&mut tag);
     }
     let own: Compound = components
         .iter()

@@ -1153,6 +1153,7 @@ mod tests {
             village: None,
             species_slots: None,
             others_solid: None,
+            solid_entities: &[],
             daylight: false,
             monsters_burn: false,
             entity_tags: None,

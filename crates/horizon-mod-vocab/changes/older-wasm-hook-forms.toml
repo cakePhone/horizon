@@ -1,0 +1,9 @@
+ids = [
+    "method:BlockEntityPart::block_entity_update_tag",
+    "method:BlockPart::neighbor_changed",
+    "method:BlockPart::state_for_placement",
+    "method:Hooks::explosion_detonate",
+]
+why = "Wasm mods built with the SDKs of 11cd4438f7 and 7ec3f5b46c load again: the game answers these four hooks in the form those SDKs had, before explosion_detonate got tnt_owner, block_entity_update_tag got level, neighbor_changed got a host that writes and PlacementContext got source. The game had taken their later form for the wire revisions of those SDKs, which refused the mods."
+migrate = "Nothing changes for source code or for mods built with a later SDK. A mod built with one of the two older SDKs still cannot write blocks in neighbor_changed; rebuild it to do so."
+refuses_wasm = "The later forms of these hooks first came with the SDK of c666da0ce8, which is wire revision 3 and unchanged. No published SDK had them together with an older revision, so only mods built from main between 7ec3f5b46c and c666da0ce8 are refused."

@@ -659,6 +659,30 @@ void hz_far_corner(uvec3 hz_lo, uvec3 hz_hi, uint hz_k, out uvec3 hz_p, out uint
     uvec2 hz_fuv = uvec2(vec2(hz_fu - hz_u0, hz_v1 - hz_fv) * 32.0);\n    \
     hz_p = floatBitsToUint(hz_pos);\n    \
     hz_uv = hz_fuv.x | (hz_fuv.y << 16u);\n\
+}\n\
+void hz_far_narrow_expand(uvec3 hz_nw, out uvec3 hz_lo, out uvec3 hz_hi) {\n    \
+    uint hz_tag = hz_nw.y >> 29u;\n    \
+    uint hz_axis = hz_tag >> 1u;\n    \
+    uint hz_rev = hz_tag & 1u;\n    \
+    uint hz_shift = (hz_nw.y >> 24u) & 0x1fu;\n    \
+    uint hz_light = ((hz_nw.y >> 12u) & 0x00f0u) | ((hz_nw.y >> 8u) & 0xf000u);\n    \
+    uint hz_loy = (hz_nw.y & 0xffffu) | (hz_light << 16u);\n    \
+    uint hz_pl; uint hz_u0; uint hz_v0; uint hz_du; uint hz_dv;\n    \
+    if (hz_axis == 0u) {\n        \
+        hz_pl = uint(int(hz_nw.z >> 16u) - ((hz_nw.z & 0x80000000u) != 0u ? 65536 : 0));\n        \
+        hz_u0 = (hz_nw.z & 0xfu) << hz_shift;\n        \
+        hz_v0 = ((hz_nw.z >> 4u) & 0xfu) << hz_shift;\n        \
+        hz_du = (((hz_nw.z >> 8u) & 0xfu) + 1u) << hz_shift;\n        \
+        hz_dv = (((hz_nw.z >> 12u) & 0xfu) + 1u) << hz_shift;\n    \
+    } else {\n        \
+        hz_pl = (hz_nw.z & 0x1fu) << hz_shift;\n        \
+        hz_u0 = ((hz_nw.z >> 5u) & 0xfu) << hz_shift;\n        \
+        hz_v0 = uint(int((hz_nw.z >> 13u) & 0x3ffu) - 256);\n        \
+        hz_du = (((hz_nw.z >> 9u) & 0xfu) + 1u) << hz_shift;\n        \
+        hz_dv = ((hz_nw.z >> 23u) & 0x1ffu) + 1u;\n    \
+    }\n    \
+    hz_lo = uvec3(hz_nw.x, hz_loy, hz_pl);\n    \
+    hz_hi = uvec3(hz_u0, hz_v0, hz_axis | (hz_rev << 2u) | (hz_du << 3u) | (hz_dv << 14u));\n\
 }\n";
 
 /// GLSL: a flat-drawn vertex's inputs, and its quad's four corners' positions (`hz_cp0`..) and
@@ -675,7 +699,24 @@ const PULL_FLAT: &str = "    uint hz_qv = uint(gl_VertexIndex);\n    \
     bool hz_box = false;\n    \
     uvec3 hz_lo = uvec3(0u);\n    \
     uvec3 hz_hi = uvec3(0u);\n    \
-    if (hz_av >= 0x20000000u) {\n        \
+    if (hz_av >= 0x30000000u && hz_av < 0x40000000u) {\n        \
+        hz_far = true;\n        \
+        uint hz_r = (hz_av - 0x30000000u) >> 2u;\n        \
+        hz_slot = hz_r >> 1u;\n        \
+        uint hz_nrw = hz_r * 3u;\n        \
+        uvec3 hz_nw = uvec3(hz_vertices[hz_nrw], hz_vertices[hz_nrw + 1u], hz_vertices[hz_nrw + 2u]);\n        \
+        if ((hz_nw.y >> 29u) == 7u) {\n            \
+            hz_slot = hz_slot + hz_nw.x;\n            \
+            uint hz_rw = hz_slot * 6u;\n            \
+            hz_lo = uvec3(hz_vertices[hz_rw], hz_vertices[hz_rw + 1u], hz_vertices[hz_rw + 2u]);\n            \
+            hz_hi = uvec3(hz_vertices[hz_rw + 3u], hz_vertices[hz_rw + 4u], hz_vertices[hz_rw + 5u]);\n            \
+            hz_rec = (hz_hi.z & 0x80000000u) == 0u;\n            \
+            hz_av = hz_slot + hz_lo.x;\n        \
+        } else {\n            \
+            hz_far_narrow_expand(hz_nw, hz_lo, hz_hi);\n            \
+            hz_rec = true;\n            \
+            hz_av = hz_slot;\n        }\n    \
+    } else if (hz_av >= 0x20000000u && hz_av < 0x30000000u) {\n        \
         hz_far = true;\n        \
         hz_slot = (hz_av - 0x20000000u) >> 2u;\n        \
         uint hz_rw = hz_slot * 6u;\n        \

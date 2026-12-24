@@ -20,6 +20,9 @@ pub struct TrimSlots {
     slots: Vec<(String, usize)>,
     atlas_revision: u64,
     prepared: Option<Vec<TrimTexture>>,
+    /// Changes when a trim sprite comes, goes or takes another's slot (the
+    /// atlas's sprite count stays when it does): kept UVs are stale then.
+    pub generation: u64,
 }
 
 impl TrimSlots {
@@ -48,6 +51,7 @@ impl TrimSlots {
             .retain(|(name, _)| atlas.sprites.contains_key(name));
         if before != self.slots.len() {
             self.prepared = None;
+            self.generation += 1;
         }
         if self.prepared.as_ref() == Some(&wanted) {
             return;
@@ -102,6 +106,7 @@ impl TrimSlots {
                 },
             );
             self.slots.push((name, slot));
+            self.generation += 1;
         }
         // Failed or not-yet-available textures retain their per-frame retries.
         self.prepared = complete.then_some(wanted);

@@ -465,9 +465,17 @@ impl Game<'_> {
                     by_region.entry(r).or_default().push(id);
                 }
             }
+            let dim = self.dim;
             for (region, ids) in by_region {
                 let raids = self.raiding.raids.split_off(|id, _| ids.contains(&id));
                 self.regions.tasks.region(region, move |g| {
+                    // As with the fight below: the server's game, which may have another level in place.
+                    if g.dim != dim {
+                        let global = std::sync::Arc::clone(&g.regions.global);
+                        let mut home = lock(&global.data.home);
+                        home.entry(dim).or_default().raids.push(raids);
+                        return;
+                    }
                     g.raiding.raids.absorb(raids);
                     g.post_raids_copy();
                 });

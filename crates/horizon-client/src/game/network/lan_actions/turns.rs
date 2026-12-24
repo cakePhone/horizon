@@ -750,6 +750,8 @@ impl Game<'_> {
             if displaced {
                 return None;
             }
+            // A hit its hook cancelled leaves writes and no event.
+            self.apply_player_hit_writes();
             if !turn_events.is_empty() {
                 self.record_combat(&turn_events);
                 self.wear_armor(&turn_events);
@@ -883,15 +885,6 @@ impl Game<'_> {
         } = swap;
         // A turn left open inside this one (above) left its entry behind this one's.
         self.lan_outer_players.truncate(outer + 1);
-        let Some(OuterPlayer {
-            mut player,
-            selected,
-            attachments,
-            ..
-        }) = self.lan_outer_players.pop()
-        else {
-            unreachable!("a guest turn ends once, after the turns inside it");
-        };
         // `ServerPlayer.permissions()` back to the host's after the turn.
         self.ui.registries.permission = permission;
         self.sculk.swap_player(&mut play.sculk);
@@ -947,6 +940,16 @@ impl Game<'_> {
                 self.native_player_launch_projectile(uuid, &name, &item);
             }
         }
+        // After the listeners above: a hit one makes can still lend the displaced player.
+        let Some(OuterPlayer {
+            mut player,
+            selected,
+            attachments,
+            ..
+        }) = self.lan_outer_players.pop()
+        else {
+            unreachable!("a guest turn ends once, after the turns inside it");
+        };
         // The guest's swings are theirs: the host's own count stays the host's.
         play.swings += self.swings_started.wrapping_sub(swings);
         self.swings_started = swings;

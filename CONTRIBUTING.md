@@ -53,7 +53,7 @@ and compares their outputs.
 - **Read the vanilla code before writing Horizon's.** `tools/rea_vanilla.py` queries the pinned game bytecode:
   `python3 tools/rea_vanilla.py method net.minecraft.world.level.block.DispenserBlock dispenseFrom`.
   Say in your pull request which vanilla classes and methods you followed.
-- **One version: 26.3.** Parity work targets 26.3 until its parity is good, redstone first. Don't open pull requests
+- **One version: 26.4.1.** Parity work targets 26.4.1 until its parity is good, redstone first. Don't open pull requests
   that move Horizon to a newer Minecraft version for now; to join servers on a newer version, put a Via proxy
   (ViaVersion, ViaProxy) in front of them.
 - **Ports of vanilla behaviour come with a harness**, new or extended, so the next change can't silently break

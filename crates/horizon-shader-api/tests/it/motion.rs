@@ -62,7 +62,7 @@ fn every_post_pass_of_a_motion_pack_reads_the_guide() {
     assert!(checked(true, direct).unwrap().stages[0].reads("scene_motion"));
 }
 
-/// The sky (depth 0) takes the engine's texel, written from the unbobbed views, before anything
+/// The sky (depth 0) takes the engine's texel, written from the views it is drawn with, before anything
 /// reads `w` as an object with nothing to match. M2b's GPU tests hold the numbers.
 #[test]
 fn the_sky_reads_the_engine_s_motion() {

@@ -560,7 +560,10 @@ fn painting_center(p: &horizon_client::entities::Painting) -> Vec3 {
         (lo[2] + hi[2]) / 2.0,
     )
 }
-fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>) {
+pub(super) fn collect_tag_uuids(
+    tag: &Tag,
+    out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>,
+) {
     if let Some(u) = entity_nbt::uuid(tag) {
         out.insert(u);
     }
@@ -1413,6 +1416,31 @@ impl Game<'_> {
                 self.rider_uuids(p, uuids);
             }
         }
+    }
+
+    /// `Entity.saveWithoutId`: a passenger stores its vehicle's X/Z and its own Y.
+    pub(in crate::game) fn put_saved_passenger_position(
+        &self,
+        tag: &mut Tag,
+        target: super::commands::Target,
+    ) {
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(target)
+            && let Tag::Compound(compound) = tag
+            && let Some(Tag::List(position)) = compound.get_mut(&"Pos".into())
+            && let [pos_x, _, pos_z] = position.as_mut_slice()
+        {
+            *pos_x = Tag::Double(x.to_bits());
+            *pos_z = Tag::Double(z.to_bits());
+        }
+    }
+
+    fn saved_passenger_horizontal_position(
+        &self,
+        target: super::commands::Target,
+    ) -> Option<[f64; 2]> {
+        let vehicle = self.passenger_vehicle_target(target)?;
+        let [x, _, z] = self.target_position(vehicle)?;
+        Some([x, z])
     }
 
     /// `Entity.shouldBeSaved`: serialize the ordered object graph once per rider.

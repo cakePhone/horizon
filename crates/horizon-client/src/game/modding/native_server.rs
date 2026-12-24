@@ -965,7 +965,17 @@ impl Game<'_> {
     /// `HumanEntity#getFoodLevel/getSaturation/getExhaustion`. None until the
     /// guest's body exists, as well as for stale or unavailable players.
     pub(super) fn player_food(&self, player: PlayerRef) -> Option<PlayerFood> {
-        self.player_read_both(player)?.food()
+        let mut food = self.player_read_both(player)?.food()?;
+        // A client is not sent exhaustion in SetHealth. Report the channel value
+        // when it has arrived; otherwise the documented 0.
+        if !self.is_logical_server() {
+            food.exhaustion = self
+                .remote
+                .as_ref()
+                .and_then(|remote| remote.exhaustion)
+                .unwrap_or(0.0);
+        }
+        Some(food)
     }
 
     /// `Player.getAbilities`; Paper `Player#getAllowFlight/isFlying/getFlySpeed/getWalkSpeed`.

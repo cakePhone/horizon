@@ -1,4 +1,4 @@
-"""Print how many crates a self-hosted runner builds at once: its CPU quota, bounded by its memory.
+"""Print how many crates a self-hosted runner builds at once, given its usable CPUs and memory.
 
 The runner's cgroup (v2, or v1) holds its CPU quota and memory limit. Each concurrent rustc may need
 `--job-mib` of memory. Four stays the floor: the fixed cap these runners used before.
@@ -53,19 +53,21 @@ def machine_memory() -> int:
 
 
 def limits(cgroup: Path) -> tuple[int, int]:
-    """The runner's CPUs and memory bytes, from its cgroup (v2, else v1); a host with no limit, or no
-    cgroup file at all (a GitHub-hosted job runs in the root cgroup, which has no cpu.max), falls back to
-    the machine's own CPUs and memory."""
+    """The runner's available CPUs and memory, bounded by its cgroup limits (v2, else v1).
+
+    A quota limits CPU time and cannot grant more CPUs than the process can run on. Without a
+    cgroup limit, use the machine's CPU affinity and physical memory.
+    """
     cpus = machine_cpus()
     v2 = read(cgroup / "cpu.max")
     if v2 is not None:
         quota, period = v2.split()
         if quota != "max":
-            cpus = max(1, int(quota) // int(period))
+            cpus = min(cpus, max(1, int(quota) // int(period)))
     else:
         quota, period = read(cgroup / "cpu/cpu.cfs_quota_us"), read(cgroup / "cpu/cpu.cfs_period_us")
         if quota is not None and period is not None and int(quota) > 0:
-            cpus = max(1, int(quota) // int(period))
+            cpus = min(cpus, max(1, int(quota) // int(period)))
     total = machine_memory()
     memory = read(cgroup / "memory.max") or read(cgroup / "memory/memory.limit_in_bytes")
     # cgroup v1 writes "no limit" as a huge number; neither layout can grant more than the machine has.

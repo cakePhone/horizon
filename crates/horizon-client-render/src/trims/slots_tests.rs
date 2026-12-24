@@ -154,6 +154,9 @@ fn changing_request_order_or_equipment_changes_the_resident_images() {
     assert_eq!(color(&atlas, &fixture.texture(1)), None);
     assert_eq!(color(&atlas, &fixture.texture(0)), Some([0, 255, 42, 255]));
     wanted = vec![fixture.texture(33), fixture.texture(2)];
+    // 33 takes another trim's slot: the sprite count stays, so UVs kept by a
+    // caller are told apart by the generation.
+    let before = (atlas.sprites.len(), slots.generation);
     slots.prepare(
         wanted.clone(),
         &ResourceSource::directory(fixture.0.clone()),
@@ -162,6 +165,8 @@ fn changing_request_order_or_equipment_changes_the_resident_images() {
     );
     upload(&mut atlas, &mut patches);
     assert_eq!(color(&atlas, &wanted[0]), Some([33, 222, 42, 255]));
+    assert_eq!(atlas.sprites.len(), before.0);
+    assert_ne!(slots.generation, before.1);
     assert_eq!(color(&atlas, &wanted[1]), Some([2, 253, 42, 255]));
 }
 

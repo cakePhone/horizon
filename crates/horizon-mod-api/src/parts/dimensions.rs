@@ -328,46 +328,46 @@ const VANILLA_DIMENSIONS: [&str; 3] = [
     "minecraft:the_end",
 ];
 
-/// Worldgen feature types: the vocab's [`FeaturesRegistrar`], authored beside density functions.
-impl FeaturesRegistrar for PartRegistrar {
-    fn add_feature_type(
+impl PartRegistrar {
+    /// The id of a worldgen type (`what`) whose config the game decodes against `config`, with
+    /// the schema's defaults made canonical; `None` with the refusal recorded.
+    fn worldgen_type_id(
         &mut self,
+        what: &str,
+        json: &str,
         name: &str,
-        mut config: Vec<crate::DatapackField>,
-        ty: Arc<dyn crate::FeatureType>,
-    ) {
+        config: &mut [crate::DatapackField],
+        taken: impl FnOnce(&Self, &str) -> bool,
+    ) -> Option<String> {
         let id = match self.owned_declaration_id(name) {
             Ok(id) => id,
             Err(reason) => {
                 self.refused.push(reason);
-                return;
+                return None;
             }
         };
-        let schema = mod_vocab::canonicalize_datapack_defaults(&mut config).and_then(|()| {
-            mod_vocab::__private::parts_installation::validate_datapack_schema(&config)
+        let schema = mod_vocab::canonicalize_datapack_defaults(config).and_then(|()| {
+            mod_vocab::__private::parts_installation::validate_datapack_schema(config)
         });
         let refusal = if !valid_level_id(&id) {
             Some(format!(
-                "{} registered feature type {id:?}, whose name must be lowercase letters, digits \
+                "{} registered {what} type {id:?}, whose name must be lowercase letters, digits \
                  and _ . - with / between segments, none empty, `.` or `..`",
                 self.mod_id
             ))
-        } else if self.feature_types.iter().any(|t| *t.id == *id) {
-            Some(format!(
-                "{} registered feature type {id} twice",
-                self.mod_id
-            ))
+        } else if taken(self, &id) {
+            Some(format!("{} registered {what} type {id} twice", self.mod_id))
         } else if let Err(error) = schema {
             Some(format!(
-                "{} registered feature type {id} with an invalid config schema: {error:?}",
+                "{} registered {what} type {id} with an invalid config schema: {error:?}",
                 self.mod_id
             ))
         } else if config.iter().any(|field| field.name == "type") {
-            // The feature JSON's `"type"` key names the feature type itself, and the game drops
-            // it before reading the config, so a field by that name could never be set.
+            // The JSON's `"type"` key names the type itself, and the game drops it before
+            // reading the config, so a field by that name could never be set.
             Some(format!(
-                "{} registered feature type {id} with a config field named \"type\", which \
-                 feature JSON uses for the type's own id",
+                "{} registered {what} type {id} with a config field named \"type\", which \
+                 {json} JSON uses for the type's own id",
                 self.mod_id
             ))
         } else {
@@ -375,13 +375,56 @@ impl FeaturesRegistrar for PartRegistrar {
         };
         if let Some(refusal) = refusal {
             self.refused.push(refusal);
-            return;
+            return None;
         }
+        Some(id)
+    }
+}
+
+/// Worldgen feature and placement modifier types: the vocab's [`FeaturesRegistrar`], authored
+/// beside density functions.
+impl FeaturesRegistrar for PartRegistrar {
+    fn add_feature_type(
+        &mut self,
+        name: &str,
+        mut config: Vec<crate::DatapackField>,
+        ty: Arc<dyn crate::FeatureType>,
+    ) {
+        let taken = |this: &Self, id: &str| this.feature_types.iter().any(|t| *t.id == *id);
+        let Some(id) = self.worldgen_type_id("feature", "feature", name, &mut config, taken) else {
+            return;
+        };
         self.feature_types.push(FeatureTypeInfo {
             id: id.into(),
             mod_id: self.mod_id,
             config: config.into(),
             feature_type: ty,
         });
+    }
+
+    fn add_placement_modifier_type(
+        &mut self,
+        name: &str,
+        mut config: Vec<crate::DatapackField>,
+        ty: Arc<dyn crate::PlacementModifierType>,
+    ) {
+        let taken =
+            |this: &Self, id: &str| this.placement_modifier_types.iter().any(|t| *t.id == *id);
+        let Some(id) = self.worldgen_type_id(
+            "placement modifier",
+            "placed feature",
+            name,
+            &mut config,
+            taken,
+        ) else {
+            return;
+        };
+        self.placement_modifier_types
+            .push(PlacementModifierTypeDeclaration::new(
+                id.into(),
+                self.mod_id,
+                config.into(),
+                ty,
+            ));
     }
 }

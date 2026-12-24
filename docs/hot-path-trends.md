@@ -60,7 +60,7 @@ It needs the prepared resources ([docs/parity-workflow.md](parity-workflow.md)) 
 ```sh
 cargo build --release -p horizon-hot-paths-game
 python3 tools/hot_paths.py measure --game target/release/horizon-hot-paths-game \
-    --resources .local/horizon-client/26.3 --out hot-paths.json
+    --resources .local/horizon-client/26.4.1 --out hot-paths.json
 python3 tools/hot_paths.py measure ... --only server.tick.mobs      # some workloads only
 ```
 

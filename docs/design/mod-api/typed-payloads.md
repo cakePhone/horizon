@@ -344,6 +344,13 @@ Head rotation sync is a second engine declaration under the same contract:
 `f32` head yaw of tracked entities where the vanilla rotation packets carry a byte, and
 is sent only to a peer that offered it.
 
+`horizon:exhaustion_sync`, play, to-client, version `1`, optional. It carries the local
+player's exhaustion as an `f32` quantized to 0.05, which vanilla's health packet omits.
+A Horizon server always offers it. A client offers it only when a loaded mod asked with
+`Registrar::ask_player_exhaustion`, so a client-only HUD mod can receive the value from a
+server that does not have that mod. It is sent only to that player's client when the peer
+offered it, and only when the quantized value changes.
+
 Attachment sync keeps its message format. arismoko/horizon#796 stage 2 (tracked Part state) adds, on
 top of this route, scoped incarnation, schema and committed revision, authorised tracking
 snapshots, stale-update rejection, revision-gap handling and visibility-loss cleanup,

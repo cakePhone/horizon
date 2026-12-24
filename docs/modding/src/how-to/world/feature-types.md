@@ -153,3 +153,29 @@ answers `false`.
 Feature types are native only: a WebAssembly mod's `register_feature_type` stops loading with a
 message naming the type, but its data pack can name a type a native mod registered. Entities and
 post-processing marks are not reachable from a mod feature yet.
+
+## Placement modifier types
+
+A placed feature's `placement` list can name a rule of your own too, beside vanilla's modifiers:
+
+```rust,ignore
+registrar.register_placement_modifier_type("height_band", config, HeightBand);
+```
+
+```json
+{
+  "feature": "mymod:mossy_boulder",
+  "placement": [
+    { "type": "minecraft:in_square" },
+    { "type": "mymod:height_band", "above": 90 }
+  ]
+}
+```
+
+`PlacementModifierType::positions(&self, context, origin)` takes one position and returns the
+positions the next modifier takes, in order: an empty `Vec` drops the position, a `Vec` holding only
+`origin` keeps it. `PlacementModifierContext` has the reads of `FeatureContext` in the table above
+that a rule needs (`config`, `random`, `seed`, `dimension`, `min_y`, `max_y`, `block`, `is_air`,
+`block_in_tag`, `biome`, `height`, `metadata`) and no writes. `random` is the placed feature's own
+stream, so a draw you add moves the draws of the modifiers after it. The config, the ID rules, the
+worker threads and the WebAssembly limit are the ones feature types have.

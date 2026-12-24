@@ -289,6 +289,7 @@ pub fn answer(request: &Request<'_>) -> Answer {
 /// A generator's biome registry, by name, for a terrain's names.
 pub struct BiomeNames {
     ids: HashMap<Arc<str>, BiomeId>,
+    names: Box<[Arc<str>]>,
     /// What a name the registry lacks becomes: plains, else the first biome.
     fallback: BiomeId,
 }
@@ -302,7 +303,15 @@ impl BiomeNames {
             .map(|(i, n)| (n.clone(), BiomeId(i as u32)))
             .collect();
         let fallback = ids.get("minecraft:plains").copied().unwrap_or(BiomeId(0));
-        BiomeNames { ids, fallback }
+        BiomeNames {
+            ids,
+            names: names.into(),
+            fallback,
+        }
+    }
+    /// The name of biome `id`, if the registry has it.
+    pub(super) fn name(&self, id: BiomeId) -> Option<Arc<str>> {
+        self.names.get(id.0 as usize).cloned()
     }
     /// `name`'s id. A name the registry lacks is logged once and placed as
     /// plains, so a typo shows rather than quietly stopping every start.

@@ -48,7 +48,7 @@ def worlds_dir(name):
 
 
 VERSIONS = ['1.8.9', '1.9.4', '1.10.2', '1.11.2', '1.12.2', '1.13.2', '1.14.4', '1.15.2', '1.16.1', '1.16.5', '1.17.1', '1.18.1', '1.18.2', '1.19', '1.19.2', '1.19.3', '1.19.4', '1.20.1', '1.20.2', '1.20.4', '1.20.5', '1.20.6', '1.21.1',
-            '1.21.3', '1.21.4', '1.21.5', '1.21.6', '1.21.8', '1.21.9', '1.21.10', '1.21.11', '26.1', '26.1.2', '26.2', '26.3']
+            '1.21.3', '1.21.4', '1.21.5', '1.21.6', '1.21.8', '1.21.9', '1.21.10', '1.21.11', '26.1', '26.1.2', '26.2', '26.3', '26.4']
 # Extra worlds of one version with another world type, for the level.dat generator settings:
 # name -> (version, server.properties). They get no scene, only a joined player.
 VARIANTS = {
@@ -174,7 +174,8 @@ class Server:
         directory.mkdir(parents=True, exist_ok=True)
         self.directory = directory
         (directory / 'eula.txt').write_text('eula=true\n')
-        props = {'server-port': port, 'online-mode': 'false', 'level-name': 'world', 'level-seed': '4242',
+        props = {'server-ip': '127.0.0.1', 'server-port': port, 'online-mode': 'false',
+                 'level-name': 'world', 'level-seed': '4242',
                  'view-distance': '4', 'simulation-distance': '4', 'spawn-protection': '0', 'sync-chunk-writes': 'true',
                  'enable-rcon': 'false', 'enable-query': 'false', 'max-tick-time': '-1',
                  # 26.3 turned the whitelist on by default, which refuses the bot; older servers ignore the key.
@@ -261,18 +262,35 @@ class Bot:
             self.send(0, mcstring(name) + b'\x01' + lab.offline_uuid(name).bytes)
         else:
             self.send(0, mcstring(name) + lab.offline_uuid(name).bytes)
+        self.finish_login()
+        if protocol >= 764:
+            self.configure()
+        threading.Thread(target=self.idle, daemon=True).start()
+
+    def finish_login(self):
+        pending = None
         while True:
             pid, data = self.receive()
             if pid == 3:
-                self.threshold = lab.parse_varint(data, 0)[1]
+                threshold = lab.parse_varint(data, 0)[1]
+                if self.protocol >= 778:
+                    # 26.4 stages the threshold until the server applies the
+                    # compression option. The acknowledgment itself is unframed.
+                    pending = threshold
+                else:
+                    self.threshold = threshold
+            elif pid == 6 and self.protocol >= 778:  # apply options
+                self.send(5)
+                if data[0] & 2 and pending is not None:
+                    self.threshold = pending
             elif pid == 2:
-                break
+                if self.protocol >= 764:
+                    self.send(3)  # login acknowledged -> configuration
+                if self.protocol >= 778 and data[-1] & 2 and pending is not None:
+                    self.threshold = pending
+                return
             elif pid == 0:
                 raise RuntimeError(f'login refused: {data!r}')
-        if protocol >= 764:
-            self.send(3)  # login acknowledged -> configuration
-            self.configure()
-        threading.Thread(target=self.idle, daemon=True).start()
 
     def configure(self):
         old = self.protocol < 766  # 1.20.2 - 1.20.4 packet ids

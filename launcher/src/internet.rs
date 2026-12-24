@@ -7,6 +7,9 @@ use super::*;
 use horizon_launcher::tailscale::{self, Api, Invite, Reach, State};
 use serde_json::Value;
 
+mod router_panel;
+pub(super) use router_panel::{quit, restart, stop_on_quit};
+
 /// How often Tailscale's state is read while the panel shows.
 const POLL: Duration = Duration::from_secs(10);
 /// How often the invitations and access controls are read again while the panel shows, so an
@@ -192,7 +195,7 @@ impl Launcher {
         self.servers.text(Field::Token).set(String::new());
         self.internet.asking_token = false;
         self.internet.message = match account::keychain().set(tailscale::TOKEN_KEY, &token) {
-            Ok(()) if account::keychain().persistent() => None,
+            Ok(()) if account::keychain().keeps(tailscale::TOKEN_KEY) => None,
             Ok(()) => Some(Ok(
                 "No keychain here: the token is kept until the launcher closes.".into(),
             )),

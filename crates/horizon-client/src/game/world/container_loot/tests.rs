@@ -563,6 +563,83 @@ fn loot_insert_unpacks_before_inserting() {
     });
 }
 
+/// A mod's table can be missing for a load. Its containers keep the reference and what a player
+/// puts in, also through a save, and the roll fills the free slots once the table is back.
+fn containers_keep_their_items_and_the_loot_of_a_missing_table() {
+    use crate::game::boats::Boat;
+    with_game(|g| {
+        cart(g);
+        g.next_entity += 1;
+        let at = Vec3::new(4.5, 64.0, 4.5);
+        let boat = Boat::new(g.next_entity, "oak".into(), at, 0.0).with_chest();
+        let table = ("LootTable".into(), Tag::String(TABLE.into()));
+        (g.persist.raw).insert(boat.id, Tag::Compound([table].into_iter().collect()));
+        g.boats.push(boat);
+        place(g, POS, TABLE, 37);
+        let shell = (6, 64, 8);
+        place_shulker(g, shell, TABLE, 37);
+
+        let loaded = g.server_loot.get();
+        let defaults = g.res.item_defaults();
+        let without = LootData::load(&g.options.resources, &PackOverlay::NONE, defaults).unwrap();
+        g.server_loot.set(Some(Arc::new(without)));
+        let unpack = |g: &mut Game<'_>| {
+            let (cart, boat) = (g.carts[0].id, g.boats[0].id);
+            for target in [LootTarget::Cart(cart), LootTarget::Boat(boat), LootTarget::Block(POS)] {
+                g.unpack_loot(target, None);
+            }
+            // The world's own access, as a comparator's.
+            g.with_level(|_, l, _| l.unpack_loot(LootTarget::Cart(cart), None));
+        };
+        let holds = |g: &Game<'_>, item: &str| {
+            let count = |slots: &[Option<horizon_client::items::ItemStack>]| {
+                let found = slots.iter().flatten().filter(|s| &*s.item == item);
+                found.map(|s| s.count).sum::<u32>()
+            };
+            [
+                count(&g.carts[0].items),
+                count(&g.boats[0].items),
+                count(g.world.block_entities[&POS].slots()),
+            ]
+        };
+        unpack(g);
+        assert_eq!(holds(g, "minecraft:diamond"), [0; 3]);
+
+        let apple = || Some(horizon_client::items::ItemStack::new("minecraft:apple", 1));
+        g.carts.update(0, |c| c.items[0] = apple());
+        g.boats.update(0, |b| b.items[0] = apple());
+        for pos in [POS, shell] {
+            g.world.block_entities.get_mut(&pos).unwrap().slots_mut()[0] = apple();
+        }
+        let keys = [(0, 0)].into();
+        let (_, saved) = g.save_cart(0, &keys).unwrap();
+        g.carts.clear();
+        g.load_cart(saved, Some([61, 0, 0, 1]), "minecraft:chest_minecart");
+        let (_, saved) = g.save_boat(0, &keys).unwrap();
+        g.boats.clear();
+        g.load_boat(saved, Some([61, 0, 0, 2]), "minecraft:oak_chest_boat");
+        assert!(g.boat_loot_pending(g.boats[0].id));
+        unpack(g);
+        assert_eq!(holds(g, "minecraft:apple"), [1; 3]);
+        // A broken shulker box takes both along, as vanilla's loot tables copy both.
+        g.break_block([shell.0, shell.1, shell.2]).unwrap();
+        let mut boxes = g.dropped.iter().filter(|d| &*d.stack.item == "minecraft:shulker_box");
+        let item = boxes.next().expect("a box with something in it drops").stack.clone();
+        assert!(g.run_command("setblock 6 64 8 minecraft:shulker_box"));
+        g.apply_placed_item([shell.0, shell.1, shell.2], &item, false);
+
+        g.server_loot.set(loaded);
+        for _ in 0..2 {
+            unpack(g);
+            assert_eq!(holds(g, "minecraft:apple"), [1; 3]);
+            assert_eq!(holds(g, "minecraft:diamond"), [1; 3]);
+            g.unpack_loot(LootTarget::Block(shell), None);
+            assert_eq!(count(g, shell, "minecraft:apple"), 1);
+            assert_eq!(count(g, shell, "minecraft:diamond"), 1);
+        }
+    });
+}
+
 fn detector_rail_comparator_unpacks_cart_once() {
     with_game(|g| {
         assert!(g.run_command("fill 7 63 7 10 63 9 minecraft:stone"));
@@ -1299,6 +1376,10 @@ fn player_and_world_triggers() {
         (
             "detector_rail_comparator_unpacks_cart_once",
             detector_rail_comparator_unpacks_cart_once as fn(),
+        ),
+        (
+            "containers_keep_their_items_and_the_loot_of_a_missing_table",
+            containers_keep_their_items_and_the_loot_of_a_missing_table as fn(),
         ),
     ]);
 }

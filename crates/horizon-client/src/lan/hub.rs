@@ -26,6 +26,7 @@ use horizon_core::random::LegacyRandom;
 use horizon_protocol::ids::play::clientbound as ids;
 use horizon_protocol::{
     entity_data::{Particle, ParticleData, Value, encode_optional_unsigned_int, serializer},
+    exhaustion_sync,
     packets::play::{self, Clientbound as C, Serverbound as S},
     text::{literal, translatable},
 };
@@ -5823,6 +5824,23 @@ impl Hub {
                 }));
                 g.sent_health = Some(health);
             }
+            // Exhaustion is omitted from SetHealth. A Horizon client that negotiated
+            // the channel is sent it when it crosses a 0.05 step, in the same vitals
+            // pass, so a threshold crossing's drop arrives with the saturation change.
+            if g.negotiated_exhaustion_sync() {
+                let exhaustion = exhaustion_sync::stepped(g.exhaustion());
+                if exhaustion_sync::changed(g.sent_exhaustion, exhaustion)
+                    && let Ok(data) = exhaustion_sync::encode(exhaustion)
+                {
+                    g.send(&C::CustomPayload(
+                        horizon_protocol::packets::configuration::CustomPayload {
+                            channel: exhaustion_sync::CHANNEL.into(),
+                            data,
+                        },
+                    ));
+                    g.sent_exhaustion = Some(exhaustion);
+                }
+            }
         });
         let conn = self.guests[i].conn;
         self.record_guest_vitals(conn);
@@ -7470,6 +7488,7 @@ impl Hub {
         self.guests.update(i, |g| {
             // The client's new player starts from the defaults: health, experience and the rest follow.
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
@@ -8235,6 +8254,7 @@ impl Hub {
                 g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
                 g.loading = true;
                 g.sent_health = None;
+                g.reset_sent_exhaustion();
                 g.sent_effects.clear();
                 g.horizontal_collision = false;
                 g.vertical_collision = false;
@@ -8511,6 +8531,7 @@ impl Hub {
             // lastSentExp, lastSentHealth and lastSentFood; the client's new
             // player starts with the default air and no absorption.
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);

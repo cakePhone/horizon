@@ -1409,7 +1409,7 @@ impl LevelAccess for GameLevel<'_> {
         {
             entity.clean_stacks(&self.items.component_defaults);
             self.world.block_entities.insert(key, entity);
-            if tag.get("LootTable").is_some() {
+            if tag.get("LootTable").is_some() || tag.get(horizon_client::block_entity_nbt::WAITING_LOOT).is_some() {
                 self.emit(LevelEvent::ContainerLootTable { pos, tag });
             }
         }

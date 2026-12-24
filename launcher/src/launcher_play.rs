@@ -1013,7 +1013,7 @@ impl Launcher {
         let accounts = self.accounts.clone();
         std::thread::spawn(move || {
             let store = account::store();
-            let _ = tx.send(Msg::Keychain(account::no_keychain()));
+            let _ = tx.send(Msg::Keychain(account::no_keychain(&accounts.accounts)));
             let _ = tx.send(Msg::Owner(accounts.has_owner(store)));
         });
     }
@@ -1167,12 +1167,35 @@ impl Launcher {
         self.sign_in_state = Some(SignInState::Starting);
     }
 
+    /// Whether the sign-in failed because this launcher's files were replaced while it runs: its
+    /// button restarts the launcher instead of trying again.
+    pub(crate) fn sign_in_needs_restart(&self) -> bool {
+        matches!(&self.sign_in_state, Some(SignInState::Done(Err(e))) if account::needs_launcher_restart(e))
+    }
+
+    /// Restarts for [`Self::sign_in_needs_restart`], as Update does: a running game and the
+    /// servers started here go on. Why it couldn't is said by [`Self::sign_in_error`], and the
+    /// button stays.
+    pub(crate) fn restart_for_sign_in(&mut self, cx: &mut App) {
+        self.sign_in_restart_failed = None;
+        self.apply_launcher_update(cx);
+    }
+
+    /// The failed sign-in's `error` as the player reads it.
+    pub(crate) fn sign_in_error(&self, error: &str) -> String {
+        match &self.sign_in_restart_failed {
+            Some(why) => format!("{}\n{why}", tr(error)),
+            None => tr(error).to_string(),
+        }
+    }
+
     pub(crate) fn cancel_sign_in(&mut self) {
         if let Some(old) = self.sign_in.take() {
             old.cancel();
         }
         self.sign_in_state = None;
         self.sign_in_target = None;
+        self.sign_in_restart_failed = None;
     }
 
     pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {

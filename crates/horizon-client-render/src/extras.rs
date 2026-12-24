@@ -145,10 +145,9 @@ pub struct Extras {
     pub spyglass_polar_look: bool,
     /// Far terrain a zoom magnifies is planned finer, so a spyglass does not
     /// show the coarse cells it was given for an unzoomed screen
-    /// (`lod::Aim`). Costs far tiles while the zoom is held and gives them
+    /// (`lod::ZoomAim`). Costs far tiles while the zoom is held and gives them
     /// back after, and does nothing at all unless far terrain is on
-    /// (`lodDistance`) and the view is actually zoomed. Off by default until
-    /// a measurement shows the extra tiles land while the zoom is still held.
+    /// (`lodDistance`) and the view is actually zoomed. On by default.
     pub lod_zoom_detail: bool,
     /// The FPS counter and keystrokes extras are official mods now: their
     /// old settings stay here, kept as they were.
@@ -259,7 +258,7 @@ impl Default for Extras {
             zoom_smooth: true,
             zoom_sensitivity: true,
             spyglass_polar_look: false,
-            lod_zoom_detail: false,
+            lod_zoom_detail: true,
             fps: false,
             fps_corner: Corner::TopLeft,
             fps_lows: false,
@@ -741,6 +740,8 @@ pub enum Item {
     /// A spyglass look keeps its sideways screen speed near the poles
     /// (`spyglass_polar_look::yaw_scale`).
     SpyglassPolarLook,
+    /// Plans finer far-terrain (LOD) tiles inside an active zoom cone.
+    LodZoomDetail,
     Fullbright,
     DynamicLights,
     HideBlockParticles,
@@ -803,6 +804,7 @@ impl Item {
     pub fn caption_key(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => "horizon.extras.spyglass_polar_look",
+            Item::LodZoomDetail => "horizon.extras.lod_zoom_detail",
             Item::Fullbright => "horizon.extras.fullbright",
             Item::DynamicLights => "horizon.extras.dynamic_lights",
             Item::HideBlockParticles => "horizon.extras.hide_block_particles",
@@ -826,6 +828,7 @@ impl Item {
     pub fn description_key(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => "horizon.extras.spyglass_polar_look.tooltip",
+            Item::LodZoomDetail => "horizon.extras.lod_zoom_detail.tooltip",
             Item::Fullbright => "horizon.extras.fullbright.tooltip",
             Item::DynamicLights => "horizon.extras.dynamic_lights.tooltip",
             Item::HideBlockParticles => "horizon.extras.hide_block_particles.tooltip",
@@ -858,6 +861,7 @@ impl Item {
     pub fn caption(self) -> &'static str {
         match self {
             Item::SpyglassPolarLook => "Spyglass look at the poles",
+            Item::LodZoomDetail => "LOD zoom detail",
             Item::Fullbright => "Fullbright",
             Item::DynamicLights => "Dynamic lights",
             Item::HideBlockParticles => "Hide block-break particles",
@@ -887,7 +891,7 @@ impl Item {
             Fullbright | DynamicLights | HideBlockParticles | ShaderPackKey | AutoReconnect
             | NoAi | AgentControl | ReproKeys | Splitscreen | ChatAnimation
             | WheelCyclesSettings | MusicPage | PackBrowser | TitleBannerMode
-            | SpyglassPolarLook => {
+            | SpyglassPolarLook | LodZoomDetail => {
                 return None;
             }
         })
@@ -897,6 +901,9 @@ impl Item {
         match self {
             Item::SpyglassPolarLook => {
                 "Looking up or down with a spyglass, the horizontal look gets slower as cos(pitch): this speeds it up by 1/cos(pitch), up to 8× (from 82.8°), so the picture moves sideways about as far as at the horizon. The turn also rolls the picture faster at those angles. Off, the look is vanilla's."
+            }
+            Item::LodZoomDetail => {
+                "Refines distant terrain tiles inside a spyglass or zoom view while zoomed. Uses extra far-terrain tiles while zooming and releases them afterward."
             }
             Item::Fullbright => "Show blocks and entities at full light, even in dark areas.",
             Item::DynamicLights => {
@@ -953,6 +960,7 @@ impl Item {
             Item::UiSoundReserve => Some(Cost::None),
             Item::MusicPage => Some(Cost::None),
             Item::DynamicLights => Some(Cost::Low),
+            Item::LodZoomDetail => Some(Cost::Low),
             Item::ChatAnimation => Some(Cost::None),
             Item::HideBlockParticles
             | Item::AutoReconnect
@@ -968,6 +976,7 @@ impl Item {
     pub fn switch(self, e: &Extras) -> Option<bool> {
         Some(match self {
             Item::SpyglassPolarLook => e.spyglass_polar_look,
+            Item::LodZoomDetail => e.lod_zoom_detail,
             Item::Fullbright => e.fullbright,
             Item::DynamicLights => e.dynamic_lights,
             Item::HideBlockParticles => e.hide_block_particles,
@@ -1003,6 +1012,7 @@ impl Item {
     pub fn cycle(self, e: &mut Extras, back: bool) {
         match self {
             Item::SpyglassPolarLook => e.spyglass_polar_look = !e.spyglass_polar_look,
+            Item::LodZoomDetail => e.lod_zoom_detail = !e.lod_zoom_detail,
             Item::Fullbright => e.fullbright = !e.fullbright,
             Item::DynamicLights => e.dynamic_lights = !e.dynamic_lights,
             Item::HideBlockParticles => e.hide_block_particles = !e.hide_block_particles,
@@ -1038,6 +1048,22 @@ mod tests {
 
     /// An official mod gets its own extra's written keys, as the extra read them; any other
     /// mod, and a key the file lacks, gets nothing.
+    #[test]
+    fn lod_zoom_detail_defaults_on_and_toggles() {
+        let mut e = Extras::default();
+        assert!(e.lod_zoom_detail);
+        assert_eq!(Item::LodZoomDetail.switch(&e), Some(true));
+        Item::LodZoomDetail.cycle(&mut e, false);
+        assert!(!e.lod_zoom_detail);
+        assert_eq!(Item::LodZoomDetail.switch(&e), Some(false));
+        Item::LodZoomDetail.cycle(&mut e, false);
+        assert!(e.lod_zoom_detail);
+        assert!(!Extras::parse("lodZoomDetail:false\n").lod_zoom_detail);
+        assert!(Extras::parse("lodZoomDetail:true\n").lod_zoom_detail);
+        assert!(Extras::parse("").lod_zoom_detail);
+        assert!(e.serialize().contains("lodZoomDetail:true\n"));
+    }
+
     #[test]
     fn moved_settings_are_the_calling_mods_written_keys() {
         let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {

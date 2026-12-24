@@ -201,6 +201,7 @@ impl Game<'_> {
             g.food = 20;
             g.saturation = 5.0;
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             // ServerPlayer.restoreFrom(old, false): the base values come back,
             // and the new player has the max health they give.
             if let Some(m) = g.new_body(false) {

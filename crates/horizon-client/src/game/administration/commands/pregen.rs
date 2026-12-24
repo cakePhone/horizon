@@ -1,80 +1,116 @@
 //! `/pregen`, Horizon's own command: generate, light and save every chunk of a
-//! square or a circle ahead of the players (docs/pregeneration.md). The task
-//! lives on the server and hands its band to the level's streaming, whose
-//! workers do the work; chunks behind the band unload and are saved as any
-//! chunk the players leave.
+//! square or a circle ahead of the players (docs/pregeneration.md).
+//!
+//! The task runner lives beside `horizon-client` in `horizon-pregen-runner`, registered by
+//! `horizon-mod-host` before `horizon_client::entry::prepare()` through
+//! [`horizon_hooks::pregen`]; this module holds only the engine state (`dim` and `Pregen`),
+//! adapter, and shared chunk-pumping loop.
 use super::{CommandError, Context, Dim, Game, R};
 use horizon_client::{
     lan::data::component_nbt,
     pregen::{Pregen, Shape},
     text::{self, Text},
 };
+use horizon_hooks::pregen::{Action, Host, Message, Outcome, StallReport, Task};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use std::time::{Duration, Instant};
 
-/// How often the progress is reported.
-const REPORT_EVERY: Duration = Duration::from_secs(5);
-/// How long the band may stay put before the task looks for what holds it.
-const STALL: Duration = Duration::from_secs(30);
-
-pub(in crate::game) struct PregenTask {
-    pregen: Pregen,
+/// The engine-owned state of a running `/pregen` task, paired with the runner's `Task`.
+pub(in crate::game) struct PregenState {
     dim: Dim,
-    paused: bool,
-    /// Time spent running, up to the last pause, and when it last resumed.
-    ran: Duration,
-    resumed: Instant,
-    reported: Instant,
-    /// When the band last moved, to notice a task that stopped advancing.
-    moved: Instant,
-    /// The player who started it, told the progress too (a guest's connection).
-    owner: Option<u32>,
-}
-
-impl PregenTask {
-    fn running_for(&self) -> Duration {
-        if self.paused {
-            self.ran
-        } else {
-            self.ran + self.resumed.elapsed()
-        }
-    }
-    fn progress(&self) -> Text {
-        let p = &self.pregen;
-        let seconds = self.running_for().as_secs_f64();
-        let rate = p.done as f64 / seconds.max(1e-3);
-        let left = p.total - p.done;
-        let eta = if rate > 0.0 {
-            duration(left as f64 / rate)
-        } else {
-            "unknown".into()
-        };
-        Text::literal(format!(
-            "Pregenerating {}: {} of {} chunks ({:.1}%), {rate:.1} chunks/s, {} left",
-            self.dim.id(),
-            p.done,
-            p.total,
-            100.0 * p.done as f64 / p.total.max(1) as f64,
-            if p.done == p.total {
-                "nothing".into()
-            } else {
-                eta
-            },
-        ))
-    }
+    plan: Pregen,
+    task: Box<dyn Task>,
 }
 
 fn failure(message: &str) -> CommandError {
     CommandError::new(Text::literal(message))
 }
 
-/// `1h 02m 03s`.
-fn duration(seconds: f64) -> String {
-    let s = seconds.round() as u64;
-    match (s / 3600, s / 60 % 60, s % 60) {
-        (0, 0, s) => format!("{s}s"),
-        (0, m, s) => format!("{m}m {s:02}s"),
-        (h, m, s) => format!("{h}h {m:02}m {s:02}s"),
+struct PregenHost<'a, 'b> {
+    game: &'a mut Game<'b>,
+    dim: Dim,
+    plan: &'a mut Pregen,
+}
+
+impl Host for PregenHost<'_, '_> {
+    fn dim_id(&self) -> &str {
+        self.dim.id()
+    }
+
+    fn in_task_dim(&self) -> bool {
+        self.game.dim == self.dim
+    }
+
+    fn done(&self) -> u64 {
+        self.plan.done
+    }
+
+    fn total(&self) -> u64 {
+        self.plan.total
+    }
+
+    fn advance(&mut self) -> bool {
+        let (streaming, chunks) = (&self.game.streaming, &self.game.world.chunks);
+        self.plan.advance(|x, z| {
+            streaming.is_lit(x, z)
+                && chunks
+                    .get(&(x, z))
+                    .is_some_and(|c| c.postprocess.is_empty())
+        })
+    }
+
+    fn sync_band(&mut self) {
+        self.game.streaming.set_band(self.plan.band());
+    }
+
+    fn release_band(&mut self) {
+        self.game.release_pregen_band(self.dim);
+    }
+
+    fn finished(&self) -> bool {
+        self.plan.finished()
+    }
+
+    fn first_row(&self) -> Vec<(i32, i32)> {
+        self.plan.first_row()
+    }
+
+    fn unstick_row(&mut self, row: &[(i32, i32)]) -> StallReport {
+        let waiting = row
+            .iter()
+            .filter(|k| {
+                self.game
+                    .world
+                    .chunks
+                    .get(k)
+                    .is_some_and(|c| !c.postprocess.is_empty())
+            })
+            .count();
+        let [missing, lighting, unlit] =
+            self.game.streaming.unstick_light(&mut self.game.world, row);
+        StallReport {
+            missing,
+            lighting,
+            unlit,
+            waiting,
+            stages: format!("{:?}", self.game.streaming.stages()),
+        }
+    }
+
+    fn warn(&mut self, message: &str) {
+        log::warn!("{message}");
+    }
+
+    fn feedback(&mut self, message: &str) {
+        self.game.feedback(Text::literal(message));
+    }
+
+    fn report(&mut self, owner: Option<u32>, message: Message) {
+        let mut text = Text::literal(message.text);
+        if message.done {
+            text = text.with_color(text::GREEN);
+        }
+        self.game.pregen_report(owner, text);
     }
 }
 
@@ -89,7 +125,7 @@ impl Game<'_> {
     }
 
     pub(super) fn cmd_pregen(&mut self, id: &str, ctx: &Context) -> R<i32> {
-        match id {
+        let action = match id {
             "pregen.start" => {
                 if self.cmds.pregen.is_some() {
                     return Err(failure(
@@ -97,85 +133,72 @@ impl Game<'_> {
                     ));
                 }
                 let radius = Self::int(ctx, "radius").unwrap_or(0);
-                let shape = if ctx.literals.iter().any(|l| l == "circle") {
-                    Shape::Circle
-                } else {
-                    Shape::Square
-                };
-                let [x, z] = if ctx.get("center").is_some() {
+                let circle = ctx.literals.iter().any(|l| l == "circle");
+                let center = if ctx.get("center").is_some() {
                     self.column_arg(ctx, "center")?
                 } else {
                     let p = self.source_position();
                     [p[0].floor() as i32, p[2].floor() as i32]
                 };
-                let pregen = Pregen::new((x >> 4, z >> 4), radius >> 4, shape);
-                let now = Instant::now();
-                let total = pregen.total;
-                self.feedback(Text::literal(format!(
-                    "Pregenerating {total} chunks of {}: a {} of radius {radius} around {x} {z}",
-                    self.dim.id(),
-                    match shape {
-                        Shape::Square => "square",
-                        Shape::Circle => "circle",
-                    },
-                )));
-                self.cmds.pregen = Some(PregenTask {
-                    pregen,
-                    dim: self.dim,
-                    paused: false,
-                    ran: Duration::ZERO,
-                    resumed: now,
-                    reported: now,
-                    moved: now,
+                Action::Start {
+                    center,
+                    radius,
+                    circle,
                     owner: self.lan_acting,
-                });
-                Ok(total as i32)
-            }
-            "pregen.pause" | "pregen.continue" => {
-                let pause = id == "pregen.pause";
-                let task = self
-                    .cmds
-                    .pregen
-                    .as_mut()
-                    .ok_or_else(|| failure("No pregeneration is running"))?;
-                if task.paused != pause {
-                    task.paused = pause;
-                    if pause {
-                        task.ran += task.resumed.elapsed();
-                    } else {
-                        task.resumed = Instant::now();
-                    }
                 }
-                let (progress, dim) = (task.progress(), task.dim);
-                if pause {
-                    self.release_pregen_band(dim);
+            }
+            "pregen.pause" => Action::Pause,
+            "pregen.continue" => Action::Continue,
+            "pregen.cancel" => Action::Cancel,
+            _ => Action::Status,
+        };
+        if let Some(mut state) = self.cmds.pregen.take() {
+            let outcome = {
+                let mut host = PregenHost {
+                    game: self,
+                    dim: state.dim,
+                    plan: &mut state.plan,
+                };
+                state.task.command(action, &mut host)
+            };
+            match outcome {
+                Ok(Outcome::Keep(value)) => {
+                    self.cmds.pregen = Some(state);
+                    Ok(value)
                 }
-                self.feedback(
-                    Text::literal(if pause { "Paused. " } else { "Continuing. " }).append(progress),
-                );
-                Ok(1)
+                Ok(Outcome::Remove(value)) => Ok(value),
+                Err(message) => {
+                    self.cmds.pregen = Some(state);
+                    Err(failure(&message))
+                }
             }
-            "pregen.cancel" => {
-                let task = self
-                    .cmds
-                    .pregen
-                    .take()
-                    .ok_or_else(|| failure("No pregeneration is running"))?;
-                self.release_pregen_band(task.dim);
-                self.feedback(Text::literal("Cancelled. ").append(task.progress()));
-                Ok(task.pregen.done as i32)
-            }
-            _ => {
-                let task = self
-                    .cmds
-                    .pregen
-                    .as_ref()
-                    .ok_or_else(|| failure("No pregeneration is running"))?;
-                let progress = task.progress();
-                let done = task.pregen.done as i32;
-                self.feedback(progress);
-                Ok(done)
-            }
+        } else {
+            let Some(runner) = horizon_hooks::pregen::get() else {
+                return Err(failure("Pregeneration runner is not registered"));
+            };
+            let Action::Start {
+                center: [x, z],
+                radius,
+                circle,
+                ..
+            } = action
+            else {
+                return Err(failure("No pregeneration is running"));
+            };
+            let dim = self.dim;
+            let shape = if circle { Shape::Circle } else { Shape::Square };
+            let mut plan = Pregen::new((x >> 4, z >> 4), radius >> 4, shape);
+            let started = {
+                let mut host = PregenHost {
+                    game: self,
+                    dim,
+                    plan: &mut plan,
+                };
+                runner.start(action, &mut host)
+            };
+            let (task, total) = started.map_err(|message| failure(&message))?;
+            self.cmds.pregen = Some(PregenState { dim, plan, task });
+            Ok(total)
         }
     }
 
@@ -183,53 +206,19 @@ impl Game<'_> {
     /// level's streaming, and report the progress now and then. Runs before
     /// each streaming update of the level in place.
     pub(in crate::game) fn tick_pregen(&mut self) {
-        let Some(task) = self.cmds.pregen.as_mut() else {
+        let Some(mut state) = self.cmds.pregen.take() else {
             return;
         };
-        if task.dim != self.dim || task.paused {
-            return;
-        }
-        // A row is done once its chunks are lit and post-processed
-        // (`postprocess_chunks`, on the tick), as vanilla's are by the time
-        // they are FULL: then they may unload and be saved.
-        let (streaming, chunks) = (&mut self.streaming, &self.world.chunks);
-        if task.pregen.advance(|x, z| {
-            streaming.is_lit(x, z)
-                && chunks
-                    .get(&(x, z))
-                    .is_some_and(|c| c.postprocess.is_empty())
-        }) {
-            task.moved = Instant::now();
-        }
-        streaming.set_band(task.pregen.band());
-        if task.moved.elapsed() >= STALL {
-            // Nothing advanced for a while: say what the first row waits
-            // for, and queue light again for chunks that lost their job.
-            task.moved = Instant::now();
-            let row = task.pregen.first_row();
-            let waiting = row
-                .iter()
-                .filter(|k| chunks.get(k).is_some_and(|c| !c.postprocess.is_empty()))
-                .count();
-            let [missing, lighting, unlit] = streaming.unstick_light(&mut self.world, &row);
-            log::warn!(
-                "Horizon: pregeneration waits on row {:?}: {missing} not loaded, {lighting} being lit, \
-                 {unlit} unlit with no light job (queued again), {waiting} not post-processed; {:?}",
-                row.first(),
-                streaming.stages()
-            );
-        }
-        let finished = task.pregen.finished();
-        if finished || task.reported.elapsed() >= REPORT_EVERY {
-            task.reported = Instant::now();
-            let (owner, mut message) = (task.owner, task.progress());
-            if finished {
-                message = Text::literal("Done. ")
-                    .append(message)
-                    .with_color(text::GREEN);
-                self.cmds.pregen = None;
-            }
-            self.pregen_report(owner, message);
+        let done = {
+            let mut host = PregenHost {
+                game: self,
+                dim: state.dim,
+                plan: &mut state.plan,
+            };
+            state.task.tick(&mut host)
+        };
+        if !done {
+            self.cmds.pregen = Some(state);
         }
     }
 
@@ -239,7 +228,7 @@ impl Game<'_> {
         self.cmds
             .pregen
             .as_ref()
-            .is_some_and(|t| t.dim == self.dim && !t.paused)
+            .is_some_and(|t| t.dim == self.dim && !t.task.paused())
     }
 
     /// The level a running task needs ticked, whoever is in it.

@@ -49,12 +49,16 @@ class CargoJobsTests(unittest.TestCase):
             machine_memory = status.ullTotalPhys if ctypes.windll.kernel32.GlobalMemoryStatusEx(
                 ctypes.byref(status)) else 0
         small = min(machine_memory, 16 * GIB)
+        high_quota = (machine_cpus + 2) * 100000
         cases = [
             # (files under the cgroup root, expected (cpus, memory))
-            ({"cpu.max": "750000 100000\n", "memory.max": f"{small}\n"}, (7, small)),  # v2 with a quota
+            ({"cpu.max": "750000 100000\n", "memory.max": f"{small}\n"}, (min(machine_cpus, 7), small)),
+            ({"cpu.max": f"{high_quota} 100000\n", "memory.max": f"{small}\n"}, (machine_cpus, small)),
             ({"cpu.max": "max 100000\n", "memory.max": "max\n"}, (machine_cpus, machine_memory)),  # v2, no limit
             ({"cpu/cpu.cfs_quota_us": "200000\n", "cpu/cpu.cfs_period_us": "100000\n",
-              "memory/memory.limit_in_bytes": f"{small}\n"}, (2, small)),  # v1 with a quota
+              "memory/memory.limit_in_bytes": f"{small}\n"}, (min(machine_cpus, 2), small)),
+            ({"cpu/cpu.cfs_quota_us": f"{high_quota}\n", "cpu/cpu.cfs_period_us": "100000\n",
+              "memory/memory.limit_in_bytes": f"{small}\n"}, (machine_cpus, small)),
             ({"cpu/cpu.cfs_quota_us": "-1\n", "cpu/cpu.cfs_period_us": "100000\n",
               "memory/memory.limit_in_bytes": "9223372036854771712\n"}, (machine_cpus, machine_memory)),  # v1, none
             ({}, (machine_cpus, machine_memory)),  # no cgroup files: a GitHub-hosted job's root cgroup
@@ -68,6 +72,7 @@ class CargoJobsTests(unittest.TestCase):
                 self.assertEqual(cargo_jobs.limits(cgroup), expected)
                 result = subprocess.run([sys.executable, ROOT / "tools/ci/cargo_jobs.py", "--job-mib", "3072",
                                          "--cgroup", cgroup], capture_output=True, text=True, check=True)
+                self.assertIn(f"runner cpus={expected[0]} ", result.stderr)
                 self.assertEqual(int(result.stdout), cargo_jobs.jobs(*expected, 3072))
 
     def test_machine_limits_without_affinity_or_sysconf(self):

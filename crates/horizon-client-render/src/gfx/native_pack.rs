@@ -1011,7 +1011,9 @@ impl NativePack {
             display,
             window,
             scene,
+            motion,
         } = post;
+        self.post.set_motion(motion);
         let scene = scene.and_then(|(scene, camera)| scene.traced(camera));
         self.post.run_chain(
             device,
@@ -1072,6 +1074,7 @@ impl NativePack {
             engine_upscale: engine_resolve && self.post.upscalable(),
             // Where the renderer resolves the world, its TAA jitters it already.
             jitter: self.jitter && !engine_resolve,
+            motion: self.post.reads_motion(),
         }
     }
 

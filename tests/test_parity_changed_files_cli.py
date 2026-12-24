@@ -1,16 +1,49 @@
 #!/usr/bin/env python3
-"""CLI regression for --changed-files read errors in tools/parity.py."""
+"""CLI coverage for path lists supplied to tools/parity.py."""
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools import parity  # noqa: E402
 
 
 class ChangedFilesCliTests(unittest.TestCase):
-    """Test that parity.py handles missing/invalid --changed-files paths gracefully."""
+    def test_selects_recorded_dependency_from_native_path_lists(self):
+        dependency = "tools/parity dependency.py"
+        cases = (
+            ("UTF-8 BOM", "\ufeff" + dependency + "\r\n", True),
+            ("backslashes", dependency.replace("/", "\\") + "\r\n", os.name == "nt"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tools").mkdir()
+            (root / "tools/test_example_parity.py").touch()
+            state = root / "state.json"
+            state.write_text(json.dumps({
+                "harnesses": {"example": {"dependencies": [dependency]}},
+                "hashes": {},
+            }), encoding="utf-8")
+            changes = root / "changed.txt"
+            arguments = ["parity.py", "--changed-files", str(changes), "--list"]
+            with mock.patch.multiple(parity, ROOT=root, STATE_DIR=root, STATE=state,
+                                     SHARED=root / "shared", environment_key=lambda _: "fixture",
+                                     exit_on_termination=lambda: None), mock.patch.object(sys, "argv", arguments):
+                for name, contents, selected in cases:
+                    with self.subTest(name=name), redirect_stdout(StringIO()) as output:
+                        changes.write_bytes(contents.encode("utf-8"))
+                        self.assertEqual(parity.main(), 0)
+                        self.assertEqual("example" in output.getvalue().splitlines(), selected)
 
     def test_changed_files_cli_errors(self):
         """SubTest: missing file and directory paths give exit 2, no traceback."""

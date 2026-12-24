@@ -359,7 +359,7 @@ impl<W: FeatureWorld + PlacementContext> ModFeatureWorld for Access<'_, W> {
 }
 
 /// A generic random behind the object-safe [`ModFeatureRandom`].
-struct Draws<'a, R: RandomSource>(&'a mut R);
+pub(super) struct Draws<'a, R: RandomSource>(pub(super) &'a mut R);
 impl<R: RandomSource> ModFeatureRandom for Draws<'_, R> {
     fn next_int(&mut self) -> i32 {
         self.0.next_int()

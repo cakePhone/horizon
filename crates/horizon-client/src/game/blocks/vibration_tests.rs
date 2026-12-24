@@ -316,6 +316,100 @@ fn a_landing_posts_the_block_game_event_its_rule_posts() {
     });
 }
 
+/// `BrittleIceBlock.stepOn`: the server's player standing on brittle ice cracks
+/// it.
+#[test]
+#[ignore = "daily"]
+fn a_player_standing_on_brittle_ice_cracks_it() {
+    use crate::motion::{MotionEvent, MotionWorld, PlayerMotion};
+    use horizon_core::position::BlockPos;
+    let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let settings = Settings::default();
+    let loaded = load_resources(
+        horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
+        Vec::new(),
+        None,
+        &root,
+        &settings,
+        std::time::Instant::now(),
+        false,
+        crate::game::execution_role::ExecutionRole::IntegratedServer,
+        &Progress::new(),
+        &mut |_, _| unreachable!(),
+    )
+    .unwrap();
+    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+    options.resources = root.clone();
+    options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+    let mut game = Game::new(
+        &loaded.resources,
+        loaded.pack,
+        loaded.gui.unwrap(),
+        options,
+        settings,
+        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
+            root.clone(),
+        )),
+        None,
+    )
+    .unwrap();
+    game.world
+        .chunks
+        .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+    let registry = game.pack.assets.registry;
+    let ice = |age: i32| {
+        let base = registry.default_state("minecraft:brittle_ice").unwrap();
+        let mut state = registry.state(base).unwrap().clone();
+        state.properties.insert("age".into(), age.to_string());
+        registry.id(&state).unwrap()
+    };
+    game.world.set(2, 4, 3, ice(0)).unwrap();
+    let mut player = PlayerMotion::new(game.motion, Vec3::new(2.5, 5.0, 3.5)).unwrap();
+    player.ground.on_ground = true;
+    player.ground.supporting_block = Some(BlockPos::new(2, 4, 3));
+    MotionWorld {
+        entities: &[],
+        player: &mut player,
+        scene: &mut game.world,
+        assets: &game.pack.assets,
+        collision_binding: game.collision,
+        resources: game.motion,
+        health: &game.health_resources,
+        tag_items: Some(game.res.items()),
+        loop_context: &game.loop_context,
+        damage_hooks: &game.damage_hooks,
+        block_registries: Some(&game.ui.registries),
+    }
+    .apply_effects_from_blocks()
+    .unwrap();
+    for event in player.events.drain(..) {
+        if let MotionEvent::Fall(fall) = event {
+            game.landing_block_updates(None, &fall);
+        }
+    }
+    assert_eq!(game.world.block(2, 4, 3), ice(1));
+}
+
+/// `BrittleIceBlock.shouldEntityIncreaseCracking`: a zombie cracks the ice it
+/// stands on; a stray, in `#does_not_break_brittle_ice`, does not.
+#[test]
+#[ignore = "daily"]
+fn a_zombie_cracks_brittle_ice_and_a_stray_does_not() {
+    crate::game::kill_die_vibration_tests::game(|game| {
+        assert!(game.run_command("setblock 2 100 2 brittle_ice"));
+        assert!(game.run_command("setblock 12 100 2 brittle_ice"));
+        assert!(game.run_command("difficulty easy"));
+        let persistent = "{PersistenceRequired:1b}";
+        assert!(game.run_command(&format!("summon zombie 2.5 101 2.5 {persistent}")));
+        assert!(game.run_command(&format!("summon stray 12.5 101 2.5 {persistent}")));
+        for _ in 0..10 {
+            game.tick_creatures().unwrap();
+        }
+        assert!(game.run_command("execute if block 2 100 2 brittle_ice[age=1]"));
+        assert!(game.run_command("execute if block 12 100 2 brittle_ice[age=0]"));
+    });
+}
+
 /// `CauldronInteractions`: a bucket dipped into a cauldron ends with
 /// `level.gameEvent(null, GameEvent.FLUID_PICKUP, pos)` and one poured into
 /// it with `FLUID_PLACE`, both after `playSound`; a glass bottle takes a level

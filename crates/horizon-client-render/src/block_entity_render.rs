@@ -137,7 +137,11 @@ pub fn vertex_light(packed: u8) -> u32 {
 }
 /// `ChestRenderer.xmasTextures`: `SpecialDates.isExtendedChristmas` (24 to 26
 /// December in the local time zone), read once when the renderer is created.
+/// Always false in this crate's unit tests, so they don't depend on the date.
 fn extended_christmas() -> bool {
+    if cfg!(test) {
+        return false;
+    }
     use chrono::Datelike;
     static XMAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *XMAS.get_or_init(|| {

@@ -13,7 +13,6 @@ from tests.environment import patched_environment
 # leaves both this list and tools/differences/ once parity-main passes its harness.
 KNOWN_FAILING = {
     "dragon_render": "#18133: dragon tests exit 101; Rust log not in the artifact",
-    "save_roundtrip": "#18133: level.dat gains fml and horizon keys",
     "seed_sync": "#18133: summoned armor stand gets a different UUID",
 }
 KNOWN_FLAKY = {
@@ -40,7 +39,7 @@ DATAFIX = entry(id="known-failing-datafix", name="datafix", harness="datafix(#\\
 class RegistryTests(unittest.TestCase):
     def test_the_registry_holds_exactly_the_expected_entries_with_verbatim_reasons(self):
         entries = differences.load()
-        self.assertEqual(len(entries), 10)
+        self.assertEqual(len(entries), 9)
         self.assertEqual({e["kind"] for e in entries}, {"deliberate", "quarantine", "known-failing", "known-flaky"})
         self.assertEqual(differences.harness_reasons("known-failing", entries=entries), KNOWN_FAILING)
         self.assertEqual(differences.harness_reasons("known-flaky", entries=entries), KNOWN_FLAKY)

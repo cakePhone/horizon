@@ -21,12 +21,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Who a call into a type's code belongs to: a panic in it is not caught and takes the game's
 /// crash path, whose report names the mod, the method and the type.
 #[derive(Clone, Copy)]
-struct Owner {
-    mod_id: &'static str,
-    id: &'static str,
+pub(super) struct Owner {
+    pub(super) mod_id: &'static str,
+    pub(super) id: &'static str,
 }
 impl Owner {
-    fn enter(self, hook: &'static str) -> ModGuard {
+    pub(super) fn enter(self, hook: &'static str) -> ModGuard {
         enter_native_mod(ModCall {
             id: self.mod_id,
             hook,
@@ -88,7 +88,7 @@ impl ModFeature for FeatureAdapter {
 }
 
 /// The engine's feature random, as a mod's [`RandomSource`].
-struct Draws<'a>(&'a mut dyn ModFeatureRandom);
+pub(super) struct Draws<'a>(pub(super) &'a mut dyn ModFeatureRandom);
 impl RandomSource for Draws<'_> {
     fn next_int(&mut self) -> i32 {
         self.0.next_int()
@@ -254,4 +254,4 @@ pub(in crate::game) fn install() {
 
 #[cfg(test)]
 #[path = "native_feature_types/tests.rs"]
-mod tests;
+pub(super) mod tests;

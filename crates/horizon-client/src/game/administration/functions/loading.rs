@@ -7,6 +7,7 @@ use horizon_client::{
 use horizon_items::recipe_sources::{collect_sources, qualified};
 use horizon_world::{conditions::LoadConditions, loot::PackOverlay, pack_filter::PackFilter};
 use mod_api::__private::reload::ReloadStageError;
+use std::collections::BTreeMap;
 
 /// The lines vanilla logs for a refused registry: an error when a reference does not bind, a
 /// warning for the validation problems after it.
@@ -20,26 +21,54 @@ fn report_failure(error: &registry_graph::Error) {
     }
 }
 
+fn slot_source_lines(errors: Vec<(String, String)>) -> impl Iterator<Item = String> {
+    (errors.into_iter()).map(|(id, error)| format!("slot_source {id}: {error}"))
+}
+
 impl PackStack {
     /// `ReloadableServerRegistries.reload`: bind the selected resources before
-    /// publishing the library or running any listener's apply step.
+    /// publishing the library or running any listener's apply step. The content mods' invalid files
+    /// are taken out of `store`.
     pub(in crate::game) fn validate(
         &self,
         game: &Game<'_>,
-        store: &DataStore,
+        store: &mut DataStore,
         conditions: &LoadConditions,
         root: &std::path::Path,
     ) -> Result<(), ReloadStageError> {
         let packs = self.selected_packs();
-        let (registries, mut errors) = game.check_slot_sources(store);
-        match registry_graph::check(&packs, registries, conditions) {
-            Ok(tags) => {
-                self.tags.get_or_init(|| tags);
+        let mut errors = Vec::new();
+        let mod_data = registry_graph::ModData {
+            source: self.content.source(),
+            root,
+        };
+        let mut refused = BTreeMap::new();
+        loop {
+            let (registries, mut slot_errors) = game.check_slot_sources(store);
+            match registry_graph::check(&packs, registries, conditions, &mod_data, &refused) {
+                Ok((tags, skipped)) => {
+                    // What the mods' files break is gone with them: only the rest is at fault.
+                    if !skipped.is_empty() {
+                        skipped.repair(store);
+                        slot_errors = game.check_slot_sources(store).1;
+                    }
+                    let known = refused.len();
+                    let mods = (slot_errors.iter()).filter(|(id, _)| skipped.slot_sources.contains(id));
+                    refused.extend(mods.cloned());
+                    if refused.len() > known {
+                        continue;
+                    }
+                    errors.extend(slot_source_lines(slot_errors));
+                    self.tags.get_or_init(|| tags);
+                    self.skipped_files.get_or_init(|| skipped);
+                }
+                Err(error) => {
+                    errors.extend(slot_source_lines(slot_errors));
+                    report_failure(&error);
+                    errors.extend(error.lines);
+                }
             }
-            Err(error) => {
-                report_failure(&error);
-                errors.extend(error.lines);
-            }
+            break;
         }
 
         // Validate selected recipe files alongside registry binding, without

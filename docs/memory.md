@@ -87,7 +87,7 @@ Build it and read it:
 
 ```sh
 cargo build --profile fast -p horizon-game --features alloc-census
-target/fast/horizon-client --resources .local/horizon-client/26.3 --world T &
+target/fast/horizon-client --resources .local/horizon-client/26.4.1 --world T &
 target/fast/horizon-ctl memory | jq '.heap_by_tag_mb'
 ```
 
@@ -144,5 +144,5 @@ See [Graphics](graphics.md) for how the spans are used to chase a slow frame.
 
 ```sh
 cargo build --profile fast -p horizon-game --features system-allocator
-heaptrack target/fast/horizon-client --resources .local/horizon-client/26.3 --world T
+heaptrack target/fast/horizon-client --resources .local/horizon-client/26.4.1 --world T
 ```

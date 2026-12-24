@@ -12,7 +12,7 @@ use horizon_client::{
     entities::ArmorStand,
     items::ItemStack,
     mesher::Vertex,
-    mobs::{Mob, Part, Species, Who, anim::Poses},
+    mobs::{Mob, Part, Species, Who, anim::Poses, skin::Retained},
     trims::{TrimOverride, TrimRegistry, TrimTexture},
 };
 use horizon_core::{
@@ -22,7 +22,7 @@ use horizon_core::{
 };
 use horizon_world::attributes::{Modifier, Operation};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::Arc,
 };
 pub(super) const TYPE_ID: &str = "minecraft:armor_stand";
@@ -175,6 +175,12 @@ pub(super) struct ArmorStandAssets {
     pub trims: TrimRegistry,
     /// The resources the trim textures are made from.
     pub root: ResourceSource,
+    /// Differs for every load: draws kept from another one are stale.
+    generation: u64,
+}
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 impl ArmorStandAssets {
     pub fn load(
@@ -275,6 +281,7 @@ impl ArmorStandAssets {
             trim_overrides,
             trims: TrimRegistry::load(root),
             root: root.to_owned(),
+            generation: next_generation(),
         }
     }
     /// Trim data of reloaded resources (the models stay).
@@ -283,6 +290,7 @@ impl ArmorStandAssets {
         self.trim_overrides = fresh.trim_overrides;
         self.trims = fresh.trims;
         self.root = fresh.root;
+        self.generation = fresh.generation;
     }
     /// `TrimTextureKey`: the trim texture of `stack` on its humanoid
     /// layer (`humanoid` or `humanoid_leggings`), if it has a trim.
@@ -2135,6 +2143,27 @@ impl Game<'_> {
             .iter()
             .any(|t| tags.get(*t).is_some_and(|s| s.contains(&**name)))
         });
+        // `BrittleIceBlock.stepOn`: an armor stand is a living entity.
+        let brittle = self
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(p.x, p.y, p.z))
+            .is_some_and(|s| s.name == "minecraft:brittle_ice");
+        if brittle
+            && !self
+                .res
+                .items()
+                .entity_type_tags
+                .get("minecraft:does_not_break_brittle_ice")
+                .is_some_and(|kinds| kinds.contains("minecraft:armor_stand"))
+            && self
+                .ui
+                .rules
+                .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
+        {
+            self.brittle_ice_step(p)?;
+        }
         for chance in [landed.then_some(3), Some(100)].into_iter().flatten() {
             let egg = self
                 .pack
@@ -2792,6 +2821,7 @@ impl Game<'_> {
     ) -> impl FnMut(&ArmorStand, &mut Vec<Vertex>) + '_ {
         // The stands' models posed on the GPU path (`mobs::skin`), when it runs this frame.
         let skinning = self.skinning();
+        let epoch = skinning.then(|| self.stand_epoch());
         move |a, out| {
             if self.hides_as_camera(a.id) {
                 return;
@@ -2839,8 +2869,8 @@ impl Game<'_> {
                 0.0
             };
             // LivingEntityRenderer.submit scales by `state.scale` before setupRotations.
-            let base = glam::Mat4::from_translation(p.as_vec3())
-                * glam::Mat4::from_scale(glam::Vec3::splat(a.scale))
+            // `setupRotations` without the position: what kept draws are posed under.
+            let local = glam::Mat4::from_scale(glam::Vec3::splat(a.scale))
                 * glam::Mat4::from_rotation_y(
                     (180.0 - a.render_yaw(alpha as f32) + wobble).to_radians(),
                 )
@@ -2853,14 +2883,16 @@ impl Game<'_> {
             let probe = a.light_probe(alpha, |x, y, z| self.world.light(x, y, z));
             let light = self.world.light(probe[0], probe[1], probe[2]);
             let packed = a.render_light(light);
-            let skinned = if skinning {
+            let at = p.as_vec3();
+            let skinned = if let Some(epoch) = &epoch {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
                 let mark = frame.mark();
                 let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-                self.armor_stand_vertices(a, base, packed, Some(&mut skin), out);
+                self.kept_armor_stand(a, (at, local), packed, epoch, &mut skin, out);
                 Some((mark, skin.bounds))
             } else {
+                let base = glam::Mat4::from_translation(at) * local;
                 self.armor_stand_vertices(a, base, packed, None, out);
                 None
             };
@@ -2883,12 +2915,158 @@ impl Game<'_> {
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
         out: &mut Vec<Vertex>,
     ) {
-        use horizon_client::mobs::render::put;
+        use horizon_client::mobs::render::part_matrix;
+        let Some(model) = self.stand_model(a) else {
+            return;
+        };
+        let (poses, hidden) = stand_poses(a, model);
+        self.armor_stand_body(a, base, &hidden, packed, &mut skin, out);
+        if stand_holds_items(a) {
+            self.armor_stand_items(
+                a,
+                &|name| part_matrix(model, base, &poses, name, 0.0),
+                packed,
+                skin.as_deref_mut(),
+                out,
+            );
+        }
+        self.armor_stand_armor(a, base, packed, &mut skin, out);
+        self.armor_stand_wings(a, base, packed, out);
+    }
+
+    /// The stand's body model, when it and its texture are there to draw.
+    fn stand_model(&self, a: &ArmorStand) -> Option<&Arc<Part>> {
         let assets = &self.armor_stand_assets;
+        self.gui
+            .atlas
+            .sprites
+            .contains_key("entity/armorstand/armorstand")
+            .then_some(())?;
+        (if a.small { &assets.small } else { &assets.main }).as_ref()
+    }
+
+    /// `armor_stand_vertices` on the GPU path: the body and the armour are
+    /// posed once and pushed again until something they are drawn from changes.
+    /// Held and head items, and the wings, are drawn each frame.
+    fn kept_armor_stand(
+        &self,
+        a: &ArmorStand,
+        // Camera-relative position, and `setupRotations` without it.
+        (at, local): (glam::Vec3, glam::Mat4),
+        packed: u32,
+        epoch: &StandEpoch,
+        skin: &mut horizon_client::mobs::skin::Skin,
+        out: &mut Vec<Vertex>,
+    ) {
+        let base = glam::Mat4::from_translation(at) * local;
+        let Some(model) = self.stand_model(a) else {
+            return;
+        };
+        let mut draws = self.stand_draws.borrow_mut();
+        let kept = match draws.entry(a.id) {
+            Entry::Occupied(e) if e.get().key.matches(a, local, packed, epoch) => e.into_mut(),
+            entry => {
+                let fresh = self.keep_armor_stand(a, model, local, packed, epoch, skin);
+                entry.insert_entry(fresh).into_mut()
+            }
+        };
+        // A model the GPU path cannot take draws into `out`, so is drawn anew each frame.
+        let Some((body, armor)) = &kept.draws else {
+            self.armor_stand_vertices(a, base, packed, Some(skin), out);
+            return;
+        };
+        skin.replay(body, at);
+        if stand_holds_items(a) {
+            let place = glam::Mat4::from_translation(at);
+            let anchor = |name: &str| {
+                let i = STAND_ANCHORS.iter().position(|&n| n == name)?;
+                kept.anchors[i].map(|m| place * m)
+            };
+            self.armor_stand_items(a, &anchor, packed, Some(&mut *skin), out);
+        }
+        skin.replay(armor, at);
+        if kept.wings {
+            self.armor_stand_wings(a, base, packed, out);
+        }
+    }
+
+    fn keep_armor_stand(
+        &self,
+        a: &ArmorStand,
+        model: &Arc<Part>,
+        local: glam::Mat4,
+        packed: u32,
+        epoch: &StandEpoch,
+        skin: &mut horizon_client::mobs::skin::Skin,
+    ) -> StandDraw {
+        use horizon_client::mobs::render::part_matrix;
+        let (poses, hidden) = stand_poses(a, model);
+        let mut unposed = Vec::new();
+        let body = skin.record(|skin| {
+            let skin = &mut Some(skin);
+            self.armor_stand_body(a, local, &hidden, packed, skin, &mut unposed);
+        });
+        let armor = skin.record(|skin| {
+            self.armor_stand_armor(a, local, packed, &mut Some(skin), &mut unposed);
+        });
+        let mut wings = Vec::new();
+        self.armor_stand_wings(a, local, packed, &mut wings);
+        StandDraw {
+            wings: !wings.is_empty(),
+            key: StandKey::new(a, local, packed, epoch),
+            draws: unposed.is_empty().then_some((body, armor)),
+            anchors: STAND_ANCHORS.map(|name| {
+                stand_holds_items(a)
+                    .then(|| part_matrix(model, local, &poses, name, 0.0))
+                    .flatten()
+            }),
+        }
+    }
+
+    /// Lets go of kept draws no frame will push again: all of them without the
+    /// GPU path, the removed stands' once they pile up.
+    pub(in crate::game) fn prune_stand_draws(&self) {
+        let mut draws = self.stand_draws.borrow_mut();
+        if !self.skinning() || self.armor_stands.is_empty() {
+            *draws = Default::default();
+        } else if draws.len() > self.armor_stands.len() * 2 + 16 {
+            let ids: HashSet<u32> = self.armor_stands.iter().map(|a| a.id).collect();
+            draws.retain(|id, _| ids.contains(id));
+        }
+    }
+
+    /// What every kept stand draw was made from, besides the stand itself.
+    fn stand_epoch(&self) -> StandEpoch {
+        StandEpoch {
+            assets: self.armor_stand_assets.generation,
+            atlas: self.gui.atlas.revision,
+            sprites: self.gui.atlas.sprites.len(),
+            trims: self.trim_slots.generation,
+            items: std::ptr::from_ref(self.res.items()) as usize,
+            cit: self
+                .pack
+                .item_renderer
+                .cit
+                .as_ref()
+                .map_or(0, |cit| std::ptr::from_ref(cit) as usize),
+            models: self.skin_models.borrow().generation(),
+        }
+    }
+
+    fn armor_stand_body(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        poses: &Poses,
+        packed: u32,
+        skin: &mut Option<&mut horizon_client::mobs::skin::Skin>,
+        out: &mut Vec<Vertex>,
+    ) {
+        use horizon_client::mobs::render::put;
         let sprites = &self.gui.atlas.sprites;
         let uv_of = |name: &str| sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // A texture's OptiFine emissive overlay. The lock is read per lookup and let go:
-        // `wings_geometry` below reads it too.
+        // `wings_geometry` reads it too.
         let glow_of = |texture: &str| {
             let emissive = self
                 .res
@@ -2901,45 +3079,17 @@ impl Game<'_> {
         let Some(wood) = uv_of("entity/armorstand/armorstand") else {
             return;
         };
-        let Some(model) = (if a.small { &assets.small } else { &assets.main }) else {
+        let Some(model) = self.stand_model(a) else {
             return;
         };
-        let mut poses = Poses::pooled();
-        poses.reset(model);
-        // ArmorStandModel.setupAnim: the stand's pose and part visibility.
-        apply_pose(&mut poses, &a.pose);
-        // Item layers pose from the hidden arms too (`visible` only skips drawing).
-        let need_items =
-            a.equipment[0].is_some() || a.equipment[1].is_some() || a.equipment[5].is_some();
-        let mut posed_buf = Option::<horizon_client::mobs::anim::PooledPoses>::None;
-        let has_hidden = !a.show_arms || a.no_base_plate;
-        if need_items && has_hidden {
-            let p = posed_buf.get_or_insert_with(Poses::pooled);
-            p.copy_from(&poses);
-        }
-        let mut hide = |name: &str| {
-            if poses.has(name) {
-                let pose = poses.get(name);
-                pose[6] = 0.0;
-                pose[7] = 0.0;
-                pose[8] = 0.0;
-            }
-        };
-        if !a.show_arms {
-            hide("left_arm");
-            hide("right_arm");
-        }
-        if a.no_base_plate {
-            hide("base_plate");
-        }
         // LivingEntityRenderer.submit: an invisible stand has no body render type, but its
         // layers (held items, custom head, armour) are submitted all the same.
         if !a.invisible {
             put(
-                &mut skin,
+                skin,
                 model,
                 base,
-                &poses,
+                poses,
                 wood,
                 0.0,
                 0xFFFF_FFFF,
@@ -2950,10 +3100,10 @@ impl Game<'_> {
             if let Some(glow) = glow_of("entity/armorstand/armorstand") {
                 let full = horizon_client::mobs::render::FULL_BRIGHT;
                 put(
-                    &mut skin,
+                    skin,
                     model,
                     base,
-                    &poses,
+                    poses,
                     glow,
                     0.0,
                     0xFFFF_FFFF,
@@ -2963,12 +3113,33 @@ impl Game<'_> {
                 );
             }
         }
-        if need_items {
-            let item_poses: &Poses = posed_buf.as_deref().unwrap_or(&poses);
-            self.armor_stand_items(a, model, base, item_poses, packed, skin.as_deref_mut(), out);
-        }
-        // HumanoidArmorLayer: head, chest, legs, feet. One pose map for every layer
-        // (`reset` keeps its capacity), borrowed from the pool only when worn.
+    }
+
+    /// HumanoidArmorLayer: head, chest, legs, feet, and their trims.
+    fn armor_stand_armor(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        skin: &mut Option<&mut horizon_client::mobs::skin::Skin>,
+        out: &mut Vec<Vertex>,
+    ) {
+        use horizon_client::mobs::render::put;
+        let assets = &self.armor_stand_assets;
+        let sprites = &self.gui.atlas.sprites;
+        let uv_of = |name: &str| sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
+        // A texture's OptiFine emissive overlay. The lock is read per lookup and let go:
+        // `wings_geometry` reads it too.
+        let glow_of = |texture: &str| {
+            let emissive = self
+                .res
+                .mob_data()
+                .emissive
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            emissive.overlay(texture).and_then(uv_of)
+        };
+        // One pose map for every layer (`reset` keeps its capacity), borrowed from the pool only when worn.
         let mut layer_poses = Option::<horizon_client::mobs::anim::PooledPoses>::None;
         for (slot, layer, worn) in [
             (5usize, "helmet", "head"),
@@ -3029,7 +3200,7 @@ impl Game<'_> {
                     continue;
                 }
                 put(
-                    &mut skin,
+                    skin,
                     part,
                     base,
                     lp,
@@ -3043,7 +3214,7 @@ impl Game<'_> {
                 // The layer's OptiFine emissive overlay, full bright without the glint.
                 if let Some(glow) = glow_of(texture) {
                     put(
-                        &mut skin,
+                        skin,
                         part,
                         base,
                         lp,
@@ -3063,7 +3234,7 @@ impl Game<'_> {
                 .and_then(|t| uv_of(&t.sprite()))
             {
                 put(
-                    &mut skin,
+                    skin,
                     part,
                     base,
                     lp,
@@ -3076,6 +3247,15 @@ impl Game<'_> {
                 );
             }
         }
+    }
+
+    fn armor_stand_wings(
+        &self,
+        a: &ArmorStand,
+        base: glam::Mat4,
+        packed: u32,
+        out: &mut Vec<Vertex>,
+    ) {
         // WingsLayer: ArmorStandRenderer adds it after the armour layers. A stand
         // never crouches or glides, so its wings rest folded.
         self.wings_geometry(
@@ -3134,6 +3314,113 @@ impl Game<'_> {
         super::perspective::emit_preview(batch, quads, glints, [x0, y0, x1, y1]);
     }
 }
+/// A stand's posed body and armour (`Game::kept_armor_stand`).
+pub(in crate::game) struct StandDraw {
+    key: StandKey,
+    /// Body and armour; none when the GPU path could not take them.
+    draws: Option<(Retained, Retained)>,
+    /// `STAND_ANCHORS` under the matrix without the position.
+    anchors: [Option<glam::Mat4>; 3],
+    /// Whether the chest item draws wings.
+    wings: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct StandEpoch {
+    assets: u64,
+    atlas: u64,
+    sprites: usize,
+    trims: u64,
+    items: usize,
+    cit: usize,
+    models: u32,
+}
+
+/// Everything a kept draw depends on.
+#[derive(PartialEq)]
+struct StandKey {
+    local: [u32; 16],
+    pose: [[u32; 3]; 6],
+    packed: u32,
+    flags: [bool; 6],
+    /// Feet, legs, chest, head.
+    worn: [Option<ItemStack>; 4],
+    epoch: StandEpoch,
+}
+
+impl StandKey {
+    fn flags(a: &ArmorStand) -> [bool; 6] {
+        [
+            a.small,
+            a.show_arms,
+            a.no_base_plate,
+            a.invisible,
+            a.equipment[0].is_some(),
+            a.equipment[1].is_some(),
+        ]
+    }
+
+    fn new(a: &ArmorStand, local: glam::Mat4, packed: u32, epoch: &StandEpoch) -> Self {
+        Self {
+            local: local.to_cols_array().map(f32::to_bits),
+            pose: a.pose.map(|p| p.map(f32::to_bits)),
+            packed,
+            flags: Self::flags(a),
+            worn: std::array::from_fn(|i| a.equipment[i + 2].clone()),
+            epoch: *epoch,
+        }
+    }
+
+    fn matches(&self, a: &ArmorStand, local: glam::Mat4, packed: u32, epoch: &StandEpoch) -> bool {
+        self.packed == packed
+            && self.epoch == *epoch
+            && self.local == local.to_cols_array().map(f32::to_bits)
+            && self.pose == a.pose.map(|p| p.map(f32::to_bits))
+            && self.flags == Self::flags(a)
+            && (0..4).all(|i| self.worn[i] == a.equipment[i + 2])
+    }
+}
+
+/// The parts items hang from.
+const STAND_ANCHORS: [&str; 3] = ["right_arm", "left_arm", "head"];
+
+/// Whether a hand or the head holds an item.
+fn stand_holds_items(a: &ArmorStand) -> bool {
+    a.equipment[0].is_some() || a.equipment[1].is_some() || a.equipment[5].is_some()
+}
+
+/// `ArmorStandModel.setupAnim`: the poses items hang from, and the poses the
+/// body draws with, its hidden parts scaled away (`visible` only skips drawing).
+fn stand_poses(
+    a: &ArmorStand,
+    model: &Part,
+) -> (
+    horizon_client::mobs::anim::PooledPoses,
+    horizon_client::mobs::anim::PooledPoses,
+) {
+    let mut posed = Poses::pooled();
+    posed.reset(model);
+    apply_pose(&mut posed, &a.pose);
+    let mut drawn = Poses::pooled();
+    drawn.copy_from(&posed);
+    let mut hide = |name: &str| {
+        if drawn.has(name) {
+            let pose = drawn.get(name);
+            pose[6] = 0.0;
+            pose[7] = 0.0;
+            pose[8] = 0.0;
+        }
+    };
+    if !a.show_arms {
+        hide("left_arm");
+        hide("right_arm");
+    }
+    if a.no_base_plate {
+        hide("base_plate");
+    }
+    (posed, drawn)
+}
+
 /// The stand's slot (`ArmorStand::SLOTS` order) for an item whose
 /// `equippable` slot is `equip` (`SmithingScreen.updateArmorStandPreview`):
 /// worn in a head, chest, legs or feet slot, else (no `equippable`, or any
@@ -3515,9 +3802,8 @@ impl Game<'_> {
     fn armor_stand_items(
         &self,
         a: &ArmorStand,
-        model: &Part,
-        base: glam::Mat4,
-        poses: &Poses,
+        // The posed matrix of a part by name (`STAND_ANCHORS`).
+        anchor: &dyn Fn(&str) -> Option<glam::Mat4>,
         light: u32,
         mut skin: Option<&mut horizon_client::mobs::skin::Skin>,
         out: &mut Vec<Vertex>,
@@ -3534,7 +3820,6 @@ impl Game<'_> {
             }
         };
         use horizon_assets::item_model::DisplayContext;
-        use horizon_client::mobs::render::part_matrix;
         let owner = super::item_draw::owner_at(
             [a.position.x, a.position.y, a.position.z],
             a.yaw,
@@ -3554,7 +3839,7 @@ impl Game<'_> {
                 continue;
             };
             let arm = if left { "left_arm" } else { "right_arm" };
-            let Some(hand) = part_matrix(model, base, poses, arm, 0.0) else {
+            let Some(hand) = anchor(arm) else {
                 continue;
             };
             let pose = hand
@@ -3577,7 +3862,7 @@ impl Game<'_> {
         // `CustomHeadLayer`: a worn skull draws the skull model.
         if let Some(stack) = &a.equipment[5]
             && let Some(kind) = skull_kind(&stack.item)
-            && let Some(head) = part_matrix(model, base, poses, "head", 0.0)
+            && let Some(head) = anchor("head")
         {
             let pose = head * glam::Mat4::from_scale(glam::Vec3::splat(1.1875));
             let special = horizon_assets::item_model::SpecialModel {
@@ -3622,7 +3907,7 @@ impl Game<'_> {
         if let Some(stack) = &a.equipment[5]
             && !horizon_client::item_sync::equippable(stack, self.res.items())
                 .is_some_and(|e| e.asset_id.is_some() && e.slot == "head")
-            && let Some(head) = part_matrix(model, base, poses, "head", 0.0)
+            && let Some(head) = anchor("head")
         {
             let pose = head
                 * glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.25, 0.0))

@@ -1,0 +1,3 @@
+# Rebound Tab still swaps the hovered slot after focus navigation (#12719).
+horizon-client game::pad_menu::tab_drop_tests::tab_bound_to_hotbar_swaps_the_hovered_slot_while_focus_moves lib daily resources
+horizon-client game::pad_menu::tab_drop_tests::tab_bound_to_hotbar_follows_the_focused_creative_slot_without_mouse_hover lib daily resources

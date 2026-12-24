@@ -1,5 +1,6 @@
 use crate::game::Game;
 use horizon_client::command::Context;
+use horizon_core::bounding_box::BoundingBox;
 use horizon_gameplay::commands::{fillbiome::FillbiomeHost, host::R};
 
 impl FillbiomeHost for Game<'_> {
@@ -21,21 +22,50 @@ impl FillbiomeHost for Game<'_> {
     fn column_loaded(&self, key: (i32, i32)) -> bool {
         self.world.chunks.contains_key(&key)
     }
-    fn biome_cell_at(&self, x: i32, y: i32, z: i32) -> Option<u16> {
-        let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
-        Some(chunk.biome(x, y, z))
-    }
-    fn biome_matches_filter(&self, filter: &str, current: u16) -> bool {
-        let current_name = world_biomes!(self).name(current);
-        self.biome_matches(filter, current_name)
-    }
-    fn set_biome_cell_at(&mut self, x: i32, y: i32, z: i32, target: usize) {
-        let key = (x >> 4, z >> 4);
-        let qy = ((y - self.world.bottom_y()) >> 2).clamp(0, self.world.layout().height() / 4 - 1);
+    /// `FillBiomeCommand.makeResolver`: preserve the biome outside the box or filter.
+    fn fill_biomes_in_column(
+        &mut self,
+        key: (i32, i32),
+        region: BoundingBox,
+        filter: Option<&str>,
+        target: u16,
+    ) -> i32 {
+        let Some(chunk) = self.world.chunks.get(&key) else {
+            return 0;
+        };
+        let (base_x, base_z) = (key.0 << 4, key.1 << 4);
+        let (lo, hi) = (region.min, region.max);
+        let min_x = lo[0].max(base_x);
+        let max_x = hi[0].min(base_x + 15);
+        let edits = {
+            let filter = filter.map(|wanted| self.biome_filter(wanted));
+            let mut edits = Vec::new();
+            for z in lo[2].max(base_z)..=hi[2].min(base_z + 15) {
+                for y in lo[1]..=hi[1] {
+                    for x in min_x..=max_x {
+                        let current = chunk.biome(x, y, z);
+                        if current != target
+                            && filter
+                                .as_ref()
+                                .is_none_or(|matches| matches(world_biomes!(self).name(current)))
+                        {
+                            edits.push([x, y, z]);
+                        }
+                    }
+                }
+            }
+            edits
+        };
+        if edits.is_empty() {
+            return 0;
+        }
         self.world.chunks.mutate_chunk(key, |chunk| {
             let chunk = std::sync::Arc::make_mut(chunk);
-            chunk.set_biome_cell((x & 15) >> 2, qy, (z & 15) >> 2, target as u16);
+            for &[x, y, z] in &edits {
+                chunk.set_biome_block(x, y, z, target);
+            }
         });
+        edits.len() as i32
     }
     fn commit_biome_columns(
         &mut self,

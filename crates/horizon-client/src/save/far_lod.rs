@@ -35,9 +35,13 @@ impl SavedFar {
 const LOD_DECODED: usize = 1024;
 const LOD_DECODED_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The coarsest far tile spacing whose columns read saved chunks: 16 blocks
-/// a column, and 4 with Reduced far detail (`LodSampler::set_approximate`).
-pub(super) const SAVED_LOD_STRIDE: i32 = 16;
+/// The coarsest far tile spacing whose columns read saved chunks: 64 blocks
+/// a column (`L6`, aggregating the `width = 16` summaries of the `4x4` saved
+/// chunks covering each cell), and 4 with Reduced far detail
+/// (`LodSampler::set_approximate`). Servers speaking `horizon:lod` cap their
+/// samplers at 16 via `LodSampler::set_max_saved_stride`.
+pub(super) const SAVED_LOD_STRIDE: i32 = 64;
+const SAVED_LOD_STRIDE_CHUNK: i32 = 16;
 const SAVED_LOD_STRIDE_REDUCED: i32 = 4;
 pub(super) struct SavedLodSampler<G: ChunkGenerator> {
     pub(super) generator: Arc<Persistent<G>>,
@@ -47,6 +51,8 @@ pub(super) struct SavedLodSampler<G: ChunkGenerator> {
     /// Reduced far detail: saved chunks only in tiles up to
     /// `SAVED_LOD_STRIDE_REDUCED` blocks a column.
     pub(super) approximate: bool,
+    /// Coarsest stride that reads saved chunks when not `approximate`.
+    pub(super) max_saved_stride: i32,
     /// Chunks the generator decorated for far terrain alone, kept from
     /// earlier sessions; saved chunks take precedence over them.
     pub(super) generated: Arc<crate::lod::cache::DiskCache>,
@@ -127,8 +133,13 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
         self.saved(key, true)?.columns().cloned()
     }
     /// The saved column `width` blocks wide from block `x z`, None where its
-    /// chunk isn't saved.
+    /// chunk isn't saved. For `width > 16` (`32`, `64`), aggregates the
+    /// `16`-wide summary column of every chunk in the aligned `side x side`
+    /// cell.
     fn saved_column(&mut self, x: i32, z: i32, width: i32) -> Option<crate::lod::Column> {
+        if width > SAVED_LOD_STRIDE_CHUNK {
+            return self.saved_coarse_column(x, z, width);
+        }
         let key = (x >> 4, z >> 4);
         let (cx, cz, width) = ((x & 15) as usize, (z & 15) as usize, width as usize);
         // One block a column: only the chunk itself has it.
@@ -140,6 +151,59 @@ impl<G: ChunkGenerator> SavedLodSampler<G> {
         let columns = self.saved_columns(key)?;
         Some(crate::lod::Column::reduced(&columns, cx, cz, width))
     }
+    fn saved_coarse_column(&mut self, x: i32, z: i32, width: i32) -> Option<crate::lod::Column> {
+        // Require chunk-aligned origins so aliased offsets (multiples of 16)
+        // never silently shift a coarse cell onto the wrong chunk footprint.
+        if width <= SAVED_LOD_STRIDE_CHUNK
+            || !(width as u32).is_power_of_two()
+            || (x & 15) != 0
+            || (z & 15) != 0
+        {
+            return None;
+        }
+        let side = (width >> 4) as usize;
+        let (cx0, cz0) = (x >> 4, z >> 4);
+        // Bail out before reading any summary or decoding any chunk when a
+        // pending delete/proto or (on Anvil) a cached region header says any
+        // chunk in the cell is absent. Native backends defer existence checks
+        // to `lod_saved_coarsest`.
+        for dz in 0..side as i32 {
+            for dx in 0..side as i32 {
+                if self.generator.save.saved_chunk_present(cx0 + dx, cz0 + dz) == Some(false) {
+                    return None;
+                }
+            }
+        }
+        let mut columns = Vec::with_capacity(side * side);
+        for dz in 0..side as i32 {
+            for dx in 0..side as i32 {
+                let key = (cx0 + dx, cz0 + dz);
+                let column = if let Some((_, cached)) = self.cache.iter().find(|(at, _)| *at == key)
+                {
+                    match cached.as_ref()? {
+                        SavedFar::Reduced(reduced) => reduced.column(0, 0, 16)?.clone(),
+                        SavedFar::Columns(cols) => crate::lod::Column::reduced(cols, 0, 0, 16),
+                    }
+                } else {
+                    self.generator.save.lod_saved_coarsest(
+                        key.0,
+                        key.1,
+                        &self.generator.registry,
+                        &self.generator.biomes,
+                    )?
+                };
+                columns.push(column);
+            }
+        }
+        Some(crate::lod::Column::reduced_square(&columns, side))
+    }
+    fn saved_stride_limit(&self) -> i32 {
+        if self.approximate {
+            SAVED_LOD_STRIDE_REDUCED
+        } else {
+            self.max_saved_stride
+        }
+    }
 }
 impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn fork(&self) -> Option<Box<dyn crate::streaming::LodSampler>> {
@@ -149,6 +213,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
             cache: Default::default(),
             details: Vec::new(),
             approximate: self.approximate,
+            max_saved_stride: self.max_saved_stride,
             generated: self.generated.clone(),
             bake: self.bake.clone(),
             seen: self.generator.save.far_changes().end(),
@@ -157,6 +222,10 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     fn set_approximate(&mut self, approximate: bool) {
         self.approximate = approximate;
         self.inner.set_approximate(approximate);
+    }
+    fn set_max_saved_stride(&mut self, stride: i32) {
+        self.max_saved_stride = stride;
+        self.inner.set_max_saved_stride(stride);
     }
     fn request_detail(&mut self, chunks: &[(i32, i32)], center: [i32; 2]) {
         self.catch_up();
@@ -195,17 +264,14 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn grid(&mut self, x: i32, z: i32, stride: i32, side: usize) -> Vec<crate::lod::Column> {
         self.catch_up();
-        // Saved chunks show in tiles up to 16 blocks a column. With Reduced far
-        // detail only up to 4 (within about a kilometre): coarser tiles keep
-        // the generator's terrain, which saved chunks were made from, since
-        // decoding up to 256 saved chunks for each of them held the whole far
-        // view back for minutes in large saves. Edits that far away show once
-        // their tiles refine on approach.
-        let limit = if self.approximate {
-            SAVED_LOD_STRIDE_REDUCED
-        } else {
-            SAVED_LOD_STRIDE
-        };
+        // Saved chunks show in tiles up to `max_saved_stride` (64 blocks a
+        // column in singleplayer, 16 on `horizon:lod` servers). With Reduced
+        // far detail only up to 4 (within about a kilometre): coarser tiles
+        // keep the generator's terrain, which saved chunks were made from,
+        // since reading saved summaries for wide cells can hold the far view
+        // back in large saves. Edits that far away show once their tiles
+        // refine on approach.
+        let limit = self.saved_stride_limit();
         let cell = |index: usize| {
             (
                 x + (index % side) as i32 * stride,
@@ -250,7 +316,7 @@ impl<G: ChunkGenerator> crate::streaming::LodSampler for SavedLodSampler<G> {
     }
     fn reduced_column(&mut self, x: i32, z: i32, width: i32) -> crate::lod::Column {
         self.catch_up();
-        if width <= 16
+        if width <= self.saved_stride_limit()
             && let Some(column) = self.saved_column(x, z, width)
         {
             return column;
@@ -320,6 +386,68 @@ impl SaveDir {
     pub(crate) fn clear_chunks(&self, chunks: &[(i32, i32)]) -> Result<()> {
         let records = chunks.iter().map(|&key| (key, None)).collect();
         self.write_records("region", records, true)
+    }
+    /// Whether chunk `x z` is known to be saved: `Some(true)` for a pending
+    /// chunk/tag write or existing Anvil record, `Some(false)` for a pending
+    /// delete/proto or missing Anvil record, and `None` where only
+    /// `lod_saved_coarsest` can tell: on native backends, and while the
+    /// chunk's region is being written.
+    pub(super) fn saved_chunk_present(&self, x: i32, z: i32) -> Option<bool> {
+        if let Ok(pending) = self.pending.lock()
+            && let Some((_, record)) = pending.get(&(Folder::Region, x, z))
+        {
+            return Some(!matches!(record, Record::Delete | Record::Proto(..)));
+        }
+        if self.backend.is_some() {
+            return None;
+        }
+        Some(self.far_saved_at(x, z)?.is_some())
+    }
+    /// Chunk `x z`'s saved columns reduced to a single `16`-wide column for
+    /// coarse tiles (`stride = 32, 64`). Reads `lod_decoded` and
+    /// `far_summaries` without inserting into (or evicting) `lod_decoded`.
+    pub(super) fn lod_saved_coarsest(
+        &self,
+        x: i32,
+        z: i32,
+        assets: &crate::assets::Assets,
+        biomes: &Biomes,
+    ) -> Option<crate::lod::Column> {
+        if let Some((at, saved)) = self.lod_decoded.lock().unwrap().chunks.get(&(x, z))
+            && at.elapsed() < LOD_DECODED_TTL
+        {
+            return match saved {
+                SavedFar::Reduced(reduced) => reduced.column(0, 0, 16).cloned(),
+                SavedFar::Columns(columns) => Some(crate::lod::Column::reduced(columns, 0, 0, 16)),
+            };
+        }
+        let before = self.far_changes().end();
+        let pending = (self.pending.lock().ok()?).contains_key(&(Folder::Region, x, z));
+        let summaries = self.outstanding.summaries.get().filter(|_| !pending);
+        if let Some(summaries) = summaries
+            && let Some(timestamp) = self.far_timestamp(x, z)
+        {
+            if let far_summaries::CoarseSummary::Column(column) =
+                summaries.read_coarsest(x, z, timestamp)
+            {
+                return column;
+            }
+            let read = self.far_columns(x, z, assets, biomes);
+            if let Ok(columns) = &read
+                && summaries.settled(timestamp)
+                && self.far_timestamp(x, z) == Some(timestamp)
+                && !self.far_changes().changed_since(before, (x, z))
+            {
+                let reduced = columns.as_deref().map(far_summaries::Reduced::of);
+                summaries.write(x, z, timestamp, reduced.as_ref());
+            }
+            return read
+                .ok()
+                .flatten()
+                .map(|columns| crate::lod::Column::reduced(&columns, 0, 0, 16));
+        }
+        self.lod_surfaces(x, z, assets, biomes)
+            .map(|columns| crate::lod::Column::reduced(&columns, 0, 0, 16))
     }
     /// `lod_saved`, read once for all far sampling threads: each saved
     /// chunk lies under far tiles of several levels, sampled on any thread.
@@ -840,6 +968,7 @@ mod tests {
             cache: Default::default(),
             details: Vec::new(),
             approximate: false,
+            max_saved_stride: SAVED_LOD_STRIDE,
             generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
             bake: None,
         }
@@ -1429,5 +1558,339 @@ mod tests {
             ),
             (62, 63, chorus_flower)
         );
+    }
+
+    /// A stub generator that returns a recognizable marker column for any
+    /// unsaved / bypassed cell, without touching disk or worldgen.
+    struct Marker(BlockStateId);
+    impl LodSampler for Marker {
+        fn fork(&self) -> Option<Box<dyn LodSampler>> {
+            Some(Box::new(Marker(self.0)))
+        }
+        fn sample(&mut self, _: i32, _: i32) -> Option<crate::lod::Surface> {
+            None
+        }
+        fn grid(&mut self, _: i32, _: i32, _: i32, side: usize) -> Vec<crate::lod::Column> {
+            let mut col = crate::lod::Column::default();
+            col.spans.push(crate::lod::Span {
+                min: -64,
+                max: 50,
+                state: self.0,
+                biome: 0,
+                light: 240,
+            });
+            vec![col; side * side]
+        }
+        fn reduced_column(&mut self, _: i32, _: i32, _: i32) -> crate::lod::Column {
+            self.grid(0, 0, 1, 1).pop().unwrap()
+        }
+    }
+
+    /// Minimal in-memory `ChunkGenerator` for `SavedLodSampler` tests.
+    struct StubGen;
+    impl ChunkGenerator for StubGen {
+        type Worker = ();
+        fn worker(&self) -> Self::Worker {}
+        fn proto(&self, _: &mut Self::Worker, _: i32, _: i32) -> Box<dyn std::any::Any + Send> {
+            unreachable!("stub generator is never called for chunks")
+        }
+        fn finish(&self, _: Box<dyn std::any::Any + Send>) -> Chunk {
+            unreachable!("stub generator is never called for chunks")
+        }
+        fn lod_sampler(self: Arc<Self>) -> Box<dyn LodSampler> {
+            Box::new(Marker(BlockStateId(7)))
+        }
+    }
+
+    #[test]
+    fn coarse_saved_strides_32_and_64_preserve_builds_invalidate_and_respect_caps() {
+        let (registry, properties, biomes) = lod_test_registry_and_props();
+        let leaked: &'static BlockRegistry = Box::leak(Box::new(registry));
+        let stone = leaked.default_state("minecraft:stone").unwrap();
+        let marker = BlockStateId(7); // minecraft:poppy, used only by Marker
+        let assets = Arc::new(crate::assets::Assets {
+            registry: leaked,
+            properties,
+            material_states: [BlockStateId(0); 6],
+            blocks_fluid_flow: Default::default(),
+        });
+        let dir =
+            std::env::temp_dir().join(format!("horizon-far-coarse-strides-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let save = Arc::new(SaveDir::new(dir.clone(), LevelShape::OVERWORLD));
+        save.keep_far_summaries(&assets, &biomes);
+
+        let make_chunk = |cx: i32, cz: i32, tower_top: Option<i32>| {
+            let mut chunk = Chunk::empty(cx, cz);
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in -64..=60 {
+                        chunk.set(x, y, z, stone.0);
+                    }
+                }
+            }
+            if let Some(top) = tower_top {
+                for y in 61..top {
+                    chunk.set(3, y, 5, stone.0);
+                }
+            }
+            chunk.lit = true;
+            encode_with(&chunk, leaked, &biomes, None, LevelShape::OVERWORLD)
+        };
+
+        // Write a full 4x4 chunk block (0..4, 0..4) covering one stride-64 cell
+        // and four stride-32 cells, with a tower at (0, 0).
+        let mut records = Vec::new();
+        for cz in 0..4 {
+            for cx in 0..4 {
+                let top = (cx == 0 && cz == 0).then_some(180);
+                records.push(((cx, cz), Some(make_chunk(cx, cz, top))));
+            }
+        }
+        save.write_records("region", records, true).unwrap();
+
+        let mut sampler = SavedLodSampler {
+            seen: save.far_changes().end(),
+            generator: Arc::new(Persistent {
+                inner: Arc::new(StubGen),
+                save: save.clone(),
+                registry: assets.clone(),
+                biomes: Arc::new(biomes.clone()),
+            }),
+            inner: Box::new(Marker(marker)),
+            cache: Default::default(),
+            details: Vec::new(),
+            approximate: false,
+            max_saved_stride: SAVED_LOD_STRIDE,
+            generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
+            bake: None,
+        };
+
+        // Pre-seed a sentinel entry in `lod_decoded` to verify coarse scans do not evict it.
+        let sentinel = (999, 999);
+        {
+            let empty: LodSurfaces = Arc::new(std::array::from_fn(|_| Default::default()));
+            let mut decoded = save.lod_decoded.lock().unwrap();
+            decoded.chunks.insert(
+                sentinel,
+                (std::time::Instant::now(), SavedFar::Columns(empty)),
+            );
+            decoded.order.push_back(sentinel);
+        }
+
+        // stride = 32 (2x2 chunks): cell (0, 0) keeps the tower up to 180; cell (32, 0) is flat 61.
+        let s32 = sampler.grid(0, 0, 32, 2);
+        assert_eq!(s32[0].spans.last().unwrap().max, 180);
+        assert_eq!(s32[1].spans.last().unwrap().max, 61);
+        assert_ne!(s32[0].spans.last().unwrap().state, marker);
+
+        // A save at work on the region hides nothing: the tower stays, not the generator's terrain.
+        let busy = super::super::far_regions::writing(&save.regions, (0, 0));
+        assert_eq!(sampler.grid(0, 0, 32, 1)[0].spans.last().unwrap().max, 180);
+        drop(busy);
+
+        // stride = 64 (4x4 chunks): tower rooted on flat ground still survives at stride = 64!
+        let s64 = sampler.grid(0, 0, 64, 1);
+        assert_eq!(s64[0].spans.last().unwrap().max, 180);
+        assert_eq!(s64[0].spans.last().unwrap().state, stone);
+
+        // `lod_decoded` still holds the sentinel (coarse reads did not thrash it).
+        assert!(
+            save.lod_decoded
+                .lock()
+                .unwrap()
+                .chunks
+                .contains_key(&sentinel)
+        );
+
+        // Server cap (`set_max_saved_stride(16)`) and Reduced detail (`set_approximate(true)`)
+        // both leave stride 32/64 to the generator; `fork()` preserves the cap.
+        sampler.set_max_saved_stride(16);
+        assert_eq!(sampler.grid(0, 0, 64, 1)[0].spans[0].state, marker);
+        assert_eq!(sampler.reduced_column(0, 0, 32).spans[0].state, marker);
+        let mut forked = sampler.fork().expect("forkable sampler");
+        assert_eq!(forked.grid(0, 0, 64, 1)[0].spans[0].state, marker);
+        assert_eq!(forked.reduced_column(0, 0, 32).spans[0].state, marker);
+        sampler.set_max_saved_stride(SAVED_LOD_STRIDE);
+        sampler.set_approximate(true);
+        assert_eq!(sampler.grid(0, 0, 32, 1)[0].spans[0].state, marker);
+        assert_eq!(sampler.reduced_column(0, 0, 64).spans[0].state, marker);
+        sampler.set_approximate(false);
+
+        // Chunk-aligned origin not aligned to width (e.g., aliased offset +16)
+        // samples chunks 1..3 exactly instead of shifting down to 0..2.
+        assert_eq!(sampler.grid(16, 0, 32, 1)[0].spans.last().unwrap().max, 61);
+        // Sub-chunk unaligned origin falls back to the generator marker.
+        assert_eq!(sampler.grid(8, 0, 32, 1)[0].spans[0].state, marker);
+
+        // Updating a chunk inside the coarse cell invalidates cached reads and reflects the new height.
+        save.write_records(
+            "region",
+            vec![((0, 0), Some(make_chunk(0, 0, Some(220))))],
+            false,
+        )
+        .unwrap();
+        assert_eq!(sampler.grid(0, 0, 32, 1)[0].spans.last().unwrap().max, 220);
+        assert_eq!(sampler.grid(0, 0, 64, 1)[0].spans.last().unwrap().max, 220);
+
+        // Negative aligned coordinates: save (-2..0, -2..0) with a tower in (-1, -1).
+        let mut neg = Vec::new();
+        for cz in -2..0 {
+            for cx in -2..0 {
+                let top = (cx == -1 && cz == -1).then_some(150);
+                neg.push(((cx, cz), Some(make_chunk(cx, cz, top))));
+            }
+        }
+        save.write_records("region", neg, true).unwrap();
+        assert_eq!(
+            sampler.grid(-32, -32, 32, 1)[0].spans.last().unwrap().max,
+            150
+        );
+
+        // Partial cell (one chunk missing out of 2x2): falls back to the generator marker.
+        save.clear_chunks(&[(1, 1)]).unwrap();
+        assert_eq!(sampler.grid(0, 0, 32, 1)[0].spans[0].state, marker);
+        assert_eq!(sampler.grid(0, 0, 64, 1)[0].spans[0].state, marker);
+
+        save.flush().unwrap();
+        drop(sampler);
+        drop(save);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn coarse_saved_strides_work_on_native_backend_saves() {
+        struct MemBackend(std::collections::HashMap<(i32, i32), Arc<NamedTag>>);
+        impl Backend for MemBackend {
+            fn load_chunk(
+                &self,
+                x: i32,
+                z: i32,
+                _: &BackendContext<'_>,
+            ) -> Result<Option<BackendChunk>> {
+                Ok(self
+                    .0
+                    .get(&(x, z))
+                    .cloned()
+                    .map(|t| BackendChunk::Tag((*t).clone())))
+            }
+            fn read_tag(&self, _: &str, x: i32, z: i32) -> Result<Option<NamedTag>> {
+                Ok(self.0.get(&(x, z)).cloned().map(|t| (*t).clone()))
+            }
+            fn write_batch(
+                &self,
+                _: &str,
+                _: &[((i32, i32), BackendRecord<'_>)],
+                _: &mut dyn FnMut((i32, i32), &std::io::Error),
+            ) -> Result<()> {
+                Ok(())
+            }
+            fn region_chunks(&self, _: i32, _: i32) -> Result<Vec<(i32, i32)>> {
+                Ok(self.0.keys().copied().collect())
+            }
+        }
+
+        let (registry, properties, biomes) = lod_test_registry_and_props();
+        let leaked: &'static BlockRegistry = Box::leak(Box::new(registry));
+        let stone = leaked.default_state("minecraft:stone").unwrap();
+        let marker = BlockStateId(7);
+        let assets = Arc::new(crate::assets::Assets {
+            registry: leaked,
+            properties,
+            material_states: [BlockStateId(0); 6],
+            blocks_fluid_flow: Default::default(),
+        });
+        let mut chunks = std::collections::HashMap::new();
+        for cz in 0..2 {
+            for cx in 0..2 {
+                let mut chunk = Chunk::empty(cx, cz);
+                for z in 0..16 {
+                    for x in 0..16 {
+                        for y in -64..=60 {
+                            chunk.set(x, y, z, stone.0);
+                        }
+                    }
+                }
+                if cx == 1 && cz == 0 {
+                    for y in 61..170 {
+                        chunk.set(3, y, 5, stone.0);
+                    }
+                }
+                chunk.lit = true;
+                chunks.insert(
+                    (cx, cz),
+                    Arc::new(encode_with(
+                        &chunk,
+                        leaked,
+                        &biomes,
+                        None,
+                        LevelShape::OVERWORLD,
+                    )),
+                );
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("horizon-far-coarse-backend-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let save = Arc::new(SaveDir::with_backend(
+            dir.clone(),
+            LevelShape::OVERWORLD,
+            Arc::new(MemBackend(chunks)),
+        ));
+        let mut sampler = SavedLodSampler {
+            seen: save.far_changes().end(),
+            generator: Arc::new(Persistent {
+                inner: Arc::new(StubGen),
+                save: save.clone(),
+                registry: assets,
+                biomes: Arc::new(biomes),
+            }),
+            inner: Box::new(Marker(marker)),
+            cache: Default::default(),
+            details: Vec::new(),
+            approximate: false,
+            max_saved_stride: SAVED_LOD_STRIDE,
+            generated: Arc::new(crate::lod::cache::DiskCache::new(dir.join("far"), 1)),
+            bake: None,
+        };
+        let col = sampler.grid(0, 0, 32, 1);
+        assert_eq!(col[0].spans.last().unwrap().max, 170);
+        // Unsaved adjacent cell falls back to the marker.
+        assert_eq!(sampler.grid(32, 0, 32, 1)[0].spans[0].state, marker);
+        drop(sampler);
+        drop(save);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reduced_square_handles_side_0_1_and_asymmetric_row_major_layout() {
+        let mut flat = crate::lod::Column::default();
+        flat.spans.push(crate::lod::Span {
+            min: -64,
+            max: 60,
+            state: BlockStateId(1),
+            biome: 0,
+            light: 240,
+        });
+        let mut tall = flat.clone();
+        tall.spans.push(crate::lod::Span {
+            min: 60,
+            max: 160,
+            state: BlockStateId(2),
+            biome: 1,
+            light: 240,
+        });
+        assert!(crate::lod::Column::reduced_square(&[], 0).spans.is_empty());
+        assert_eq!(
+            crate::lod::Column::reduced_square(std::slice::from_ref(&tall), 1),
+            tall
+        );
+        // Tower only in (dx = 1, dz = 0): index 1 of row-major 2x2.
+        let grid = [flat.clone(), tall, flat.clone(), flat];
+        let reduced = crate::lod::Column::reduced_square(&grid, 2);
+        assert_eq!(reduced.spans.last().unwrap().max, 160);
+        assert_eq!(reduced.spans.last().unwrap().state, BlockStateId(2));
     }
 }

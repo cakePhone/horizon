@@ -37,9 +37,11 @@ fn portal_arrival_still_pending_after_destination_commit() {
         transferred: None,
         tnt_used_portal: false,
         retry_ticks: 0,
+        ticket: Default::default(),
     };
     let write_arrivals = |arrivals: &[Arrival]| {
-        let root = Tag::compound([("arrivals", Tag::List(arrival_tags(arrivals)))]);
+        let list = arrivals.iter().map(arrival_tag).collect();
+        let root = Tag::compound([("arrivals", Tag::List(list))]);
         save::write_dat(&file, root)
     };
     let pending = || {

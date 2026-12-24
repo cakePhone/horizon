@@ -68,7 +68,7 @@ fn retired_executable(app: &Path) -> Option<PathBuf> {
 }
 
 /// Best effort: run on startup and after an update. Failed queries and inaccessible files stay
-/// for a later start. A restart via exec releases the old mapping before the new process cleans.
+/// for a later start, as does a bundle whose launcher is still quitting after a restart.
 pub(crate) fn cleanup(app: &Path) {
     cleanup_with(app, unused_by_processes);
 }

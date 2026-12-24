@@ -871,6 +871,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     /// `LiquidBlock.shouldSpreadLiquid`, including lava's conversions.
     pub(crate) fn should_spread_liquid(&mut self, pos: BlockPos, state: BlockStateId) -> bool {
         let b = self.b;
+        if b.is_water_fluid(b.fluid(state).kind()) {
+            return self.water_beside_blue_ice(pos);
+        }
         if !b.is_lava_fluid(b.fluid(state).kind()) {
             return true;
         }
@@ -897,6 +900,24 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                     self.set_block_and_update(pos, state);
                 }
                 self.level_event(1501, pos, 0);
+                return false;
+            }
+        }
+        true
+    }
+    /// The water half of `LiquidBlock.shouldSpreadLiquid` (26.4): water with
+    /// blue ice on a horizontal side turns into brittle ice.
+    fn water_beside_blue_ice(&mut self, pos: BlockPos) -> bool {
+        let b = self.b;
+        for direction in Direction::ALL
+            .into_iter()
+            .filter(|d| !matches!(d, Direction::Up | Direction::Down))
+        {
+            if b.is_block(self.state(rel(pos, direction)), b.named.blue_ice) {
+                let ice = b.default_of(b.named.brittle_ice);
+                if let Some(state) = self.level.fluid_place_block(pos, pos, ice) {
+                    self.set_block_and_update(pos, state);
+                }
                 return false;
             }
         }

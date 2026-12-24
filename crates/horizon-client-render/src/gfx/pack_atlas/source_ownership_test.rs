@@ -822,3 +822,231 @@ fn far_packed_sources_reach_shader_gpu() {
         assert_eq!(actual[i * 2 + 1][3], 0.0, "far compact2 emission {i}");
     }
 }
+
+#[test]
+fn far_narrow_packed_decodes_in_shader_gpu() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    };
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(&adapter, &Default::default())
+    else {
+        return;
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let atlas = PackAtlas::new(&device, &mut encoder, &[texture], 1, 1, 1).unwrap();
+    let inputs = atlas.terrain_inputs(super::TerrainInput::Flat);
+
+    // 6 direct 12-byte far quads (L0..L4, Y/Z/X including negative Y), 1 indirect 24-byte
+    // far quad (low light nibble), and 1 indirect FULL spill quad (fractional Y).
+    let make_y = |x0: u32, z0: u32, y: i32, du: u32, dv: u32, light: u16| {
+        crate::lod::packed::corners([
+            u32::MAX,
+            u32::from(light) << 16,
+            y as u32,
+            x0,
+            z0,
+            (du << 3) | (dv << 14),
+        ])
+        .unwrap()
+    };
+    let make_xz = |axis: u32, rev: u32, plane: u32, u0: u32, v0: i32, du: u32, dv: u32| {
+        crate::lod::packed::corners([
+            u32::MAX,
+            0xF0A0_0000,
+            plane,
+            u0,
+            v0 as u32,
+            axis | (rev << 2) | (du << 3) | (dv << 14),
+        ])
+        .unwrap()
+    };
+    let mut quads: Vec<[crate::mesher::TerrainVertex; 4]> = vec![
+        make_y(0, 0, -64, 16, 16, 0xF0F0),
+        make_y(16, 32, 319, 32, 16, 0x00E0),
+        make_xz(1, 0, 16, 0, -64, 16, 384),
+        make_xz(1, 1, 64, 16, 100, 32, 64),
+        make_xz(2, 0, 128, 32, -200, 32, 256),
+        make_xz(2, 1, 0, 0, 200, 16, 1),
+        // Indirect 24-byte far quad (non-zero low nibble in light).
+        make_y(64, 0, 70, 16, 16, 0x1234),
+    ];
+    let spill = [
+        [6.0, 32.25, 4.0],
+        [6.0, 32.25, 4.5],
+        [6.5, 32.25, 4.5],
+        [6.5, 32.25, 4.0],
+    ]
+    .map(|pos| crate::mesher::TerrainVertex::new(pos, [0.0; 2], 0, u32::MAX, 0));
+    quads.push(spill);
+    // Add a few more direct quads so narrowing is strictly smaller.
+    for k in 0..8u32 {
+        quads.push(make_y(k * 16, 64, 64, 16, 16, 0xF0F0));
+    }
+    let solid: Vec<_> = quads.iter().flatten().copied().collect();
+    let mut packed = crate::lod::packed::layout(&solid);
+    let wide_len = packed.len();
+    assert!(crate::lod::packed::narrow(&mut packed, quads.len()));
+    assert!(packed.len() < wide_len);
+    assert_eq!(
+        packed.len() % 4,
+        0,
+        "narrowed far layout stays 4-slot aligned"
+    );
+
+    // Place the narrowed tile at a nonzero arena slot (`start = 64`) and verify
+    // `PULL_FLAT` decodes position, light, UV, layer, and color across direct,
+    // indirect 24-byte, and indirect FULL spill quads.
+    let start: usize = 64;
+    let mut arena = vec![[0u32; 6]; start];
+    arena.extend_from_slice(&packed);
+
+    let declarations = inputs
+        .declarations
+        .lines()
+        .filter(|l| !l.starts_with("layout(location"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = format!(
+        "#version 450\n{declarations}\n\
+         layout(local_size_x=1) in;\n\
+         layout(set=0,binding=0) buffer Results {{ vec4 result[]; }};\n\
+         void main() {{\n\
+         uint out_idx=gl_GlobalInvocationID.x;\n\
+         uint hz_index={}u + out_idx;\n\
+         vec3 hz_v_pos=vec3(0.0); uvec2 hz_v_uv=uvec2(0); uint hz_v_layer=0u; vec4 hz_v_color=vec4(1); uvec2 hz_v_light=uvec2(0);\n\
+         vec4 hz_Vertex, hz_MultiTexCoord0, hz_MultiTexCoord1, hz_MultiTexCoord2, hz_Color; vec3 hz_Normal;\n\
+         {}\n\
+         result[2u*out_idx]=vec4(hz_v_pos, float(hz_v_light.x | (hz_v_light.y << 8u)));\n\
+         result[2u*out_idx+1u]=vec4(float(hz_v_uv.x | (hz_v_uv.y << 16u)), float(hz_v_layer), hz_v_color.r, hz_v_color.a);\n}}",
+        crate::lod::packed::FAR_NARROW_BASE + 8 * start as u32,
+        inputs.body.replace("gl_VertexIndex", "hz_index"),
+    );
+    let mut frontend = naga::front::glsl::Frontend::default();
+    let module = frontend
+        .parse(
+            &naga::front::glsl::Options::from(naga::ShaderStage::Compute),
+            &source,
+        )
+        .unwrap();
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Far narrow packed PULL_FLAT decode"),
+        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+    });
+    let layouts: Vec<_> = [1, 2, 0, 3]
+        .into_iter()
+        .map(|count| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: None,
+                entries: &(0..count)
+                    .map(|binding| wgpu::BindGroupLayoutEntry {
+                        binding,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage {
+                                read_only: binding != 0 || count != 1,
+                            },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    })
+                    .collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+        ..Default::default()
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let storage = |bytes: &[u8]| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytes,
+            usage: wgpu::BufferUsages::STORAGE,
+        })
+    };
+    let result = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: solid.len() as u64 * 32,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let slots = storage(bytemuck::cast_slice(&[0u32; 2]));
+    let origins = storage(bytemuck::cast_slice(&[[0.0f32, 0.0, 0.0, 1.0]]));
+    let ids = storage(&[0u8; 8]);
+    let vertex_storage = storage(bytemuck::cast_slice(&arena));
+    let rects = storage(bytemuck::cast_slice(
+        &super::super::pack_post::terrain_tables(&[31], &[0]),
+    ));
+    let group = |set: u32, buffers: &[&wgpu::Buffer]| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(set),
+            entries: &buffers
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect::<Vec<_>>(),
+        })
+    };
+    let groups = [
+        group(0, &[&result]),
+        group(1, &[&slots, &origins]),
+        group(2, &[]),
+        group(3, &[&ids, &vertex_storage, &rects]),
+    ];
+    queue.submit([encoder.finish()]);
+    let actual = dispatch(&device, &queue, &pipeline, &groups, &result);
+    for (i, v) in solid.iter().enumerate() {
+        assert_eq!(actual[2 * i][..3], v.pos, "far narrow pos vertex {i}");
+        assert_eq!(
+            actual[2 * i][3],
+            f32::from(v.light),
+            "far narrow light vertex {i}"
+        );
+        let uv_packed = u32::from(v.uv[0]) | (u32::from(v.uv[1]) << 16);
+        assert_eq!(
+            actual[2 * i + 1][0],
+            uv_packed as f32,
+            "far narrow uv vertex {i}"
+        );
+        assert_eq!(
+            actual[2 * i + 1][1],
+            f32::from(v.layer),
+            "far narrow layer vertex {i}"
+        );
+        assert_eq!(actual[2 * i + 1][2], (v.color & 255) as f32 / 255.0);
+        assert_eq!(actual[2 * i + 1][3], (v.color >> 24) as f32 / 255.0);
+    }
+}

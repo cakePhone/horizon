@@ -161,6 +161,13 @@ fn frame(surface: &mut super::Surface<'_>) -> Result<String, String> {
             writeln!(methods, "pub unsafe fn {name}{suffix}(&self) -> Result<&'static {m}dyn {path}, ServeError> {{ {expr}.ok_or(ServeError::Missing(\"{name}\")) }}", suffix=if mutable {"_mut"} else {""}, m=if mutable {"mut "} else {""}).unwrap();
         }
     }
+    // The host itself, not a second pointer to it: only one of the two may lend it.
+    for (now, was) in super::older_events::older_hosts() {
+        let (name, older, path) = (snake(now), snake(was), trait_path(was));
+        writeln!(methods, "/// A mod of a wire revision before `since` is lent the narrower host it knows.\npub fn {name}_since(&mut self, since: u32) {{ self.newer_host = Some((since, |frame| if let Some((host, mutable)) = frame.{name}.take() {{ frame.{older} = Some((host as *mut (dyn {path} + 'static), mutable)); }})); }}").unwrap();
+    }
+    fields.push_str("newer_host: Option<(u32, fn(&mut Frame))>,");
+    methods.push_str("/// The frame as a mod of wire `revision` is lent it.\npub fn for_revision(mut self, revision: u32) -> Self { if let Some((since, narrow)) = self.newer_host.take() && revision < since { narrow(&mut self); } self }\n");
     writeln!(
         methods,
         "pub unsafe fn block_states_backend(&self) -> Result<&'static dyn mod_api::prelude::BlockStatesBackend, ServeError> {{ unsafe {{ self.backend() }}.map(|b| b as &'static dyn mod_api::prelude::BlockStatesBackend).or_else(|_| unsafe {{ self.level_host() }}.map(|l| l.block_states().backend())) }}"
@@ -297,6 +304,10 @@ fn event_input(
                     put.push_str(&self::put(ty, &path));
                 }
             }
+        }
+        if let Some((grown, was)) = grown.and_then(|g| Some((g, g.reshapes(&f.rust)?))) {
+            let field = put.split_off(written);
+            write!(put, "if w.knows({}) {{ {field} }} else {{ w.put(&mod_api::wire::published::{was}::from({path})); }}", grown.since).unwrap();
         }
         if let Some(since) = since
             && put.len() > written
@@ -931,6 +942,12 @@ impl Cx {
                                 if *mutable { "_mut" } else { "" }
                             )
                             .unwrap();
+                            if let Some(grown) = grown
+                                && grown.host.is_some_and(|(now, _)| now == name)
+                            {
+                                write!(setup, "frame.{}_since({});", snake(name), grown.since)
+                                    .unwrap();
+                            }
                         }
                         Ty::Named(d) if types.defs[*d].lifetimes != 0 => {
                             write!(setup, "let mut p{i}=p{i};").unwrap();

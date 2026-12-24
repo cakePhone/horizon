@@ -332,6 +332,8 @@ impl Control {
 /// One instance per configuration epoch. Errors are admission failures; discard the instance.
 pub struct Negotiation {
     local: Manifest,
+    /// The peer's Offer, kept when it is refused too.
+    peer: Manifest,
     offered: bool,
     /// Whether this end sent a Query.
     queried: bool,
@@ -346,6 +348,7 @@ impl Negotiation {
     pub fn new(local: Manifest) -> Self {
         Self {
             local,
+            peer: Manifest::default(),
             offered: false,
             queried: false,
             protocol_required: false,
@@ -378,6 +381,29 @@ impl Negotiation {
     pub fn peer_negotiated(&self) -> bool {
         self.peer_negotiated
     }
+    /// Whether the end lacking the payload of a [`Mismatch::Missing`] `error` declared another of
+    /// its namespace: it has that mod, in another version.
+    pub fn lacking_end_has_namespace(&self, error: &Error) -> bool {
+        let Error::Incompatible {
+            id,
+            reason: Mismatch::Missing,
+            local,
+            ..
+        } = error
+        else {
+            return false;
+        };
+        let lacking = if local.is_some() {
+            &self.peer
+        } else {
+            &self.local
+        };
+        let namespace = |id: &str| id.split_once(':').map(|(n, _)| n.to_owned());
+        lacking
+            .entries
+            .iter()
+            .any(|entry| namespace(&entry.id) == namespace(id))
+    }
     pub fn receive(&mut self, control: Control) -> Result<Option<Control>, Error> {
         self.heard = true;
         if self.frozen.is_some() {
@@ -389,7 +415,8 @@ impl Negotiation {
         match control {
             Control::Query => Ok(self.offer()),
             Control::Offer(peer) => {
-                let accepted = intersect(&self.local, &peer)?;
+                self.peer = peer;
+                let accepted = intersect(&self.local, &self.peer)?;
                 let reply = self.offer();
                 self.peer_negotiated = true;
                 self.frozen = Some(accepted);

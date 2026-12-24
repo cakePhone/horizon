@@ -181,6 +181,14 @@ impl Game<'_> {
         }
     }
 
+    /// Whether every region has written its part of save round `round`. One that stopped has written its last. One that
+    /// was split off and has no slot yet has not: its parent's part is without it.
+    pub(super) fn regions_have_saved(&self, round: u64) -> bool {
+        let mut slots = (self.regions.resident.values()).flat_map(|set| &set.games);
+        // The round first: the region reports what it split off before the save that is without it.
+        slots.all(|slot| (slot.stopped || slot.saved_round() >= round) && !slot.has_born())
+    }
+
     /// Boundedly waits for every non-stopped resident region across all levels to complete save
     /// round `target_round` (bounded by the region watchdog limit). Logs a warning naming any
     /// region that failed, went away, or did not finish in time, without spinning on failed slots.
@@ -354,6 +362,9 @@ impl Game<'_> {
                 if !self.region_write_allowed() {
                     return RegionSaveStep::Abandoned;
                 }
+                if round > self.regions.saves.saved {
+                    self.regions.tasks.arrivals.written(self.queue_id());
+                }
                 self.regions.saves.saved = round;
                 self.regions.saves.saved_flush = flush;
                 self.regions.saves.due = None;
@@ -477,6 +488,11 @@ impl Game<'_> {
                 self.dim.id()
             );
             save_err = Some(e);
+        }
+        if (save_err.as_deref()).is_none_or(super::persist::is_partial_save) {
+            self.regions.tasks.arrivals.written(self.queue_id());
+        } else {
+            self.regions.tasks.arrivals.keep_landed();
         }
         if self.region_write_allowed() {
             self.save_region_level_data();

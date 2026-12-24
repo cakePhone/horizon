@@ -9,7 +9,7 @@ use horizon_protocol::{
 /// An installation with no mods: only the engine's declarations.
 fn engine_only() -> Arc<Local> {
     let mut manifest = Manifest::builder();
-    engine::register(&mut manifest).unwrap();
+    engine::register(&mut manifest, false).unwrap();
     Arc::new(Local::new(manifest.finish().unwrap(), None))
 }
 
@@ -175,4 +175,56 @@ fn mod_particle_data_is_negotiated_only_with_a_peer_that_offers_it() {
     let old = playing(&local, Side::Server, &accepted(&local, Some(&older)));
     assert!(!negotiated(&old, id));
     assert!(negotiated(&old, attachment_sync::CHANNEL));
+}
+
+fn offers_exhaustion(local: &Local) -> bool {
+    local
+        .manifest
+        .entries()
+        .iter()
+        .any(|entry| entry.id() == horizon_protocol::exhaustion_sync::CHANNEL)
+}
+
+struct QuietMod;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for QuietMod {
+    fn register(&self, _: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {}
+}
+
+struct AskingMod;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for AskingMod {
+    fn register(&self, registrar: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
+        registrar.ask_player_exhaustion();
+    }
+}
+
+fn capture_with(mod_id: &'static str, hooks: Box<dyn mod_api::Hooks>, side: Side) -> Arc<Local> {
+    let mut local = None;
+    mod_platform::testing::with_mods(vec![mod_api::ModEntry::new(mod_id, hooks)].into(), || {
+        mod_platform::__private::part_tests::install_parts_fixture(mod_api::__private::mods())
+            .unwrap();
+        local = Some(Local::capture(side).unwrap());
+    });
+    local.unwrap()
+}
+
+#[test]
+fn a_client_with_no_asking_mod_does_not_offer_exhaustion_sync() {
+    let none = Local::capture(Side::Client).unwrap();
+    assert!(!offers_exhaustion(&none));
+    let quiet = capture_with("quiet_exhaustion", Box::new(QuietMod), Side::Client);
+    assert!(!offers_exhaustion(&quiet));
+}
+
+#[test]
+fn a_client_with_an_asking_mod_offers_exhaustion_sync() {
+    let asking = capture_with("asking_exhaustion", Box::new(AskingMod), Side::Client);
+    assert!(offers_exhaustion(&asking));
+}
+
+#[test]
+fn a_server_always_offers_exhaustion_sync() {
+    let server = Local::capture(Side::Server).unwrap();
+    assert!(offers_exhaustion(&server));
 }

@@ -35,7 +35,7 @@ spore_blossom_air totem_of_undying underwater vault_connection warped_spore whit
 sweep_attack glow wax_on wax_off electric_spark scrape squid_ink glow_squid_ink item_slime item_cobweb
 sulfur_cube_goo firefly trial_spawner_detection trial_spawner_detection_ominous trial_omen raid_omen ominous_spawning
 spit fishing dust_plume red_poplar_leaves orange_poplar_leaves yellow_poplar_leaves pause_mob_growth
-reset_mob_growth sulfur_bubbles""".split()
+reset_mob_growth sulfur_bubbles freezing""".split()
 
 
 def options(kind, rng):

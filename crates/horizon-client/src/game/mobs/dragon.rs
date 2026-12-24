@@ -2633,6 +2633,9 @@ impl Game<'_> {
             true,
             false,
         );
+        for write in level.take_hit_writes() {
+            self.apply_hit_write(write);
+        }
         let Some(d) = self.dragon.as_mut() else {
             return hurt;
         };

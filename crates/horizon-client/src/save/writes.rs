@@ -587,6 +587,17 @@ impl SaveDir {
         Err(format!("unsaved {}", errors.join("; ")).into())
     }
 
+    /// Whether everything registered so far is on the disk: nothing waits, and nothing is rejected. A failed write of
+    /// the files rejects its records until a later write has them, so unlike [`Self::flush`] this is true again then.
+    /// Never waits.
+    pub fn settled(&self) -> bool {
+        self.outstanding.count.lock().is_ok_and(|count| *count == 0)
+            && self.pending.lock().is_ok_and(|pending| pending.is_empty())
+            && self.ensure_durable().is_ok()
+            && self.check_storage().is_ok()
+            && (self.backend.as_ref()).is_none_or(|backend| backend.write_status().is_ok())
+    }
+
     /// Wait for a complete level save, not just for the writer to go idle.
     pub fn flush_durable(&self) -> Result<()> {
         self.flush()?;

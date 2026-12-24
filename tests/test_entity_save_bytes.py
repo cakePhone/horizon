@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -148,6 +149,19 @@ class EntityBytesTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn(str(link), result.stderr)
                 self.assertEqual(result.stdout, '')
+
+    def test_invalid_custom_storage_link_reports_the_literal_path(self):
+        leaf = self.a / 'dimensions' / 'demo' / 'caves' / 'entities'
+        leaf.parent.mkdir(parents=True)
+        leaf.touch()
+        (self.a / 'level.dat').write_bytes(named_root([]))
+        is_symlink = Path.is_symlink
+
+        # Exercise the diagnostic even when Windows denies symlink creation.
+        with mock.patch.object(Path, 'is_symlink', lambda path: path == leaf or is_symlink(path)):
+            with self.assertRaises(ValueError) as caught:
+                entity_save_bytes.scan(self.a)
+        self.assertEqual(str(caught.exception), f'{leaf}: invalid directory link')
 
     def test_dangling_storage_is_not_an_empty_world(self):
         self.a.mkdir()

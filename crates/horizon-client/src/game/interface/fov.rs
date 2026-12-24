@@ -301,6 +301,7 @@ impl Game<'_> {
         }
         horizon_client::lod::ZoomAim::new(
             self.yaw,
+            self.pitch,
             self.fov_degrees(1.0, camera),
             self.zoom_magnification(camera),
         )

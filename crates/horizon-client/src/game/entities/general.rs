@@ -608,6 +608,12 @@ impl GeneralTypeCatalog {
     pub fn pickable(&self, slot: usize) -> bool {
         self.entries[slot].pickable
     }
+
+    /// Whether instances of this type opt into solid entity collision
+    /// (`Entity.canBeCollidedWith`), off by default.
+    pub fn collidable(&self, slot: usize) -> bool {
+        self.entries[slot].collidable
+    }
 }
 
 #[cfg(test)]
@@ -754,6 +760,12 @@ impl GeneralRow {
     pub fn is_pickable(&self) -> bool {
         self.pickable_override
             .unwrap_or_else(|| general_type_catalog().pickable(self.type_slot))
+    }
+
+    /// Whether this row blocks moving entities (`Entity.canBeCollidedWith`):
+    /// the type's declared collidability (off by default).
+    pub fn is_collidable(&self) -> bool {
+        general_type_catalog().collidable(self.type_slot)
     }
 
     /// World-space render culling box at interpolated position `at`, widened by any per-instance override.
@@ -1756,6 +1768,7 @@ mod tests {
             required_features: Vec::new(),
             push_reaction: mod_api::PushReaction::PushPull,
             pickable: false,
+            collidable: false,
         }
     }
 

@@ -49,6 +49,7 @@ impl Renderer {
             packed_on,
             packed_quads,
             narrow_quads,
+            far_narrow_quads,
             lods,
             lod_cull_free,
             lod_cull_next,
@@ -83,6 +84,7 @@ impl Renderer {
         // The mesher makes the layout the sections are uploaded in.
         crate::mesher::packed::pack_quads(self.packed_quads);
         crate::mesher::narrow::narrow_quads(self.narrow_quads);
+        crate::lod::packed::far_narrow_quads(self.far_narrow_quads);
         crate::mesher::meshlet::pack_meshlets(self.mesh_terrain.is_some());
         if let (Some(flat), Some(old)) = (&mut self.flat, &mut from.flat) {
             flat.take_tables(old);

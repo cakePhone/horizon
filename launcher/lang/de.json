@@ -1379,5 +1379,13 @@
   "Multiplayer is disabled in offline developer sessions.": "Mehrspieler ist in Offline-Entwicklersitzungen deaktiviert.",
   "Wait for the preparation under way to finish, then press Prepare again.": "Wait for the preparation under way to finish, then press Prepare again.",
   "Installing the build tools…": "Installing the build tools…",
-  "On Linux, Sign in asks for your password to start Tailscale, then opens its sign-in page.": "On Linux, Sign in asks for your password to start Tailscale, then opens its sign-in page."
+  "On Linux, Sign in asks for your password to start Tailscale, then opens its sign-in page.": "On Linux, Sign in asks for your password to start Tailscale, then opens its sign-in page.",
+  "Open the router port by itself": "Router-Port automatisch öffnen",
+  "When the server runs, ask your router to forward its port (PCP, NAT-PMP or UPnP), keep it open while the server runs and close it when the server stops or this launcher closes. Off by default; not every router answers.": "Bittet deinen Router, den Port des Servers weiterzuleiten (PCP, NAT-PMP oder UPnP), hält ihn offen, solange der Server läuft, und schließt ihn, wenn der Server stoppt oder dieser Launcher geschlossen wird. Standardmäßig aus; nicht jeder Router antwortet.",
+  "Friends outside can join at {address} (opened on your router with {method}).": "Freunde von außerhalb können über {address} beitreten (mit {method} auf deinem Router geöffnet).",
+  "Opened on your router with {method}: friends outside join your public address on port {port}.": "Mit {method} auf deinem Router geöffnet: Freunde von außerhalb treten über deine öffentliche Adresse und Port {port} bei.",
+  "Your router did not open the port: {reason}": "Dein Router hat den Port nicht geöffnet: {reason}",
+  "Asking your router to open the port…": "Dein Router wird gebeten, den Port zu öffnen…",
+  "The port is opened once the server runs.": "Der Port wird geöffnet, sobald der Server läuft.",
+  "This computer has no private network address, so there is no router to ask.": "Dieser Computer hat keine private Netzwerkadresse, daher gibt es keinen Router, der gefragt werden kann."
 }

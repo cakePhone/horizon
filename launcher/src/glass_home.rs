@@ -157,7 +157,7 @@ impl Launcher {
             .children(
                 self.client_error
                     .clone()
-                    .map(|error| play_notice(error, &self.theme).mt(px(12.))),
+                    .map(|error| play_notice(tr(&error).into(), &self.theme).mt(px(12.))),
             )
     }
 

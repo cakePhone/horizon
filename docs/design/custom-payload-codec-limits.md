@@ -48,6 +48,7 @@ Existing codec constraints remain with their owners:
 | `horizon:mod_list` | `mod_list`, 128 entries, 64-character id and version fields on decode |
 | `horizon:attachment_sync` | `attachment_sync`, 1,048,576 body bytes |
 | `horizon:head_rotation_sync` | `head_rotation_sync`, at most 65,536 heads, each a varint entity id and a finite f32 yaw, no trailing bytes |
+| `horizon:exhaustion_sync` | `exhaustion_sync`, one finite f32 exhaustion quantized to 0.05, no trailing bytes |
 | `horizon:menu_extra` | `menu_extra`, 32,768 extra-data bytes plus window/position/framing |
 | `horizon:anvil_cost` | `anvil_cost`, one VarInt window and one fixed i32 cost, no trailing bytes |
 | `horizon:menu_data` | `menu_data`, one VarInt window and at most 256 slots, each a VarInt id under 256 and a fixed i32 value, no trailing bytes; at most 2,314 body bytes, checked by the packet codec before the body is copied |

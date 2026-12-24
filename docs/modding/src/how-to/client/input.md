@@ -52,6 +52,10 @@ the rest:
   drop, the inventory and the hand swap act as they do for the key.
 - Sneak, sprint, attack and use toggle when their toggle option is on: `true` flips them and `false`
   does nothing, as `ToggleKeyMapping.setDown`.
+  `ClientHost::toggle_attack()` and `toggle_use()` read the Toggle Attack and Toggle Use options, and
+  `input_options()` has the sneak and sprint ones, so a mod knows whether its `false` will let go.
+  One case they do not show: while a controller's toggle-sneak holds sneak, `key.sneak` toggles even
+  with Toggle Crouch off, so `false` leaves it down.
 
 With a screen or overlay open, a click is dropped and a press holds nothing. Opening one lets go of every
 mapping a mod holds, as `KeyMapping.releaseAll` does; hold it again once the screen is closed.

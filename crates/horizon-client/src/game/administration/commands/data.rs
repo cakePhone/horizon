@@ -128,6 +128,9 @@ impl Game<'_> {
     pub(in crate::game) fn command_target_nbt(&mut self, t: Target) -> Option<Tag> {
         self.in_read_target_level(t, |g| {
             let mut body = g.entity_nbt_in_level(t)?;
+            if !matches!(t, Target::Mob(_) | Target::Guest(_) | Target::General(_)) {
+                g.put_saved_passenger_position(&mut body, t);
+            }
             if !matches!(
                 t,
                 Target::Mob(_)

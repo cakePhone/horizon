@@ -2594,7 +2594,7 @@ fn configure(
             cfg::Serverbound::SelectKnownPacks(p) => {
                 // A Horizon client that never answered predates the negotiation.
                 if let Err(error) = payload_negotiation.finish_without_offer() {
-                    return Err(negotiation_disconnect(c, error));
+                    return Err(negotiation_disconnect(c, &payload_negotiation, error));
                 }
                 if payload_transport.epoch().is_none()
                     && let Err(error) = payload_transport.accept_negotiated(

@@ -829,7 +829,9 @@ impl WorkerShared {
                 if !same {
                     let main = job.source.clone().sampler();
                     // A fork leaves out the client's chunk decoration threads.
-                    let sampler = main.fork().unwrap_or(main);
+                    let mut sampler = main.fork().unwrap_or(main);
+                    // Keep server sampling aligned with `cache::SAVED_STRIDES`.
+                    sampler.set_max_saved_stride(*cache::SAVED_STRIDES.last().unwrap_or(&0));
                     samplers.insert(job.level.clone(), (job.source.clone(), sampler));
                 }
                 let (_, sampler) = samplers.get_mut(&job.level).expect("inserted above");

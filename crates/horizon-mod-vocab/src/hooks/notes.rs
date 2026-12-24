@@ -654,7 +654,7 @@ handle, an entity the client doesn't track and a level it doesn't show:
 - `player.inventory(host)` reads non-empty main inventory `ItemStack`s in slot order, with components. It returns `None` for a stale or unavailable player; on a client only the local player's inventory is available. Armor and offhand are separate equipment.
 - For the local player, its own state as the server sent it (`LocalPlayer`): `player.game_mode(host)`, `is_creative`,
   `is_spectator` and `may_build` (the game mode of the login, respawn and `ClientboundGameEvent` packets); `food`
-  (level and saturation from `ClientboundSetHealth`; the client keeps no exhaustion, so it reads 0), `needs_food`,
+  (level and saturation from `ClientboundSetHealth`; exhaustion from `horizon:exhaustion_sync` in 0.05 steps when a loaded mod asked with `Registrar::ask_player_exhaustion` and a Horizon server sent it, otherwise 0), `needs_food`,
   `has_enough_food` and `can_eat`; `abilities` (what the game mode gives, then `ClientboundPlayerAbilities`' flags and
   speeds); `selected_slot` (the hotbar slot held); `experience` (`ClientboundSetExperience`) and
   `xp_needed_for_next_level`. Another player reads `None` there: the client is not sent their state.

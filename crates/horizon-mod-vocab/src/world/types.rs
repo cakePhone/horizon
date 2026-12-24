@@ -1692,6 +1692,11 @@ pub trait LevelRandomHost: LevelHost {
     fn hit_host(&self) -> Option<&dyn HitHost> {
         None
     }
+    // hidden: native dispatch bridge for damage callbacks; mods use `level.hit_mut()`.
+    #[doc(hidden)]
+    fn hit_host_mut(&mut self) -> Option<&mut dyn HitHost> {
+        None
+    }
     /// Whether this is a client's prediction level. Each side has its own
     /// random stream; only a server owns attachments and exposes the level
     /// random stream.
@@ -1733,6 +1738,12 @@ impl dyn LevelRandomHost + '_ {
     /// Live hit views during native damage callbacks. Unavailable on guest hosts.
     pub fn hit(&self) -> Option<&dyn HitHost> {
         self.hit_host()
+    }
+    /// [`Self::hit`] with its writes, during `living_incoming_damage`, `living_shield_block`,
+    /// `living_damage_pre` and `living_damage_post` on a server. `None` in every other hook and
+    /// on guest hosts.
+    pub fn hit_mut(&mut self) -> Option<&mut dyn HitHost> {
+        self.hit_host_mut()
     }
 }
 
@@ -1905,7 +1916,8 @@ impl<'a> LivingView<'a> {
 }
 
 /// The level a damage hit lands in, lending read-only live views of the victim and causing entity
-/// ([`HitHost::victim`], [`HitHost::causing`]) and read-only access to their attachments.
+/// ([`HitHost::victim`], [`HitHost::causing`]) and read-only access to their attachments. Through
+/// `level.hit_mut()` it also queues writes for the hit ([`HitHost::entity_push`]).
 pub trait HitHost: LevelRandomHost {
     /// A read-only live view of the entity the hit lands on (`LivingIncomingDamageEvent.getEntity`).
     ///
@@ -1919,6 +1931,71 @@ pub trait HitHost: LevelRandomHost {
     /// Not on wasm: borrows live entity storage directly for native damage listeners.
     fn causing(&self) -> Option<LivingView<'_>> {
         None
+    }
+    /// Add `delta` to `entity`'s velocity, as `EntityRef::push` does (`Entity.push`).
+    ///
+    /// The bodies are borrowed while the hook runs, so this and the other writes here are
+    /// queued, and they are kept when the hook cancels the hit. The hurt entity's own velocity
+    /// and invulnerable time change when the hook returns, before the hit goes on and pushes it.
+    /// Everything else is done once the hit is over, in call order, with the hit's other
+    /// effects on the game. True means queued: a write to an entity that is gone by then, or that
+    /// the matching handle method refuses, does nothing. False for a stale handle and for a value
+    /// that is not finite.
+    fn entity_push(&mut self, _entity: crate::EntityRef, _delta: [f64; 3]) -> bool {
+        false
+    }
+    /// Replace `entity`'s velocity (`Entity.setDeltaMovement`). A player's client is told, as
+    /// after `ServerPlayer.hurtMarked`. Queued like [`Self::entity_push`].
+    fn entity_set_velocity(&mut self, _entity: crate::EntityRef, _velocity: [f64; 3]) -> bool {
+        false
+    }
+    /// Set `entity`'s invulnerable time, as `EntityRef::set_invulnerable_time` does. Queued like
+    /// [`Self::entity_push`].
+    fn entity_set_invulnerable_time(&mut self, _entity: crate::EntityRef, _ticks: i32) -> bool {
+        false
+    }
+    /// Give `living` an effect, as `LivingRef::add_effect` does (`LivingEntity.addEffect`).
+    /// Queued like [`Self::entity_push`]; false for a duration below -1.
+    fn living_add_effect(
+        &mut self,
+        _living: crate::LivingRef,
+        _effect: &crate::ActiveEffect,
+    ) -> bool {
+        false
+    }
+    /// Take an effect from `living`, as `LivingRef::remove_effect` does
+    /// (`LivingEntity.removeEffect`). Queued like [`Self::entity_push`].
+    fn living_remove_effect(
+        &mut self,
+        _living: crate::LivingRef,
+        _effect: crate::EffectKey,
+    ) -> bool {
+        false
+    }
+    /// Play a sound in the hit's level, as `LevelRef::play_sound` does. Queued like
+    /// [`Self::entity_push`]; false for a name, a volume or a pitch the network cannot carry.
+    fn level_play_sound(
+        &mut self,
+        _sound: &str,
+        _at: [f64; 3],
+        _source: crate::SoundSource,
+        _volume: f32,
+        _pitch: f32,
+    ) -> bool {
+        false
+    }
+    /// Send particles in the hit's level, as `LevelRef::send_particles` does. Queued like
+    /// [`Self::entity_push`]; false for options that do not resolve.
+    fn level_send_particles(
+        &mut self,
+        _options: &crate::ParticleOptions,
+        _state: Option<crate::BlockState>,
+        _at: [f64; 3],
+        _spread: [f64; 3],
+        _speed: f64,
+        _count: i32,
+    ) -> bool {
+        false
     }
 }
 

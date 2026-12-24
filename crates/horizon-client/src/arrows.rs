@@ -1570,6 +1570,13 @@ impl ArrowScene<'_, '_> {
     /// The water membership used by `AbstractArrow.tick` on the next tick.
     /// Only query the fluid; callers keep their own movement and splash logic.
     pub fn in_water(&self, at: Vec3) -> bool {
+        self.in_fluid(at, FluidKind::Water)
+    }
+    /// The lava membership from the tick's fluid scan.
+    pub fn in_lava(&self, at: Vec3) -> bool {
+        self.in_fluid(at, FluidKind::Lava)
+    }
+    fn in_fluid(&self, at: Vec3, kind: FluidKind) -> bool {
         let b = bounds(at).deflate(Vec3::new(0.001, 0.001, 0.001));
         let lo = b.min_position();
         let hi = b.max_position();
@@ -1591,7 +1598,7 @@ impl ArrowScene<'_, '_> {
                 for z in low.z..=high.z {
                     let fluid = self.fluids.fluid(self.block(BlockPos::new(x, y, z)));
                     let mut scene = self;
-                    if matches!(fluid.kind(), FluidKind::Water | FluidKind::FlowingWater)
+                    if fluid.kind().same_family(kind)
                         && let Ok(height) = fluid.height_at(&mut scene, [x, y, z])
                         && f64::from(y) + f64::from(height) >= lo.y
                         && f64::from(y) + f64::from(height) > at.y

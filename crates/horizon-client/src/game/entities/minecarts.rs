@@ -224,6 +224,32 @@ impl Game<'_> {
                     .filter(close),
             );
         }
+        if !self.resident_entities.general.rows.is_empty() {
+            use super::entity::Entity as _;
+            let mut cart_root = None;
+            for row in self.resident_entities.general.rows.iter() {
+                if row.id == 0
+                    || !row.is_collidable()
+                    || self
+                        .persist
+                        .removals
+                        .contains(&super::commands::Target::General(row.id))
+                {
+                    continue;
+                }
+                let b = row.bounds();
+                if !close(&b) {
+                    continue;
+                }
+                if row.mount.is_some() {
+                    let root = *cart_root.get_or_insert_with(|| self.pick_root_vehicle(c.id));
+                    if self.pick_root_vehicle(row.id) == root {
+                        continue;
+                    }
+                }
+                boxes.push(b);
+            }
+        }
         boxes
     }
     fn max_speed(&self, c: &Minecart) -> f64 {

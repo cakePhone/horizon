@@ -46,6 +46,18 @@ fn particle_options_the_codecs_refuse_fail_the_argument() {
     // The codec's own messages, with the fields' errors joined last to first
     // (`RecordCodecBuilder`).
     for (line, message) in [
+        (
+            "particle minecraft:current_down",
+            "No key radius in MapLike[{}]",
+        ),
+        (
+            "particle minecraft:current_down{radius:-0.25f}",
+            "Value must be non-negative: -0.25",
+        ),
+        (
+            "particle minecraft:bubble_column_up{pop_chance:1.5f}",
+            "Value must be within range [0.0;1.0]: 1.5",
+        ),
         // ScalableParticleOptionsBase.SCALE: [0.01; 4.0].
         (
             "particle minecraft:dust{color:0,scale:10}",
@@ -170,6 +182,9 @@ fn particle_options_the_codecs_refuse_fail_the_argument() {
 #[test]
 fn particle_options_the_codecs_accept_still_parse() {
     for line in [
+        "particle minecraft:current_down{radius:0.75f}",
+        "particle minecraft:bubble_column_up",
+        "particle minecraft:bubble_column_up{pop_chance:0.75f}",
         "particle minecraft:dust{color:0,scale:0.01}",
         "particle minecraft:dust{color:0,scale:4.0}",
         "particle minecraft:dust{color:[1.0,0.0,0.0],scale:2.0}",

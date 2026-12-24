@@ -477,6 +477,10 @@ impl Tile {
     pub fn holds_packed(&self) -> bool {
         self.mesh.packed || self.previous.as_ref().is_some_and(|p| p.mesh.packed)
     }
+    /// Whether either mesh it holds uses 12-byte far records (`lod::packed::narrow`).
+    pub fn holds_narrow(&self) -> bool {
+        self.mesh.narrow || self.previous.as_ref().is_some_and(|p| p.mesh.narrow)
+    }
     /// Both meshes it holds in the arena: its own and the stand-in, if any.
     pub fn meshes_mut(&mut self) -> impl Iterator<Item = &mut SectionGpu> {
         std::iter::once(&mut *self.mesh).chain(self.previous.as_deref_mut().map(|p| &mut p.mesh))

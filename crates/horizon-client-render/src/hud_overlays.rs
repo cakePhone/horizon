@@ -838,6 +838,8 @@ pub struct ItemDecorations {
     pub count: u32,
     /// The text shown instead of the count, if any.
     pub count_text: Option<String>,
+    /// The count's ARGB colour, if not vanilla's white.
+    pub count_color: Option<u32>,
     /// `isBarVisible`: `getBarWidth` and `getBarColor` (RGB).
     pub bar: Option<(i32, u32)>,
     /// `ItemCooldowns.getCooldownPercent` of the stack.
@@ -871,7 +873,7 @@ pub fn item_decorations(x: i32, y: i32, d: &ItemDecorations, font: &Font) -> Vec
             Text::literal(amount),
             x + 19 - 2 - w,
             y + 6 + 3,
-            crate::hud_layout::WHITE,
+            d.count_color.unwrap_or(crate::hud_layout::WHITE),
             true,
         );
     }

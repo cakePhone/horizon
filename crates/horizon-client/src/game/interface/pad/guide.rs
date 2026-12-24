@@ -651,7 +651,7 @@ impl Game<'_> {
             }
             "trident" => {
                 // TridentItem.use: not about to break, and Riptide needs water or rain.
-                let riptide = stack.enchantment_level("minecraft:riptide") > 0;
+                let riptide = self.trident_spin_strength(&stack) > 0.0;
                 if self.trident_next_damage_will_break(&stack)
                     || (riptide && !self.in_water_or_rain())
                 {

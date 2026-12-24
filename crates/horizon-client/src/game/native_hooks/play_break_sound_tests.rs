@@ -111,6 +111,16 @@ fn a_cancelling_part_silences_level_event_2001_and_keeps_the_debris() {
             game.tick_particles();
             assert!(game.particles.group_count() > 0);
 
+            // Where and how it plays. The event keeps its own sound out of the capture, so ask
+            // for it directly.
+            game.audio.capture = Some(Vec::new());
+            game.play_break_sound([5, 63, 4], stone);
+            let captured = game.audio.capture.take().unwrap();
+            assert_eq!(captured.len(), 1);
+            assert_eq!(captured[0].event, "minecraft:block.stone.break");
+            assert_eq!(captured[0].position, [5.5, 63.5, 4.5]);
+            assert_eq!((captured[0].volume, captured[0].pitch), (1.0, 0.8));
+
             // Glass: cancelled by part -> silent, part asked once at pos, debris still spawns.
             game.particles.clear();
             game.audio.heard.clear();

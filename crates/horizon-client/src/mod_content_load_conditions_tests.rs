@@ -185,6 +185,8 @@ fn tags_merge_without_repeats() {
         merged["values"],
         serde_json::json!(["minecraft:stone", "ruby:ruby_block", "minecraft:stone"])
     );
+    // The first is vanilla's own.
+    assert_eq!(merged[super::VANILLA_ENTRIES], 1);
 }
 
 #[test]

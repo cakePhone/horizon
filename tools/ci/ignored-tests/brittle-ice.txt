@@ -1,0 +1,4 @@
+horizon-world level::tests::brittle_ice::steps_crack_brittle_ice_once_per_24_ticks_until_it_breaks_and_cracks_its_neighbours lib daily resources
+horizon-world level::tests::brittle_ice::water_beside_blue_ice_becomes_brittle_ice_that_mines_to_air lib daily resources
+horizon-client game::vibration_tests::a_player_standing_on_brittle_ice_cracks_it lib daily resources
+horizon-client game::vibration_tests::a_zombie_cracks_brittle_ice_and_a_stray_does_not lib daily resources

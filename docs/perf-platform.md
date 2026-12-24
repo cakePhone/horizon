@@ -17,7 +17,7 @@ Audiences, all from day one:
 - **Developers**: the same CLI, `diff` with statistics, and the web UI's tree, flame graph and compare mode.
 
 Line numbers are on `origin/main` = `1d63e0a5a3` unless a branch is named (`branch:path:line`). Vanilla citations are
-in `.local/minecraft/26.3/sources/server/`.
+in `.local/minecraft/26.4.1/sources/server/`.
 
 ## 1. Inventory: every perf tool today, and what happens to it
 
@@ -571,7 +571,7 @@ horizon-ctl profile mark NAME
   the sides that run, and `mark` goes to every running side or the one `--side` names. Replies list `sides`, server first; on `start` they are the sides asked for, and `status` and `stop` confirm which wrote. A `mark` reply's `t` is the window's game clock for every side, while the file stores it from the capture's start. With `--threads all`
   the window leaves the tick thread available for the integrated server sampler and the server leaves the render thread
   available for the window. Each side can still record spans if its sampler fails to start.
-- **As built:** `crates/horizon-client/src/perf_net.rs` is the wire (a `Request` of `Start` or `Stop`, a `Reply` of
+- **As built:** `crates/horizon-client-perf/src/perf_net.rs` is the wire (a `Request` of `Start` or `Stop`, a `Reply` of
   `Started`, `Finished` or `Refused`, and the client's `Link` state) and `game/interface/perf_remote.rs` the server's half. A request
   is checked where it arrives: the guest must be a Horizon client (brand `horizon`) and at operator level 4, else
   `Denied`; the guest's switches are held to `profile start`'s limits on decode and never carry a file or a GPU switch. A

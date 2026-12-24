@@ -750,6 +750,48 @@ fn a_server_player_landing_in_a_web_or_bush_takes_no_fall_damage() {
     assert_eq!(land(&mut scene, 20.5, true).health.health(), 12.0);
 }
 
+/// The client's own player drops the last 1.5 blocks of a fall in one tick (#27644). Bare stone
+/// hurts it for floor(10 + 1.5 - 3) = 8 (`LivingEntity.calculateFallDamage`); the shallowest
+/// flowing water zeroes the fall although the tick started above it
+/// (`EntityFluidInteraction.visitedFluidDuringMovement`).
+#[test]
+#[ignore = "daily"]
+fn a_player_landing_in_the_shallowest_water_in_one_tick_takes_no_fall_damage() {
+    let Some(v) = crate::test_fixtures::vanilla() else {
+        return;
+    };
+    let registry = v.assets.registry;
+    let mut scene = World::test_scene(&v.assets, &v.render, 1).unwrap();
+    let mut shallow = registry
+        .state(registry.default_state("minecraft:water").unwrap())
+        .unwrap()
+        .clone();
+    shallow.properties.insert("level".into(), "7".into());
+    scene
+        .set(20, 4, 20, registry.resolve(&shallow).unwrap())
+        .unwrap();
+    let land = |scene: &mut World, x: f64| {
+        let at = Vec3::new(x, 4.0, 20.5);
+        let from = Vec3::new(x, 5.5, 20.5);
+        let mut player = PlayerMotion::new(&v.motion, at).unwrap();
+        player.fall_distance = 10.0;
+        player.ground.on_ground = true;
+        player
+            .history
+            .add(horizon_world::entity_move::MovementRecord {
+                from,
+                to: at,
+                original: Some(at.subtract(from)),
+            });
+        motion_world(v, &mut player, scene)
+            .apply_effects_from_blocks()
+            .unwrap();
+        player.health.health()
+    };
+    assert_eq!(land(&mut scene, 24.5), 12.0, "bare stone");
+    assert_eq!(land(&mut scene, 20.5), 20.0, "water one ninth high");
+}
+
 /// A server's player sinking in powder snow: `PowderSnowBlock.entityInside`
 /// calls `makeStuckInBlock` while the block at its feet is powder snow,
 /// which forgets the fall in the same early pass, so the fall that carried

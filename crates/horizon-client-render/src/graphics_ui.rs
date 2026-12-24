@@ -534,6 +534,7 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             Medium,
                             "Farther chunks lose small plants and see-through leaves.",
                         ),
+                        e(crate::extras::Item::LodZoomDetail, Low),
                     ],
                 ),
                 (
@@ -3804,6 +3805,30 @@ mod tests {
             assert!(warning.contains("~4 GB"), "{warning}");
             assert!(warning.contains("LOD-Weite"), "{warning}");
         });
+    }
+
+    #[test]
+    fn lod_zoom_detail_is_in_distant_terrain_settings_not_extras_page() {
+        let distant = rows()
+            .into_iter()
+            .find(|(page, _)| *page == Page::Performance)
+            .and_then(|(_, groups)| {
+                groups
+                    .into_iter()
+                    .find(|(name, _)| *name == "Distant terrain")
+                    .map(|(_, items)| items)
+            })
+            .expect("Distant terrain group on Performance page");
+        assert!(
+            distant
+                .iter()
+                .any(|s| s.item == Item::Extra(crate::extras::Item::LodZoomDetail))
+        );
+        assert!(
+            !crate::extras::rows()
+                .into_iter()
+                .any(|r| r == Ok(crate::extras::Item::LodZoomDetail))
+        );
     }
 }
 

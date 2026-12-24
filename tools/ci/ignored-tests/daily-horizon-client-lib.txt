@@ -17,10 +17,6 @@ horizon-client-lib block_entity_item::tests::a_mod_block_entity_rides_its_item l
 horizon-client-lib carrier_store_tests::a_decoded_operation_never_passes_the_decoded_envelope lib daily slow
 horizon-client-lib carrier_store_tests::a_thousand_operations_do_not_grow_the_store lib daily slow
 horizon-client-lib carrier_store_tests::entity_and_operation_envelopes_hold_exactly_at_their_limits lib daily slow
-horizon-client-lib client_perf::tests::health_samples_carry_the_process_gauges_and_this_seconds_counts lib daily slow
-horizon-client-lib client_perf::tests::sampled::each_side_samples_its_own_thread_and_side_client_selects_the_render_thread lib daily slow
-horizon-client-lib client_perf::tests::sampled::the_render_thread_samples_count_the_frames_the_run_made lib daily slow
-horizon-client-lib client_perf::tests::status_grows_with_the_capture lib daily slow
 horizon-client-lib control::tests::a_request_longer_than_the_limit_is_refused lib daily network
 horizon-client-lib control::tests::long_tcp_endpoint_opens lib daily network
 horizon-client-lib control::tests::tcp_endpoint_round_trip lib daily network
@@ -503,7 +499,6 @@ horizon-client-lib server_packs::download::tests::a_pack_lands_under_its_hash_an
 horizon-client-lib server_packs::download::tests::a_server_that_goes_silent_fails_the_download lib daily network
 horizon-client-lib server_packs::download::tests::a_wrong_hash_a_dead_url_and_a_large_pack_fail lib daily network
 horizon-client-lib server_packs::download::tests::the_queue_logs_each_download lib daily network
-horizon-client-lib server_perf::tests::sampled::a_sampled_capture_reads_back_with_the_entity_shares_of_the_work lib daily slow
 horizon-client-lib structure_blocks::tests::declared_structure_entities_keep_template_payload_not_template_type lib daily child-process
 horizon-client-lib telemetry::tests::benchmark_reports_need_their_own_consent_and_go_dated_to_the_day lib daily child-process
 horizon-client-lib ticket_levels::tests::grid_matches_the_map lib daily slow

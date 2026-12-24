@@ -64,6 +64,8 @@ READERS = {
         "tests/fixtures/translation_text_rules.json", "tools/lang_unicode_tables.json",
         "tools/lang_unformattable.json",
     ],
+    # client_perf tests read the English language strings for capture-reason localization.
+    "horizon-client-perf": ["crates/horizon-client/assets/horizon/lang/en_us.json"],
     # The world's shaders include the HDR look from its pack, and the look pack's tests load the pack.
     "horizon-client-render": [
         "crates/horizon-client/assets/horizon/lang", "crates/horizon-client/assets/horizon/textures/gui",

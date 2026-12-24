@@ -75,6 +75,7 @@ pub(super) fn merge_tag(
             values.push(removal);
         }
     }
+    let own = values.len();
     for layer in layers {
         for v in layer.values {
             values.push(v.clone());
@@ -97,8 +98,15 @@ pub(super) fn merge_tag(
     if replaced {
         doc.set("replace", J::Bool(true));
     }
+    if text.is_some() {
+        doc.set(VANILLA_ENTRIES, J::Num(own.into()));
+    }
     Ok(serde_json::to_string_pretty(&doc)?)
 }
+
+/// How many of a merged tag's first `values` are vanilla's own, in a file with any: what a missing
+/// one of them means differs from a mod's.
+pub const VANILLA_ENTRIES: &str = "horizon:vanilla_entries";
 
 /// What the mods do to one tag file, in load order (a data pack's
 /// TagLoader): each adds its values, and one that replaces the tag first
@@ -272,7 +280,16 @@ pub fn build_with_conditions(
                     ));
                     continue;
                 }
-                // A terrain file that is not JSON is reported below.
+                // A broken file never stops the world its mod is in. A terrain file or tag that
+                // is not JSON is reported below.
+                if !is_tag
+                    && (!terrain || carver.is_some())
+                    && let Err(e) = serde_json::from_slice::<serde::de::IgnoredAny>(&bytes)
+                {
+                    warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                    left_out_carvers.extend(carver.map(|(_, id)| id));
+                    continue;
+                }
                 let conditional = terrain
                     && serde_json::from_slice::<J>(&bytes)
                         .is_ok_and(|doc| doc.get("neoforge:conditions").is_some());
@@ -289,10 +306,16 @@ pub fn build_with_conditions(
                     }
                 }
                 if is_tag {
-                    let doc: J =
-                        serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+                    let doc: J = match serde_json::from_slice(&bytes) {
+                        Ok(doc) => doc,
+                        Err(e) => {
+                            warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                            continue;
+                        }
+                    };
                     let Some(J::Arr(values)) = doc.get("values") else {
-                        return Err(format!("{}: {file}: no values", m.id).into());
+                        warnings.push(format!("mod {}: {file}: left out: no values", m.id));
+                        continue;
                     };
                     let replace = doc.get("replace") == Some(&J::Bool(true));
                     let ns = file.split('/').nth(1).unwrap_or_default();

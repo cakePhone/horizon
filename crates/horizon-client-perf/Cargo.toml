@@ -1,0 +1,30 @@
+[package]
+name = "horizon-client-perf"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Performance captures, network transfer, overlay, profiler pie chart, and server health recording below horizon-client-lib"
+
+[dependencies]
+# `disk_mb` in server_perf/system.rs: usable disk space, without unsafe code on Windows.
+fs4 = { version = "1.1.0", default-features = false, features = ["sync"] }
+horizon-bench = { path = "../horizon-bench" }
+horizon-client-core = { path = "../horizon-client-core" }
+horizon-client-render = { path = "../horizon-client-render", default-features = false }
+horizon-hooks = { path = "../horizon-hooks" }
+horizon-perf-format = { path = "../horizon-perf-format" }
+horizon-protocol = { path = "../horizon-protocol" }
+horizon-threads = { path = "../horizon-threads" }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1.0.151", features = ["raw_value"] }
+tempfile = "3"
+
+[dev-dependencies]
+# Reads back the captures the client_perf and server_perf tests write.
+horizon-perf = { path = "../horizon-perf" }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "metal", "wgsl", "naga-ir"] }
+
+[lints]
+workspace = true

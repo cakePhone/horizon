@@ -122,9 +122,10 @@ impl Launcher {
         } else {
             detail.into_any_element()
         };
-        // Adding an account is the mockup's white button; signing one in again, the code and
-        // the waiting keep their own buttons.
-        let button: Option<AnyElement> = if configured && idle && self.sign_in_target.is_none() {
+        // Adding an account is the mockup's white button; signing one in again, the code,
+        // the waiting and a needed restart keep their own buttons.
+        let adds = idle && self.sign_in_target.is_none() && !self.sign_in_needs_restart();
+        let button: Option<AnyElement> = if configured && adds {
             Some(
                 keyboard(
                     div()

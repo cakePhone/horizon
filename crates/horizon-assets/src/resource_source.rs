@@ -109,6 +109,9 @@ impl Resource {
     pub fn bytes(bytes: Vec<u8>) -> Self {
         Self(ResourceStorage::Bytes(bytes.into()), None)
     }
+    pub fn owner(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
     /// The same file, of the same mod, with other contents.
     pub fn with_bytes(&self, bytes: Vec<u8>) -> Self {
         Self(ResourceStorage::Bytes(bytes.into()), self.1.clone())

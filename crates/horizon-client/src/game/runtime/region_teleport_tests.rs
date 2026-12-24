@@ -3896,14 +3896,10 @@ fn a_ridden_portal_walk(ride: Ride) -> [usize; 2] {
         }
     }
     ticks(&mut game, "the portal built", 20);
-    // The vehicle (and the pig on it) beside Alpha, outside the portal (in the pool, when there is one): Alpha
-    // sits on it, and it is moved into the portal with them.
+    // The vehicle (and the pig on it) beside Alpha, a good way from the portal: Alpha sits on it, and it is moved into
+    // the portal with them. Not in the pool: an empty boat there drifts through the portal by itself.
     let (cx, cz) = (f64::from(x) + 0.5, f64::from(z) + 0.5);
-    let (px, py, pz) = if water {
-        (cx, at[1], cz - 1.0)
-    } else {
-        (at[0] - 2.5, at[1], at[2])
-    };
+    let (px, py, pz) = (at[0] - 2.5, at[1], at[2]);
     let selector = format!("@e[type={vehicle},limit=1]");
     let passengers = if pig {
         " {Passengers:[{id:\"minecraft:pig\",NoAI:1b,CustomName:\"ridden pig\"}]}"

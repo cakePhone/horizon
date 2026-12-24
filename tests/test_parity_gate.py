@@ -3,7 +3,6 @@ import contextlib
 import copy
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +14,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests.environment import patched_environment
 from tools import parity, parity_gate as gate, release_train as train
 
 SHA, OTHER = "a" * 40, "b" * 40
@@ -101,7 +101,7 @@ class World:
                 mock.patch.object(gate, "download", lambda artifact: zipped(self.record)), \
                 mock.patch.object(gate, "tree_harnesses", lambda sha: self.tree), \
                 mock.patch.object(train, "run", self.command), \
-                mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", "GITHUB_STEP_SUMMARY": ""}):
+                patched_environment(GITHUB_ACTIONS="", GITHUB_STEP_SUMMARY=""):
             yield
 
 
@@ -204,7 +204,7 @@ class ParityGateTests(unittest.TestCase):
             summary = Path(folder) / "summary"
             for take in (lambda: gate.passed(SHA), gate.newest_green):
                 summary.write_text("")
-                with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}), \
+                with patched_environment(GITHUB_STEP_SUMMARY=str(summary)), \
                         contextlib.redirect_stderr(io.StringIO()) as said:
                     self.assertTrue(take())
                 for text in (said.getvalue(), summary.read_text()):

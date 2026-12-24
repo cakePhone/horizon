@@ -187,13 +187,17 @@ pub(in crate::game) struct CommandExtras {
     /// The `CommandResultCallback` results of the outermost source, when a
     /// harness records them.
     pub results: Option<Vec<(bool, i32)>>,
+    /// Puts the acting player's own `/msg` and `/teammsg` lines into `chat_capture` instead of sending them. Only
+    /// the command harness sets this, to record what vanilla's oracle records; a real player must get them as chat
+    /// packets, or they lose their chat type (a pack's decoration, "Only Show Secure Chat", the chat visibility).
+    pub record_own_chat: bool,
     /// How many of `adv.announced` a command's own `broadcastChanges` had
     /// made: the harness records those with the command, and leaves what
     /// `run_command`'s check after it earns for the next tick, as vanilla
     /// does for a command that calls no `broadcastChanges` (`/loot give`).
     pub broadcast_announced: usize,
     /// The running `/pregen` task.
-    pub pregen: Option<super::pregen::PregenTask>,
+    pub pregen: Option<super::pregen::PregenState>,
 }
 
 fn num(n: impl std::fmt::Display) -> Text {

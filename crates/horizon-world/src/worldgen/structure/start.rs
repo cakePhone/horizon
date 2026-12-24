@@ -161,6 +161,8 @@ enum Placement {
     /// being the chunk of the NoiseSpawnFinder position). The type has no
     /// salt, frequency reduction or exclusion zone: the chunk alone decides.
     DimensionOrigin,
+    /// A placement type a mod registered.
+    Mod(super::mod_placements::Placed),
     Unsupported,
 }
 /// Concentric ring chunk positions by structure set name.
@@ -547,7 +549,10 @@ impl StructureRegistry {
                     count: p["count"].as_i64().unwrap_or(0) as i32,
                     preferred: biome_set(&p["preferred_biomes"])?,
                 },
-                _ => Placement::Unsupported,
+                id => match super::mod_placements::Placed::decode(id, p)? {
+                    Some(placed) => Placement::Mod(placed),
+                    None => Placement::Unsupported,
+                },
             };
             let mut structures = Vec::new();
             for entry in v["structures"].as_array().into_iter().flatten() {
@@ -678,6 +683,32 @@ impl StructureRegistry {
                         .is_some_and(|a| a.sets.iter().any(|name| is_ring(name)))
             })
             .then(|| self.zone_reach())
+    }
+
+    /// Ask the mod placements among `possible_sets` for their chunks, once, before any chunk is
+    /// decided. A registry without one asks nothing.
+    pub(in crate::worldgen) fn list_mod_placements(
+        &self,
+        possible_sets: &[usize],
+        seed: i64,
+        biomes: &mut super::mod_placements::BiomeAt<'_>,
+    ) {
+        for &i in possible_sets {
+            let set = &self.sets[i];
+            if let Placement::Mod(placed) = &set.placement {
+                placed.list(set.placed(seed), biomes);
+            }
+        }
+    }
+    /// The start chunks a set lists rather than works out per chunk: the rings', a mod's.
+    pub(in crate::worldgen) fn listed_chunks<'a>(
+        set: &'a StructureSet,
+        rings: &'a Rings,
+    ) -> Option<&'a [ChunkPos]> {
+        match &set.placement {
+            Placement::Mod(placed) => placed.listed(),
+            _ => rings.get(&set.name).map(Vec::as_slice),
+        }
     }
 
     /// How far from a chunk, in chunks, deciding its starts can look at
@@ -824,7 +855,7 @@ impl StructureRegistry {
         if matches!(set.placement, Placement::DimensionOrigin) {
             return x == self.origin.x && z == self.origin.z;
         }
-        let placed = match set.placement {
+        let placed = match &set.placement {
             Placement::DimensionOrigin => unreachable!("handled above"),
             // `RandomSpreadStructurePlacement.isPlacementChunk` uses the
             // same cell candidate as locate, including for recursive exclusions.
@@ -836,6 +867,7 @@ impl StructureRegistry {
             Placement::ConcentricRings { .. } => rings
                 .get(&set.name)
                 .is_some_and(|r| r.contains(&ChunkPos::new(x, z))),
+            Placement::Mod(placed) => placed.holds(set.placed(seed), ChunkPos::new(x, z)),
             Placement::Unsupported => false,
         };
         placed && self.candidate_allows_start(set, seed, x, z, rings, zones)
@@ -923,6 +955,7 @@ impl StructureRegistry {
         // the scan in `(x, z)` order). Preserve strict ascending `(x, z)`
         // evaluation order whenever `candidate_allows_start` can recurse.
         let can_recurse = zones && (other.exclusion.is_some() || other.avoid.is_some());
+        let listed = Self::listed_chunks(other, rings);
         match other.placement {
             Placement::DimensionOrigin => {
                 (min_x..=max_x).contains(&self.origin.x) && (min_z..=max_z).contains(&self.origin.z)
@@ -988,7 +1021,7 @@ impl StructureRegistry {
                 }
                 false
             }
-            Placement::ConcentricRings { .. } => rings.get(&other.name).is_some_and(|list| {
+            _ if listed.is_some() => listed.is_some_and(|list| {
                 if can_recurse {
                     let mut candidates: Vec<(i32, i32)> = list
                         .iter()
@@ -1010,7 +1043,7 @@ impl StructureRegistry {
                     })
                 }
             }),
-            Placement::Unsupported => false,
+            Placement::ConcentricRings { .. } | Placement::Unsupported => false,
             _ => (min_x..=max_x).any(|tx| {
                 (min_z..=max_z).any(|tz| self.structure_chunk(other, seed, tx, tz, rings, zones))
             }),
@@ -1024,6 +1057,18 @@ impl StructureSet {
             Placement::RandomSpread { spacing, .. } => Some(spacing),
             _ => None,
         }
+    }
+    /// The set as a mod's placement type sees it.
+    fn placed(&self, seed: i64) -> super::mod_placements::PlacedSet<'_> {
+        super::mod_placements::PlacedSet {
+            name: &self.name,
+            seed,
+            salt: self.salt,
+        }
+    }
+    /// Whether a mod's placement type decides the set's chunks.
+    pub(in crate::worldgen) fn is_mod_placed(&self) -> bool {
+        matches!(self.placement, Placement::Mod(_))
     }
     /// StructurePlacement.getLocatePos: the chunk's corner at y 0, moved by
     /// the set's `locate_offset`.
@@ -2224,6 +2269,9 @@ fn influence_box(minimum: [i32; 3], maximum: [i32; 3]) -> BoundingBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worldgen::structure::mod_placements::{
+        BiomeAt, ModPlacement, ModPlacementType, Placed, PlacedSet,
+    };
     use serde_json::json;
 
     /// A start across an aliased edge shapes the terrain as the same start at the stored side:
@@ -2694,6 +2742,182 @@ mod tests {
         assert!(avoid.near(ChunkPos::new(1, -1), |q| {
             BiomeId(if q == [18, 30, 10] { 2 } else { 0 })
         }));
+    }
+
+    /// `{"every": n}`: the chunks whose x and z divide by n, or with `"listed"` those of them
+    /// within 2n of the origin, listed. Lists nothing where the origin's biome is unknown.
+    struct Grid;
+    struct GridPlacement {
+        every: i32,
+        listed: bool,
+    }
+    impl ModPlacementType for Grid {
+        fn decode(&self, json: &str) -> Result<Arc<dyn ModPlacement>, String> {
+            let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+            for shared in v.as_object().unwrap().keys() {
+                assert!(["every", "listed"].contains(&shared.as_str()), "{shared}");
+            }
+            Ok(Arc::new(GridPlacement {
+                every: v["every"].as_i64().ok_or("no every")? as i32,
+                listed: v["listed"].as_bool().unwrap_or(false),
+            }))
+        }
+    }
+    impl ModPlacement for GridPlacement {
+        fn chunks(&self, set: PlacedSet<'_>, biomes: &mut BiomeAt<'_>) -> Option<Vec<ChunkPos>> {
+            assert_eq!((set.seed, set.salt), (77, 5));
+            if !self.listed {
+                return None;
+            }
+            if biomes([0, 0, 0]).is_none() {
+                return Some(Vec::new());
+            }
+            let line = [-2, -1, 0, 1, 2].map(|n| n * self.every);
+            Some(
+                line.iter()
+                    .flat_map(|&x| line.map(|z| ChunkPos::new(x, z)))
+                    .collect(),
+            )
+        }
+        fn is_placement_chunk(&self, _: PlacedSet<'_>, chunk: ChunkPos) -> bool {
+            !self.listed && chunk.x % self.every == 0 && chunk.z % self.every == 0
+        }
+    }
+    fn grid(name: &str, placement: Value) -> StructureSet {
+        let base = json!({"structures": [], "placement": {"type": "minecraft:dimension_origin",
+            "salt": placement["salt"], "frequency": placement["frequency"],
+            "exclusion_zone": placement["exclusion_zone"]}});
+        let mut set = registry(&[], &[(name, base)]).sets.remove(0);
+        if placement["exclusion_zone"].is_null() {
+            set.exclusion = None;
+        }
+        set.placement = Placement::Mod(Placed::decode_as(&Grid, "test:grid", &placement).unwrap());
+        set
+    }
+
+    /// A mod's placement names the chunks, by list or one by one; the set's frequency and
+    /// exclusion zones still take chunks away, its own and those of sets that avoid it.
+    #[test]
+    fn a_mod_placement_names_chunks_and_keeps_the_sets_own_rules() {
+        let mut r = registry(&[], &[]);
+        r.sets = vec![
+            grid("t:asked", json!({"every": 8, "salt": 5})),
+            grid("t:listed", json!({"every": 8, "listed": true, "salt": 5})),
+            grid("t:never", json!({"every": 8, "salt": 5, "frequency": 0.0})),
+            grid(
+                "t:avoids",
+                json!({"every": 1, "salt": 5,
+                    "exclusion_zone": {"other_set": "t:listed", "chunk_count": 2}}),
+            ),
+        ];
+        let rings = Rings::new();
+        let at = |r: &StructureRegistry, set: usize, x, z| {
+            r.is_structure_chunk(&r.sets[set], 77, x, z, &rings)
+        };
+        // Before the lists, as a set the dimension can't generate stays.
+        assert!(at(&r, 0, 8, 8) && !at(&r, 0, 8, 1) && !at(&r, 1, 8, 8));
+        r.list_mod_placements(&[0, 1, 2, 3], 77, &mut |_| Some("minecraft:plains".into()));
+
+        assert!(at(&r, 0, 8, -16) && at(&r, 0, 800, 0) && !at(&r, 0, 8, 1));
+        assert!(at(&r, 1, 8, -16) && !at(&r, 1, 800, 0) && !at(&r, 1, 8, 1));
+        assert!(!at(&r, 2, 8, 8));
+        // Within 2 chunks of a listed start, and just past it.
+        assert!(!at(&r, 3, 10, 10) && !at(&r, 3, 8, 8));
+        assert!(at(&r, 3, 11, 8) && at(&r, 3, 19, 8));
+        assert_eq!(
+            StructureRegistry::listed_chunks(&r.sets[1], &rings).map(<[_]>::len),
+            Some(25)
+        );
+        assert!(StructureRegistry::listed_chunks(&r.sets[0], &rings).is_none());
+
+        // Asked once: a later answer about the biomes doesn't change the list.
+        r.list_mod_placements(&[1], 77, &mut |_| None);
+        assert!(at(&r, 1, 8, 8));
+    }
+
+    /// A set the dimension can't generate is not asked for its list, but another set's exclusion
+    /// zone still finds the chunks it decides one by one, as it finds a random spread's.
+    #[test]
+    fn an_exclusion_zone_finds_a_mod_set_the_dimension_cannot_generate() {
+        let mut r = registry(&[], &[]);
+        r.sets = vec![
+            grid("t:elsewhere", json!({"every": 8, "salt": 5})),
+            grid(
+                "t:avoids",
+                json!({"every": 1, "salt": 5,
+                    "exclusion_zone": {"other_set": "t:elsewhere", "chunk_count": 2}}),
+            ),
+        ];
+        r.list_mod_placements(&[1], 77, &mut |_| Some("minecraft:plains".into()));
+        let rings = Rings::new();
+        let at = |x, z| r.is_structure_chunk(&r.sets[1], 77, x, z, &rings);
+        assert!(!at(10, 10) && !at(8, 8));
+        assert!(at(11, 8));
+
+        // One that only lists its chunks has none there, as a set of rings has none.
+        r.sets[0] = grid(
+            "t:elsewhere",
+            json!({"every": 8, "listed": true, "salt": 5}),
+        );
+        assert!(r.is_structure_chunk(&r.sets[1], 77, 8, 8, &rings));
+        r.list_mod_placements(&[0], 77, &mut |_| Some("minecraft:plains".into()));
+        assert!(!r.is_structure_chunk(&r.sets[1], 77, 8, 8, &rings));
+    }
+
+    /// Lists this many chunks.
+    struct Many(i32);
+    impl ModPlacement for Many {
+        fn chunks(&self, _: PlacedSet<'_>, _: &mut BiomeAt<'_>) -> Option<Vec<ChunkPos>> {
+            Some((0..self.0).map(|x| ChunkPos::new(x, 0)).collect())
+        }
+        fn is_placement_chunk(&self, _: PlacedSet<'_>, _: ChunkPos) -> bool {
+            unreachable!("it listed its chunks")
+        }
+    }
+    impl ModPlacementType for Many {
+        fn decode(&self, _: &str) -> Result<Arc<dyn ModPlacement>, String> {
+            Ok(Arc::new(Many(self.0)))
+        }
+    }
+    fn list_many(count: i32) -> StructureRegistry {
+        let mut r = registry(&[], &[]);
+        let mut set = grid("t:many", json!({"every": 1, "salt": 5}));
+        set.placement =
+            Placement::Mod(Placed::decode_as(&Many(count), "test:many", &json!({})).unwrap());
+        r.sets = vec![set];
+        r.list_mod_placements(&[0], 77, &mut |_| None);
+        r
+    }
+
+    #[test]
+    fn a_mod_placement_lists_as_many_chunks_as_rings_may_have() {
+        let r = list_many(4095);
+        let rings = Rings::new();
+        let listed = StructureRegistry::listed_chunks(&r.sets[0], &rings).unwrap();
+        assert_eq!((listed.len(), listed[7]), (4095, ChunkPos::new(7, 0)));
+        assert!(r.is_structure_chunk(&r.sets[0], 77, 4094, 0, &rings));
+        assert!(!r.is_structure_chunk(&r.sets[0], 77, 4095, 0, &rings));
+    }
+
+    #[test]
+    #[should_panic(expected = "test:many listed 4096 chunks for t:many, more than 4095")]
+    fn a_mod_placement_that_lists_more_is_refused_by_name() {
+        list_many(4096);
+    }
+
+    /// A config the type refuses refuses the set, naming the type; an unknown type places nothing.
+    #[test]
+    fn a_mod_placements_bad_config_refuses_the_set() {
+        let refused = Placed::decode_as(&Grid, "test:grid", &json!({"salt": 5})).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("structure placement type test:grid: no every"),
+            "{refused}"
+        );
+        assert!(Placed::decode("test:absent", &json!({})).unwrap().is_none());
+        let r = try_registry(json!({"type": "test:absent", "salt": 1})).unwrap();
+        assert!(!r.is_structure_chunk(&r.sets[0], 1, 0, 0, &Rings::new()));
     }
 
     #[test]

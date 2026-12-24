@@ -616,6 +616,8 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     ) {
         let b = self.b;
         if !b.data(destroyed).is(Class::Ice)
+            // `BrittleIceBlock.meltsInto` is air.
+            || b.data(destroyed).is(Class::BrittleIce)
             || prevents_melting
             || self.level.dimension_type().water_evaporates
         {

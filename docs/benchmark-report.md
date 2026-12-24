@@ -103,7 +103,8 @@ confidence interval of the mean, Student's t, null when `n` is 1). The unit is t
 | `gpu_pass.<phase>.<pass>_ms` | GPU time of one of the game's render passes (`world`, `world_after_culling`, `occlusion_test`, `hud`...), the median of the last 15 timed frames in the 2 s before the flight, at its start; the flight itself is not timed per pass. In an A/B run the phases are `ab_a` and `ab_b`: each arm's passes, timed once after the blocks. Not on Metal, where passes overlap |
 | `shader_pass.<phase>.<pass>_ms` | the same for each pass of the shader pack that runs (its sky, shadow map, post passes and tone map, by the names F3 shows: a stage's `name`, else its file's, and `Tonemap` for the tone map with or without a `[tonemap]`; lowercased, other characters as `_`, as `gpu_pass`'s) |
 | `power.package_w`, `power.battery_drain_pct` | power draw, battery used per hour (laptops; planned) |
-| `thermal.cpu_c`, `thermal.throttled_pct` | temperature, share of the run spent throttled (planned) |
+| `thermal.throttled_pct` | share of the run in which macOS held the CPU below full speed to cool it (`pmset`'s `CPU_Speed_Limit`, asked every 30 s, so a coarse figure on a short run). Horizon only; missing where the system doesn't say: Windows, Linux and Macs that report no limit. Kept in the saved report only: automatic uploads leave it out. Compare runs only when it is 0 or missing in both |
+| `thermal.cpu_c` | temperature (planned) |
 | `launcher.start_ms` | launcher process start to its first frame (a session) |
 | `launcher.cold_start_ms`, `launcher.warm_start_ms` | the same in `horizon-launcher benchmark`: its first start, then the others |
 | `launcher.rss_mb`, `launcher.cpu_idle_pct` | launcher resident memory (sampled; `max` is the peak), CPU used while idle |

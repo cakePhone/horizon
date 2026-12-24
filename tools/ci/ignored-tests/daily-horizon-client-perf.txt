@@ -1,0 +1,7 @@
+# Daily ignored tests moved out of horizon-client-lib with horizon-client-perf.
+# All five rows run in the `daily-rows` leg.
+horizon-client-perf client_perf::tests::health_samples_carry_the_process_gauges_and_this_seconds_counts lib daily slow
+horizon-client-perf client_perf::tests::sampled::each_side_samples_its_own_thread_and_side_client_selects_the_render_thread lib daily slow
+horizon-client-perf client_perf::tests::sampled::the_render_thread_samples_count_the_frames_the_run_made lib daily slow
+horizon-client-perf client_perf::tests::status_grows_with_the_capture lib daily slow
+horizon-client-perf server_perf::tests::sampled::a_sampled_capture_reads_back_with_the_entity_shares_of_the_work lib daily slow

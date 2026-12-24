@@ -64,10 +64,7 @@ pub(crate) fn command(
         }
         cmd.envs(env);
         // Still play, offline, and say why.
-        found.notice = match offline {
-            Some(e) => Some(format!("Playing offline: {e}")),
-            None => account::take_unsaved(),
-        };
+        found.notice = offline.map(|e| format!("Playing offline: {e}"));
     } else {
         horizon_launcher::developer_offline::require_capability(&tag)?;
         horizon_launcher::developer_offline::mark(&mut cmd);

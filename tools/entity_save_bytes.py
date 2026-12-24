@@ -26,9 +26,13 @@ except ImportError:
 OVERWORLD = 'minecraft:overworld'
 
 
-def _storage_exists(path):
+def _validate_storage_link(path):
     if path.is_symlink() and not path.is_dir():
         raise ValueError(f'{path}: invalid directory link')
+
+
+def _storage_exists(path):
+    _validate_storage_link(path)
     return path.exists()
 
 
@@ -38,7 +42,9 @@ def _dimension_folders(root, parts=()):
     with os.scandir(root) as entries:
         for entry in entries:
             if len(parts) >= 2 and entry.name == 'entities':
-                yield f'{parts[0]}:{"/".join(parts[1:])}', Path(entry.path)
+                folder = Path(entry.path)
+                _validate_storage_link(folder)
+                yield f'{parts[0]}:{"/".join(parts[1:])}', folder
             elif entry.is_symlink():
                 if not entry.is_file():
                     raise ValueError(f'{entry.path}: linked dimension storage is unsupported')

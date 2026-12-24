@@ -1958,18 +1958,13 @@ fn bool_field(map: &mut horizon_core::nbt::Compound, name: &str, default: Option
         map.insert(JavaString::from(name), Tag::Byte(i8::from(b)));
     }
 }
-/// A sound field equal to the codec's default holder saves nothing; any
-/// other sound reference saves namespaced, as `Identifier.CODEC` writes it.
-fn sound_field(map: &mut horizon_core::nbt::Compound, name: &str, default_id: &str) {
-    let Some(Tag::String(id)) = map.get(&JavaString::from(name)).cloned() else {
+/// Component sound overrides save as optional holders, with a namespaced reference.
+fn sound_field(map: &mut horizon_core::nbt::Compound, name: &str) {
+    let Some(Tag::String(id)) = map.get_mut(&JavaString::from(name)) else {
         return;
     };
     let named = horizon_world::datafix::dynamic::namespaced(&id.to_string_lossy());
-    if named == default_id {
-        map.remove(&JavaString::from(name));
-    } else {
-        map.insert(JavaString::from(name), Tag::String(named.as_str().into()));
-    }
+    *id = named.as_str().into();
 }
 /// `HolderSetCodec`: a tag reference or a single reference is the bare
 /// string; several references are the list.
@@ -2229,8 +2224,8 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     bool_field(&mut map, "can_always_eat", Some(false));
                 }
                 "minecraft:equippable" => {
-                    sound_field(&mut map, "equip_sound", "minecraft:item.armor.equip_generic");
-                    sound_field(&mut map, "shearing_sound", "minecraft:item.shears.snip");
+                    sound_field(&mut map, "equip_sound");
+                    sound_field(&mut map, "shearing_sound");
                     holder_field(&mut map, "allowed_entities");
                     bool_field(&mut map, "dispensable", Some(true));
                     bool_field(&mut map, "swappable", Some(true));
@@ -2243,7 +2238,7 @@ pub fn canonical_component_value(key: &str, value: &Tag) -> Tag {
                     if matches!(map.get(&JavaString::from("animation")), Some(Tag::String(a)) if a.to_string_lossy() == "eat") {
                         map.remove(&JavaString::from("animation"));
                     }
-                    sound_field(&mut map, "sound", "minecraft:entity.generic.eat");
+                    sound_field(&mut map, "sound");
                     bool_field(&mut map, "has_consume_particles", Some(true));
                     canon_consume_effects(&mut map, "on_consume_effects");
                     if matches!(map.get(&JavaString::from("on_consume_effects")), Some(Tag::List(e)) if e.is_empty()) {
@@ -5322,6 +5317,13 @@ mod tests {
         ]);
         let stack = crate::item_nbt::item_from_nbt(&tag).unwrap();
         let saved = crate::item_nbt::item_to_nbt(&stack);
+        assert_eq!(
+            saved
+                .get("components")
+                .and_then(|components| components.get("minecraft:consumable"))
+                .and_then(|consumable| consumable.get("sound")),
+            Some(&Tag::String("minecraft:entity.generic.eat".into()))
+        );
         let reloaded = crate::item_nbt::item_from_nbt(&saved).unwrap();
         assert!(stack.matches_saved(&reloaded));
     }

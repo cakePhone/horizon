@@ -514,6 +514,85 @@ fn hooks_whose_events_grew_keep_the_hashes_of_the_published_sdk() {
     }
 }
 
+/// `neighbor_changed` got a host that writes in revision 3. A mod built before is lent the one it
+/// knows, which reads the level, though its SDK had the writing calls for other hooks.
+#[test]
+fn an_older_mod_cannot_write_blocks_in_neighbor_changed() {
+    #[derive(Default)]
+    struct Level {
+        asked: std::cell::Cell<bool>,
+        removed: bool,
+    }
+    impl mod_api::LevelHost for Level {}
+    impl mod_api::LevelRandomHost for Level {}
+    impl mod_api::LevelTicksHost for Level {
+        fn has_neighbor_signal(&self, _: [i32; 3]) -> bool {
+            self.asked.set(true);
+            false
+        }
+    }
+    impl mod_api::LevelWriteHost for Level {
+        fn remove_block(&mut self, _: [i32; 3], _: bool) -> bool {
+            self.removed = true;
+            true
+        }
+    }
+    crate::test_stack::on_guest_stack(|| {
+        let imports = [
+            import(("LevelTicksHost", "has_neighbor_signal")),
+            import(("LevelWriteHost", "remove_block")),
+        ];
+        let calls = [
+            crate::calls::key(imports[0]),
+            crate::calls::key(imports[1]),
+            "BlockPart::neighbor_changed",
+            "BlockPart::block_subscribed",
+        ];
+        // It asks for the signal at 0, 0, 0, then removes the block there.
+        let body = "i32.const 1024 i32.const 12 i32.const 2048 i32.const 8 call $call0 drop \
+                    i32.const 1024 i32.const 13 i32.const 2048 i32.const 8 call $call1 drop \
+                    i64.const 0";
+        let theirs = horizon_mod_package::manifest::WASM_COMPATIBLE_CORES[0].compiled;
+        mod_api::__private::resolve_block_keys(["minecraft:stone"], |_| {
+            let empty = std::collections::BTreeMap::new();
+            horizon_mod_runtime::block_definitions::BlockDefinition::new(&[&empty], 0)
+                .map_err(|error| format!("{error:?}"))
+        })
+        .unwrap();
+        let told = |revision| {
+            let table: Vec<_> = mod_api::wire::layouts_of(revision, || {
+                (mod_api::call_layouts_before_codecs().into_iter())
+                    .filter(|(call, ..)| calls.contains(call))
+                    .map(|(call, hash, export)| (call.to_owned(), hash, export))
+                    .collect()
+            });
+            assert_eq!(table.len(), calls.len());
+            let bytes = member_of(theirs, &imports, &table, body);
+            let module = load(&[("test", &bytes)]).unwrap().remove(0);
+            let part = WasmHandler {
+                module: module.downgrade(),
+                index: Id(1),
+            };
+            let block = mod_api::__private::block_key("minecraft:stone").unwrap();
+            let mut level = Level::default();
+            mod_api::BlockPart::neighbor_changed_v2(
+                &part,
+                &mut level,
+                &mut mod_api::NeighborChangedV2Event {
+                    dimension: mod_api::LevelDimension::Overworld,
+                    pos: mod_api::BlockPos::new(0, 0, 0),
+                    state: mod_api::BlockStateRecord::new(block, 0).into(),
+                    changed: block,
+                    moved: false,
+                },
+            );
+            (level.asked.get(), level.removed)
+        };
+        assert_eq!(told(2), (true, false));
+        assert_eq!(told(3), (true, true));
+    })
+}
+
 /// The generator's order of the access levels is what the phases allow.
 #[test]
 fn a_narrower_access_allows_no_phase_the_wider_one_does_not() {

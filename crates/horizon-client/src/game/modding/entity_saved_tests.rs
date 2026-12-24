@@ -166,7 +166,7 @@ fn an_entity_kept_out_of_the_saves_stays_out_after_a_change_of_level() {
         assert!(game.arrival_pending(kept_uuid));
         assert!(game.arrival_pending(transient_uuid));
 
-        game.save_portal_arrivals();
+        game.save_portal_arrivals(true);
         let journal = horizon_client::save::read_dat(
             &game
                 .world_root

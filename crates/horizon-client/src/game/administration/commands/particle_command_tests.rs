@@ -86,6 +86,23 @@ fn particle_options_carry_their_codec_data() {
     );
     assert_eq!(charge.ty, ParticleType::SculkCharge);
     assert_eq!(charge.scale, 0.5);
+    let current = drawn(
+        &mut game,
+        "particle minecraft:current_down{radius:0.75} 0.5 100.5 0.5 0 0 0 0 1",
+    );
+    assert_eq!(current.ty, ParticleType::CurrentDown);
+    assert_eq!(current.scale, 0.75);
+    let bubble = drawn(
+        &mut game,
+        "particle minecraft:bubble_column_up{pop_chance:0.5} 0.5 100.5 0.5 0 0 0 0 1",
+    );
+    assert_eq!(bubble.ty, ParticleType::BubbleColumnUp);
+    assert_eq!(bubble.scale, 0.5);
+    let bubble = drawn(
+        &mut game,
+        "particle minecraft:bubble_column_up 0.5 100.5 0.5 0 0 0 0 1",
+    );
+    assert_eq!(bubble.scale, 0.0);
     // VibrationParticleOption: its block destination and arrival ticks.
     let vibration = drawn(
         &mut game,

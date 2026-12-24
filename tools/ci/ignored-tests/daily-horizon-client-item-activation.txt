@@ -1,0 +1,2 @@
+# The item_activation hook test boots a client Game with prepared resources.
+horizon-client game::native_hooks::item_activation::tests::a_mod_changes_or_skips_the_item_activation lib daily resources

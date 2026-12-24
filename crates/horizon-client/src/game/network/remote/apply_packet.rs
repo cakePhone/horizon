@@ -44,6 +44,20 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::attachment_sync::CHANNEL => {
                 self.remote_attachment_sync(&p.data);
             }
+            // The local player's exhaustion, which vanilla's health packet omits.
+            C::CustomPayload(p) if p.channel == horizon_protocol::exhaustion_sync::CHANNEL => {
+                match horizon_protocol::exhaustion_sync::decode(&p.data) {
+                    Ok(exhaustion) => {
+                        if let Some(r) = self.remote.as_mut() {
+                            r.exhaustion = Some(exhaustion);
+                        }
+                        if let Some(player) = self.player.as_mut() {
+                            player.health.food.exhaustion = exhaustion;
+                        }
+                    }
+                    Err(e) => log::debug!("Horizon: a bad exhaustion sync: {e}"),
+                }
+            }
             // The exact head yaw of entities, where the vanilla rotation packets carry
             // a byte: applied as `RotateHead` applies its byte, but without the loss.
             C::CustomPayload(p) if p.channel == horizon_protocol::head_rotation_sync::CHANNEL => {
@@ -201,6 +215,7 @@ impl Game<'_> {
                     r.pending_keys.clear();
                     r.flash_on_set_health = false;
                     r.own_synced = Default::default();
+                    r.exhaustion = None;
                     // handleLogin makes a new ClientLevel: its predictions count from 0.
                     r.sequence = 0;
                     // handleLogin: the new LocalPlayer starts at tickCount 0.
@@ -223,6 +238,9 @@ impl Game<'_> {
                     r.show_death_screen = p.show_death_screen;
                     r.reduced_debug_info = p.reduced_debug_info;
                     r.do_limited_crafting = p.limited_crafting;
+                }
+                if let Some(player) = self.player.as_mut() {
+                    player.health.food.exhaustion = 0.0;
                 }
                 // handleLogin: a server that doesn't enforce secure chat warns once a connection.
                 self.insecure_chat
@@ -355,11 +373,15 @@ impl Game<'_> {
                 if let Some(r) = self.remote.as_mut() {
                     r.death_message = None;
                     r.health = (20.0, 20, 5.0);
+                    r.exhaustion = None;
                     r.own_synced = Default::default();
                     // handleRespawn: the new LocalPlayer is the camera and starts at tickCount 0.
                     r.camera = None;
                     self.spectated_camera_last.set(None);
                     r.own_tick_count = 0;
+                }
+                if let Some(player) = self.player.as_mut() {
+                    player.health.food.exhaustion = 0.0;
                 }
                 self.capture(true);
                 if let Some((old_id, uuid)) = old_player {

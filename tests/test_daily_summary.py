@@ -1,383 +1,204 @@
-"""The daily summary: one issue per failing test, and nothing written outside main."""
+"""The daily tests' one issue: what opens, changes and closes it, and what may stand in it."""
 import contextlib
+import datetime as dt
 import io
 import json
-import re
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools.ci import daily_summary as summary
-from tests.environment import patched_environment
+from tools.ci import daily_each, daily_summary as summary, ignored_tests
 
-COMMIT = "c" * 40
-LEGS = {leg: {"result": "success"} for leg in summary.LEGS}
-
-
-def job(name, conclusion="success", failed=()):
-    steps = [{"name": "Set up job", "conclusion": "success"}] + [{"name": step, "conclusion": "failure"} for step in failed]
-    return {"name": name, "conclusion": conclusion, "steps": steps}
+COMMIT, NEXT = "a" * 40, "b" * 40
+RUN = "https://github.com/horizon-rust/horizon/actions/runs/1"
+DAY = dt.datetime(2026, 12, 24, 4, 30, tzinfo=dt.timezone.utc)
+PANIC = "crates/horizon-client/src/game/mobs/fangs.rs:7:3"
 
 
-GREEN_JOBS = [job("shards / plan"), job("shards / ignored-tests-shards (horizon-world)"),
-              job("wasm-mods / fixture", "skipped"), job("wasm-mods / Guest stack / ubuntu-latest"),
-              job("fn-replace-check / route"), job("fn-replace-check / fn-replace-check"),
-              job("linkage / route"), job("linkage / linkage x86_64-unknown-linux-gnu"),
-              job("windows-runtime-leases / gate"), job("windows-runtime-leases / test", "skipped"),
-              job("windows-runtime-leases / runtime-leases"), job("windows-runtime-leases / launcher-processes")]
-# Every other shard of the daily matrix, green (the summary expects each by name: summary.expected_shards).
-GREEN_JOBS += [job(name) for name in summary.expected_shards() if name != "shards / ignored-tests-shards (horizon-world)"]
+def failure(test, panic=PANIC, ended=None):
+    return {"test": test, "panic": panic, "ended": ended}
 
 
-def shard_report(problems=(), passed=(), incomplete=()):
-    return {"shards": ["horizon-world"], "problems": list(problems), "passed": list(passed),
-            "incomplete": list(incomplete)}
+EXPECTED = {"horizon-client#1of2": {"a::b", "a::c", "a::d"}, "horizon-client#2of2": {"b::a", "b::b"}}
+GUEST = ignored_tests.Row("horizon-client", "a::guest", "lib", "daily", "tools/ci/ignored-tests/topic.txt")._replace(
+    reason="wasm-fixture")
+SKIPS = {"horizon-client#1of2": {"a::guest": GUEST}, "horizon-client#2of2": {}}
 
 
-def failure(test, panic="crates/horizon-world/src/lib.rs:7:3", kind="failed", package="horizon-world"):
-    return {"package": package, "test": test, "kind": kind, "panic": panic, "policy": None}
+def leg(number, count=2, **fields):
+    """A leg's report: every test of the leg ran, those not in `fields` passed."""
+    tests = sorted(EXPECTED.get(f"horizon-client#{number}of{count}", {"x::y"}))
+    red = len(fields.get("failed", [])) + len(fields.get("passes_now", []))
+    gone = [item["test"] for item in fields.get("gone", [])]
+    ran = [test for test in tests if test not in gone]
+    return {"shard": f"horizon-client#{number}of{count}", "tests": len(tests), "complete": True, "failed": [],
+            "passes_now": [], "gone": [], "not_run": 0, "known": 0, "passed": len(ran) - red, "ran": ran,
+            "unsteady": [], "skipped": ["a::guest"] if number == 1 and "a::guest" not in gone else [], **fields}
 
 
-class Api:
-    """GitHub's REST API as the summary sees it: listings by page, and every write recorded."""
-
-    def __init__(self, jobs, issues=(), fail_on=None, comments=None, runs=None):
-        self.jobs, self.issues, self.fail_on, self.writes = jobs, list(issues), fail_on, []
-        self.comments = comments if comments is not None else {}
-        self.runs = runs or {}
-
-    def __call__(self, method, path, body=None):
-        if self.fail_on and self.fail_on in path:
-            raise SystemExit("::error::GitHub refused GET: HTTP 403 (rate limit exhausted)")
-        if method != "GET":
-            self.writes.append((method, path, body))
-            if path.endswith("/comments"):
-                self.comments.setdefault(int(path.split("/")[1]), []).append(body["body"])
-            elif path == "issues":
-                self.issues.append({"number": 1000 + len(self.issues), "title": body["title"], "body": body["body"]})
-            return {}
-        if re.fullmatch(r"issues/\d+", path):
-            number = int(path.split("/")[1])
-            return {"body": None, **next(issue for issue in self.issues if issue["number"] == number)}
-        if "workflows/daily.yml/runs" in path:
-            return {"workflow_runs": list(self.runs.values())} if path.endswith("page=1") else {"workflow_runs": []}
-        if re.search(r"actions/runs/(\d+)/jobs", path) and "/runs/77/" not in path:
-            ident = int(re.search(r"actions/runs/(\d+)/jobs", path)[1])
-            return {"jobs": self.runs[ident]["jobs"]} if path.endswith("page=1") else {"jobs": []}
-        page = int(path.rsplit("page=", 1)[1])
-        if re.fullmatch(r"issues/\d+/comments\?per_page=100&page=\d+", path):
-            found = self.comments.get(int(path.split("/")[1]), [])
-            return [{"body": text} for text in found[(page - 1) * 100:page * 100]]
-        if "/jobs" in path:
-            return {"jobs": self.jobs[(page - 1) * 100:page * 100]}
-        if path.startswith("issues?"):
-            closed = "state=closed" in path
-            listed = [issue for issue in self.issues if (issue.get("state") == "closed") == closed]
-            return listed[(page - 1) * 100:page * 100]
-        raise AssertionError(path)
+def result(*reports):
+    return summary.collect(list(reports), EXPECTED, SKIPS)
 
 
-def closers(fixes):
-    """GraphQL as fixes_after sees it: issue number -> the merge commit of the pull request that closed it."""
-    def query(text, variables):
-        fix = fixes.get(variables["number"])
-        nodes = [{"closer": {"mergeCommit": {"oid": fix}} if fix else None}]
-        return {"repository": {"issue": {"timelineItems": {"nodes": nodes}}}}
-    return query
+def issue(text, state="open"):
+    return {"number": 7, "state": state, "body": text}
 
 
-def contained(ancestors=(), error=False):
-    """`fixes_after`'s git boundary: True for a fix the commit holds, False otherwise, None for a git error."""
-    def run(fix, commit):
-        return None if error else fix in ancestors
-    return run
+class CollectTests(unittest.TestCase):
+    def test_green_needs_every_leg_to_its_end(self):
+        self.assertFalse(summary.is_red(result(leg(1), leg(2))))
+        self.assertTrue(summary.is_red(result(leg(1))))
+        self.assertTrue(summary.is_red(result()))
+        # The report a leg writes before its first test.
+        started = result(leg(1), {"shard": "horizon-client#2of2", "tests": 10, "complete": False})
+        self.assertEqual(started["missing"], ["`horizon-client#2of2`: 2 of 2 tests have no result"])
+
+    def test_only_this_runs_legs_with_every_test_by_name_count(self):
+        for what, reports in {
+            "another split's leg": [leg(1), leg(2, count=3)],
+            "a leg too many": [leg(1), leg(2), leg(3, count=3)],
+            "one leg twice": [leg(1), leg(1)],
+            "a second report of a leg": [leg(1), leg(2), leg(2)],
+            "a test left out, `complete` all the same": [leg(1, ran=["a::b", "a::c"], tests=2, passed=2), leg(2)],
+            "another test in its place": [leg(1, ran=["a::b", "a::c", "a::x"]), leg(2)],
+            "a test too many": [leg(1, ran=["a::b", "a::c", "a::d", "a::x"], passed=4), leg(2)],
+            "no names": [leg(1, ran=None), leg(2)],
+            "a result that is neither passed nor red": [leg(1, passed=2), leg(2)],
+            "a skipped test it doesn't name": [leg(1, skipped=[]), leg(2)],
+            "a test skipped that has to run": [leg(1), leg(2, skipped=["b::a"])],
+            "a leg that says it is not complete": [leg(1), leg(2, complete=False)],
+            "a file that is no report": [leg(1), leg(2), None],
+        }.items():
+            with self.subTest(what):
+                self.assertTrue(result(*reports)["missing"])
+                [(action, text)] = summary.plan(result(*reports), None, COMMIT, RUN, DAY)
+                self.assertEqual(action, "create")
+                self.assertIn("**Results incomplete:**", text)
+
+    def test_the_expected_tests_are_the_rows(self):
+        rows = {row.test for row in ignored_tests.daily_rows()
+                if row.package == "horizon-client" and row.reference == "lib"
+                and row.reason not in daily_each.SKIPPED}
+        legs = summary.expected_legs("horizon-client", 8)
+        skips = {test: row for leg in summary.expected_skips("horizon-client", 8).values() for test, row in leg.items()}
+        # A reason no row has any more goes from SKIPPED.
+        self.assertEqual({row.reason for row in skips.values()}, set(daily_each.SKIPPED))
+        self.assertFalse(skips.keys() & set().union(*legs.values()))
+        self.assertEqual(sorted(legs), [f"horizon-client#{number}of8" for number in range(1, 9)])
+        self.assertLessEqual(rows, set().union(*legs.values()))
+        self.assertEqual(sum(map(len, legs.values())), len(set().union(*legs.values())))
+
+    def test_skipped_tests_are_named_with_the_reason_and_a_removed_one_is_red(self):
+        green = result(leg(1), leg(2))
+        self.assertFalse(summary.is_red(green))
+        self.assertIn("1 skipped: needs the compiled wasm fixture, no workflow builds it\n- `a::guest`\n",
+                      summary.body(green, COMMIT, RUN, DAY))
+        removed = result(leg(1, gone=[{"test": "a::guest", "policy": GUEST.file}]), leg(2))
+        self.assertEqual((removed["stale"], removed["missing"]), ({"a::guest": ("no longer exists", GUEST.file)}, []))
+        self.assertNotIn("skipped", summary.body(removed, COMMIT, RUN, DAY))
+
+    def test_only_names_locations_and_numbers_reach_the_issue(self):
+        bad = "the game's | own text\n@someone"
+        found = result(leg(1, failed=[failure("a::b", panic=bad, ended=bad)], passed=bad,
+                           gone=[{"test": "a::c", "policy": bad}]), leg(2), {"shard": bad}, [bad])
+        text = summary.body(found, COMMIT, RUN, DAY)
+        self.assertNotIn("own text", text)
+        self.assertNotIn("@someone", text)
+        self.assertIn("| `a::b` | not reported |", text)
+
+    def test_a_report_naming_a_test_that_is_not_its_legs_is_not_used(self):
+        # `b::a` is a row, but the other leg's; `a::secret` has a test name's shape and no row.
+        for name in ("a::secret", "b::a", None, ["a::b"]):
+            for lists in ({"failed": [failure("a::b"), failure(name)]}, {"passes_now": [{"test": name}]},
+                          {"gone": [{"test": name}]}, {"unsteady": [name]}):
+                with self.subTest(name=name, lists=lists):
+                    found = result(leg(1, **lists), leg(2))
+                    self.assertEqual((found["failed"], found["stale"], found["unsteady"]), ({}, {}, set()))
+                    self.assertEqual(len(found["missing"]), 1)
+                    self.assertNotIn("a::secret", summary.body(found, COMMIT, RUN, DAY))
 
 
-class DailySummaryTests(unittest.TestCase):
-    def run_summary(self, api, reports=(), results=LEGS, ref="refs/heads/main", dry_run="false", fixes=None,
-                    ancestors=(), git_error=False):
-        with tempfile.TemporaryDirectory() as folder:
-            for index, report in enumerate(reports):
-                path = Path(folder, "reports", f"daily-report-{index}")
-                path.mkdir(parents=True)
-                (path / "daily-report.json").write_text(json.dumps(report), encoding="utf-8")
-            env = {"GITHUB_REPOSITORY": "horizon-rust/horizon", "GITHUB_RUN_ID": "77", "GITHUB_REF": ref,
-                   "GITHUB_SERVER_URL": "https://github.com", "COMMIT": COMMIT, "DRY_RUN": dry_run,
-                   "RESULTS": json.dumps(results), "REPORTS": str(Path(folder, "reports")),
-                   "GITHUB_STEP_SUMMARY": str(Path(folder, "summary"))}
-            with patched_environment(env, clear=True), contextlib.redirect_stdout(io.StringIO()):
-                summary.main(api, contained(ancestors, git_error), closers(fixes or {}))
-            return Path(folder, "summary").read_text(encoding="utf-8")
+class PlanTests(unittest.TestCase):
+    def plan(self, found, old, commit=NEXT):
+        return summary.plan(found, old, commit, RUN, DAY + dt.timedelta(days=1))
 
-    def test_all_green_closes_issues_that_went_green(self):
-        api = Api(GREEN_JOBS, issues=[{"number": 5, "title": "Daily: horizon-world a::b"},
-                                      {"number": 6, "title": "Daily: fn-replace-check / fn-replace-check did not complete"},
-                                      {"number": 7, "title": "Daily: horizon-world still::unseen"},
-                                      {"number": 8, "title": "Something else"}])
-        self.run_summary(api, [shard_report(passed=[{"package": "horizon-world", "test": "a::b"}])])
-        closed = [path for method, path, body in api.writes if method == "PATCH" and path.startswith("issues/")]
-        self.assertCountEqual(closed, ["issues/5", "issues/6"])
-        self.assertFalse(any(path.startswith("issues/7") for _, path, _ in api.writes))
+    def test_nothing_is_written_while_all_is_green(self):
+        self.assertEqual(self.plan(result(leg(1), leg(2)), None), [])
+        self.assertEqual(self.plan(result(leg(1), leg(2)), issue("", "closed")), [])
 
-    def test_a_skipped_shard_is_missing_coverage(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "skipped")] + GREEN_JOBS[2:]
-        api = Api(jobs)
-        self.run_summary(api, [])
-        self.assertIn("Daily: shards / ignored-tests-shards (horizon-world) did not complete",
-                      [body["title"] for _, path, body in api.writes if path == "issues"])
+    def test_the_same_red_changes_the_text_but_adds_no_comment(self):
+        found = result(leg(1, failed=[failure("a::b")]), leg(2))
+        [(action, text)] = self.plan(found, None, COMMIT)
+        self.assertEqual(action, "create")
+        self.assertTrue(text.startswith("🤖 Agent: "))
+        [(action, later)] = self.plan(found, issue(text))
+        self.assertEqual(action, "edit")
+        # First seen stays the first run's day and commit.
+        first = f"| `a::b` | `{PANIC}` | 2026-12-25 `{'a' * 9}` |"
+        self.assertIn(first, text)
+        self.assertIn(first, later)
+        self.assertIn(f"on `{'b' * 9}`", later)
 
-    def test_a_failing_test_gets_one_issue_with_location_and_run(self):
-        jobs = GREEN_JOBS[:1] + [job("shards / ignored-tests-shards (horizon-world)", "failure",
-                                     ["Run the ignored tests that need prepared data"])] + GREEN_JOBS[2:]
-        api = Api(jobs)
-        report = shard_report([failure("game::x::tests::broken"), failure("game::x::tests::broken")])
-        self.run_summary(api, [report], results=dict(LEGS, shards={"result": "failure"}))
-        created = [body for method, path, body in api.writes if (method, path) == ("POST", "issues")]
-        self.assertEqual(len(created), 1, "one issue per failing test")
-        issue = created[0]
-        self.assertEqual(issue["title"], "Daily: horizon-world game::x::tests::broken")
-        self.assertEqual(issue["labels"], ["bug"])
-        self.assertTrue(issue["body"].startswith(summary.DISCLOSURE + "\n"))
-        for part in ("`crates/horizon-world/src/lib.rs:7:3`", "https://github.com/horizon-rust/horizon/actions/runs/77"):
-            self.assertIn(part, issue["body"])
+    def test_a_new_failure_is_a_comment_naming_only_it(self):
+        text = summary.body(result(leg(1, failed=[failure("a::b")]), leg(2)), COMMIT, RUN, DAY)
+        found = result(leg(1, failed=[failure("a::b"), failure("a::c", None, "timed out")]), leg(2))
+        edit, comment = self.plan(found, issue(text))
+        self.assertIn("| `a::c` | timed out |", edit[1])
+        self.assertEqual(comment[0], "comment")
+        self.assertIn("`a::c`", comment[1])
+        self.assertNotIn("`a::b`", comment[1])
 
-    def test_an_open_issue_gets_a_comment_not_a_duplicate(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        issues = [{"number": n, "title": f"filler {n}"} for n in range(150)]
-        issues.append({"number": 900, "title": "Daily: horizon-world game::x::tests::broken", "body": "> filed"})
-        api = Api(jobs, issues=issues)
-        self.run_summary(api, [shard_report([failure("game::x::tests::broken")])],
-                         results=dict(LEGS, shards={"result": "failure"}))
-        self.assertEqual([(m, p) for m, p, _ in api.writes], [("POST", "issues/900/comments")],
-                         "found past the first page of open issues")
-        self.assertTrue(api.writes[0][2]["body"].startswith("🤖 Agent: "))
+    def test_green_closes_it_and_the_next_red_opens_the_same_one_again(self):
+        red = result(leg(1, failed=[failure("a::b")]), leg(2))
+        text = summary.body(red, COMMIT, RUN, DAY)
+        self.assertEqual([action for action, _ in self.plan(result(leg(1), leg(2)), issue(text))], ["close"])
+        actions = self.plan(red, issue(text, "closed"))
+        self.assertEqual([action[0] for action in actions], ["reopen", "edit", "comment"])
+        self.assertIn(f"2026-12-25 `{'b' * 9}`", actions[1][1])
 
-    def test_a_red_whose_fix_merged_after_the_tested_commit_comments_on_the_closed_issue(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        late, early = "f" * 40, "e" * 40
-        issues = [{"number": 901, "title": "Daily: horizon-world a::fixed_later", "state": "closed"},
-                  {"number": 902, "title": "Daily: horizon-world a::fixed_before", "state": "closed"},
-                  {"number": 903, "title": "Daily: horizon-world a::closed_by_hand", "state": "closed"}]
-        api = Api(jobs, issues=issues)
-        report = shard_report([failure("a::fixed_later"), failure("a::fixed_before"), failure("a::closed_by_hand")])
-        self.run_summary(api, [report], results=dict(LEGS, shards={"result": "failure"}),
-                         fixes={901: late, 902: early}, ancestors=(early,))
-        comments = [(path, body["body"]) for method, path, body in api.writes if path.endswith("/comments")]
-        self.assertEqual([path for path, _ in comments], ["issues/901/comments"])
-        self.assertIn(f"on `{COMMIT[:9]}`, which predates the fix `{late[:9]}`", comments[0][1])
-        self.assertFalse(any(path == "issues/901" for _, path, _ in api.writes), "it stays closed")
-        # A fix the tested commit holds did not fix it, and a hand close names no fix: both are filed anew.
-        self.assertCountEqual([body["title"] for _, path, body in api.writes if path == "issues"],
-                              ["Daily: horizon-world a::fixed_before", "Daily: horizon-world a::closed_by_hand"])
 
-    def test_a_git_error_aborts_instead_of_reusing_a_closed_issue(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        issues = [{"number": 901, "title": "Daily: horizon-world a::fixed_later", "state": "closed"}]
-        api = Api(jobs, issues=issues)
-        report = shard_report([failure("a::fixed_later")])
-        with self.assertRaises(SystemExit) as caught:
-            self.run_summary(api, [report], results=dict(LEGS, shards={"result": "failure"}),
-                             fixes={901: "f" * 40}, git_error=True)
-        self.assertIn("git could not say", str(caught.exception))
-        self.assertEqual(api.writes, [])
+class MainTests(unittest.TestCase):
+    def run_main(self, issues, reports, *options):
+        writes = []
+        self.status = None
 
-    def test_a_leg_that_failed_without_test_names_gets_one_issue_per_leg(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "cancelled", ["Run the ignored tests that need no vanilla data"]),
-                job("wasm-mods / Guest stack / ubuntu-latest", "failure", ["Build tool and shared member"]),
-                job("fn-replace-check / fn-replace-check", "failure", ["Refusals by name"])] + GREEN_JOBS[6:]
-        api = Api(jobs)
-        self.run_summary(api, [], results=dict(LEGS, shards={"result": "cancelled"}, **{"wasm-mods": {"result": "failure"}},
-                                               **{"fn-replace-check": {"result": "failure"}}))
-        titles = sorted(body["title"] for method, path, body in api.writes if path == "issues")
-        self.assertEqual(titles, ["Daily: fn-replace-check / fn-replace-check did not complete",
-                                  "Daily: shards / ignored-tests-shards (horizon-world) did not complete",
-                                  "Daily: wasm-mods / Guest stack / ubuntu-latest did not complete"])
-        bodies = " ".join(body["body"] for _, path, body in api.writes if path == "issues")
-        self.assertIn("`Refusals by name`", bodies)
+        def call(method, path, body=None):
+            if method == "GET":
+                self.assertIn("creator=github-actions%5Bbot%5D", path)
+                return issues
+            writes.append((method, path, body))
+            return None
 
-    def test_a_shard_killed_for_memory_says_by_what_with_its_memory_time_and_running_tests(self):
-        stuck = [f"game::slow::case_{n}" for n in range(7)]
-        incomplete = {"shard": "horizon-world", "reason": "a test process crashed", "ended_by": "signal 9 (SIGKILL)",
-                      "cargo_exit": 101, "wall_seconds": 4454, "memory_peak_bytes": 34359738368,
-                      "memory_max_bytes": 34359738368, "oom_kills": 1, "still_running": stuck,
-                      "still_running_more": 0, "never_reported": None}
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure",
-                    ["Run the ignored tests that need prepared data"])] + GREEN_JOBS[2:]
-        api = Api(jobs)
-        self.run_summary(api, [shard_report(incomplete=[incomplete])], results=dict(LEGS, shards={"result": "failure"}))
-        body = next(body["body"] for _, path, body in api.writes if path == "issues")
-        self.assertIn("a test run did not complete: `horizon-world` killed by signal 9 (SIGKILL), out of memory "
-                      "(1 kill by the kernel); job memory peak 32.0 GiB of 32.0 GiB; after 74 min; still running past "
-                      "60 s: `game::slow::case_0`, `game::slow::case_1`, `game::slow::case_2`, `game::slow::case_3`, "
-                      "`game::slow::case_4` and 2 more.", body)
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            for number, report in enumerate(reports):
+                Path(folder, f"r{number}").mkdir()
+                Path(folder, f"r{number}", "report.json").write_text(json.dumps(report))
+            with mock.patch.object(summary, "expected_legs", return_value=EXPECTED), \
+                    mock.patch.object(summary, "expected_skips", return_value=SKIPS):
+                self.status = summary.main([folder, "--commit", COMMIT, "--run-url", RUN, "--package", "horizon-client",
+                                            "--legs", "2", *options], call)
+        return writes
 
-    def test_what_a_stopped_run_reports_is_shown_only_as_names_and_numbers(self):
-        self.assertEqual(summary.stopped_text({"shard": "horizon-client#2of2", "in_progress": True}),
-                         "`horizon-client#2of2` was still running when the leg ended (its time limit, a cancel, or a "
-                         "lost runner); which tests were running and the process's end are not known")
-        self.assertEqual(summary.stopped_text({"shard": "x", "reason": "listed tests never reported a result",
-                                               "cargo_exit": 0, "wall_seconds": 30, "never_reported": 2}),
-                         "`x`: listed tests never reported a result (cargo exit 0); after 30 s; "
-                         "2 listed tests never reported")
-        text = summary.stopped_text({"shard": "x`<b>", "reason": "PRIVATE: payload", "ended_by": "signal 9; rm",
-                                     "still_running": ["ok::name", "not a name", "ghp_x y"], "wall_seconds": "9",
-                                     "memory_peak_bytes": True, "oom_kills": -1})
-        self.assertEqual(text, "a run did not complete; still running past 60 s: `ok::name`")
-        self.assertEqual(summary.stopped_text({"shard": "x"}), "`x` did not complete")
+    def test_only_the_issue_of_this_title_is_written(self):
+        issues = [{"number": 9, "title": "Daily tests of something", "state": "open", "body": ""},
+                  {"number": 8, "title": "Daily tests", "state": "closed", "body": ""},
+                  {"number": 7, "title": "Daily tests", "state": "open", "body": ""}]
+        writes = self.run_main(issues, [leg(1, failed=[failure("a::b")]), leg(2)])
+        self.assertEqual({path for _, path, _ in writes},
+                         {"repos/horizon-rust/horizon/issues/7", "repos/horizon-rust/horizon/issues/7/comments"})
+        self.assertEqual(self.run_main(issues, [], "--dry-run"), [])
 
-    def test_a_split_daily_rows_leg_is_expected_by_its_leg_names(self):
-        with mock.patch.dict(summary.ignored_shards.DAILY_ROWS_COUNTS, {".": 2}):
-            expected = summary.expected_shards()
-        self.assertIn("shards / ignored-tests-shards (daily-rows#1of2)", expected)
-        self.assertIn("shards / ignored-tests-shards (daily-rows#2of2)", expected)
-        self.assertNotIn("shards / ignored-tests-shards (daily-rows)", expected)
-
-    def test_every_shard_of_the_matrix_must_report_by_name(self):
-        launcher = "shards / ignored-tests-shards (daily-rows-launcher)"
-        self.assertIn(launcher, summary.expected_shards())
-        api = Api(GREEN_JOBS)
-        self.run_summary(api, [shard_report()])
-        self.assertEqual(api.writes, [])
-        # Every other job green, the launcher's shard absent: red, with one leg issue naming it.
-        api = Api([entry for entry in GREEN_JOBS if entry["name"] != launcher])
-        self.run_summary(api, [shard_report()])
-        self.assertEqual([body["title"] for _, path, body in api.writes if path == "issues"],
-                         [f"Daily: {launcher} did not complete"])
-        # A shard renamed in the workflow but not in the matrix's source: the expected name is missing.
-        renamed = [job("shards / ignored-tests-shards (daily-rows-tools)") if entry["name"] == launcher else entry
-                   for entry in GREEN_JOBS]
-        api = Api(renamed)
-        self.run_summary(api, [shard_report()])
-        self.assertEqual([body["title"] for _, path, body in api.writes if path == "issues"],
-                         [f"Daily: {launcher} did not complete"])
-
-    def test_a_stopped_runs_test_names_are_bounded_in_length(self):
-        long = "a" * 301
-        text = summary.stopped_text({"shard": "x", "still_running": [long, "ok::name"]})
-        self.assertEqual(text, "`x` did not complete; still running past 60 s: `ok::name`")
-        self.assertIn("a" * 300, summary.stopped_text({"shard": "x", "still_running": ["a" * 300]}))
-
-    def test_a_skipped_leg_with_no_jobs_is_not_green(self):
-        api = Api([job for job in GREEN_JOBS if not job["name"].startswith("shards")])
-        self.run_summary(api, [], results=dict(LEGS, shards={"result": "skipped"}))
-        self.assertIn("Daily: shards did not complete", [body["title"] for _, path, body in api.writes if path == "issues"])
-
-    def test_a_second_invocation_for_one_run_posts_nothing_twice(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        red = dict(LEGS, shards={"result": "failure"})
-        issues = [{"number": 900, "title": "Daily: horizon-world old::red", "body": "> filed earlier"},
-                  {"number": 901, "title": "Daily: horizon-world was::red", "body": "> filed earlier"}]
-        report = shard_report([failure("old::red"), failure("new::red")],
-                              passed=[{"package": "horizon-world", "test": "was::red"}])
-        api = Api(jobs, issues=issues)
-        self.run_summary(api, [report], results=red)
-        first = list(api.writes)
-        self.assertEqual(sorted((m, p) for m, p, _ in first),
-                         [("PATCH", "issues/901"), ("POST", "issues"), ("POST", "issues/900/comments"),
-                          ("POST", "issues/901/comments")])
-        api.writes.clear()
-        # The rerun sees the issue it filed (its body names this run) and the comments it posted.
-        self.run_summary(api, [report], results=red)
-        self.assertEqual([(m, p) for m, p, _ in api.writes], [("PATCH", "issues/901")],
-                         "only the idempotent close is repeated")
-
-    def test_a_partial_first_application_completes_on_the_second(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        run_url = "https://github.com/horizon-rust/horizon/actions/runs/77"
-        # The first attempt filed the new issue, then stopped before commenting on the old one.
-        issues = [{"number": 900, "title": "Daily: horizon-world old::red", "body": "> filed earlier"},
-                  {"number": 950, "title": "Daily: horizon-world new::red", "body": f"> filed\nFirst daily run that saw it: {run_url} on `ccc`."}]
-        api = Api(jobs, issues=issues)
-        self.run_summary(api, [shard_report([failure("old::red"), failure("new::red")])],
-                         results=dict(LEGS, shards={"result": "failure"}))
-        self.assertEqual([(m, p) for m, p, _ in api.writes], [("POST", "issues/900/comments")])
-
-    def test_a_failed_helper_files_one_leg_issue_naming_it(self):
-        for helper, leg, skipped in (("fn-replace-check / route", "fn-replace-check", ["fn-replace-check / fn-replace-check"]),
-                                     ("linkage / route", "linkage", ["linkage / linkage x86_64-unknown-linux-gnu"])):
-            with self.subTest(helper=helper):
-                jobs = [j for j in GREEN_JOBS if not j["name"].startswith(leg + " / ")]
-                jobs += [job(helper, "failure", ["Set up job"])] + [job(name, "skipped") for name in skipped]
-                api = Api(jobs)
-                self.run_summary(api, [shard_report()], results=dict(LEGS, **{leg: {"result": "failure"}}))
-                created = [body for _, path, body in api.writes if path == "issues"]
-                self.assertEqual([body["title"] for body in created], [f"Daily: {leg} did not complete"])
-                self.assertIn(f"`{helper}` failed", created[0]["body"])
-
-    def test_a_rerun_that_turns_a_test_green_still_posts_its_close_comment(self):
-        red_jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        issues = [{"number": 900, "title": "Daily: horizon-world flaky::one", "body": "> filed earlier"}]
-        api = Api(red_jobs, issues=issues)
-        self.run_summary(api, [shard_report([failure("flaky::one")])], results=dict(LEGS, shards={"result": "failure"}))
-        self.assertEqual([(m, p) for m, p, _ in api.writes], [("POST", "issues/900/comments")])
-        api.writes.clear()
-        api.jobs = GREEN_JOBS
-        self.run_summary(api, [shard_report(passed=[{"package": "horizon-world", "test": "flaky::one"}])])
-        self.assertEqual([(m, p) for m, p, _ in api.writes if p.startswith("issues/")],
-                         [("POST", "issues/900/comments"), ("PATCH", "issues/900")],
-                         "the red comment of this run does not hide its green-again comment")
-        comment = next(body for _, path, body in api.writes if path == "issues/900/comments")
-        self.assertIn("Green again in the daily run", comment["body"])
-
-    def test_a_leg_level_issue_closes_once_the_leg_passes_whole(self):
-        rest = [j for j in GREEN_JOBS if not j["name"].startswith("linkage / ")]
-        failed = rest + [job("linkage / route", "failure", ["Set up job"]), job("linkage / linkage x86_64-unknown-linux-gnu", "skipped")]
-        api = Api(failed)
-        self.run_summary(api, [shard_report()], results=dict(LEGS, linkage={"result": "failure"}))
-        created = [body["title"] for _, path, body in api.writes if path == "issues"]
-        self.assertEqual(created, ["Daily: linkage did not complete"])
-        number = api.issues[-1]["number"]
-        api.writes.clear()
-        api.jobs = rest
-        self.run_summary(api, [shard_report()], results=dict(LEGS, linkage={"result": "success"}))
-        self.assertNotIn(("PATCH", f"issues/{number}"), [(m, p) for m, p, _ in api.writes],
-                         "a run where the leg did not report leaves it open")
-        api.writes.clear()
-        api.jobs = GREEN_JOBS
-        self.run_summary(api, [shard_report()])
-        self.assertIn(("PATCH", f"issues/{number}"), [(m, p) for m, p, _ in api.writes])
-        comment = next(body for _, path, body in api.writes if path == f"issues/{number}/comments")
-        self.assertIn("Green again in the daily run", comment["body"])
-
-    def test_an_unknown_job_or_a_leg_with_no_job_is_red(self):
-        for jobs, title in (
-                (GREEN_JOBS + [job("surprise / something")], "Daily: surprise / something did not complete"),
-                ([j for j in GREEN_JOBS if not j["name"].startswith("linkage")], "Daily: linkage did not complete")):
-            with self.subTest(title=title):
-                api = Api(jobs)
-                self.run_summary(api, [shard_report()])
-                self.assertEqual([body["title"] for _, path, body in api.writes if path == "issues"], [title])
-                self.assertIn("did not report", api.writes[0][2]["body"])
-
-    def test_seen_finds_a_completed_real_run_by_its_summary_job(self):
-        sha = "e" * 40
-        runs = {5: {"id": 5, "conclusion": "failure", "html_url": "u5", "jobs": [job(f"summary {sha}", "failure")]},
-                6: {"id": 6, "conclusion": "success", "html_url": "u6", "jobs": [job(f"summary {sha} (dry run)")]},
-                7: {"id": 7, "conclusion": "cancelled", "html_url": "u7", "jobs": [job(f"summary {sha}")]}}
-        with patched_environment({"GITHUB_RUN_ID": "77", "GITHUB_REPOSITORY": "horizon-rust/horizon"}):
-            self.assertEqual(summary.seen(sha, Api([], runs=runs)), "u5", "a failed real run counts")
-            del runs[5]
-            self.assertEqual(summary.seen(sha, Api([], runs=runs)), "", "dry and cancelled runs do not")
-
-    def test_nothing_is_written_off_main_or_in_a_dry_run(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        for ref, dry_run in (("refs/heads/hotspots-daily", "false"), ("refs/heads/main", "true")):
-            with self.subTest(ref=ref, dry_run=dry_run):
-                api = Api(jobs)
-                text = self.run_summary(api, [shard_report([failure("a::b")])], ref=ref, dry_run=dry_run,
-                                           results=dict(LEGS, shards={"result": "failure"}))
-                self.assertEqual(api.writes, [])
-                self.assertIn("(dry run: nothing written)", text)
-                self.assertIn("File **Daily: horizon-world a::b**", text)
-
-    def test_a_failed_lookup_writes_nothing(self):
-        jobs = [job("shards / ignored-tests-shards (horizon-world)", "failure", ["Run"])] + GREEN_JOBS[2:]
-        api = Api(jobs, fail_on="issues?")
-        with self.assertRaises(SystemExit):
-            self.run_summary(api, [shard_report([failure("a::b")])], results=dict(LEGS, shards={"result": "failure"}))
-        self.assertEqual(api.writes, [])
+    def test_missing_reports_fail_the_job_and_leave_the_issue_open(self):
+        issues = [{"number": 7, "title": "Daily tests", "state": "open", "body": ""}]
+        for reports in ([], [leg(1)]):
+            [(method, _, written)] = self.run_main(issues, reports)
+            self.assertEqual((self.status, method), (1, "PATCH"))
+            self.assertNotIn("state", written)
+            self.assertIn("**Results incomplete:**", written["body"])
+        writes = self.run_main(issues, [leg(1), leg(2)])
+        self.assertEqual(self.status, 0)
+        self.assertEqual(writes[-1][2]["state"], "closed")
 
 
 if __name__ == "__main__":

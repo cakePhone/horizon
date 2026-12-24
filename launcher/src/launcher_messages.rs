@@ -111,6 +111,11 @@ impl Launcher {
                             self.load_profile_heads();
                         }
                     }
+                    self.keychain = account::no_keychain(&self.accounts.accounts);
+                    // A start under way shows it itself, with the rest it has to say.
+                    if self.starting_client.is_none() {
+                        self.client_error = account::with_unsaved(self.client_error.take());
+                    }
                 }
                 Msg::AccountRemoved(uuid, generation, result) => {
                     if self.auth_busy.get(&uuid) != Some(&generation) {
@@ -124,6 +129,7 @@ impl Launcher {
                             self.accounts = Accounts::load();
                             self.auth_status.remove(&uuid);
                             self.owner = Some(owns);
+                            self.keychain = account::no_keychain(&self.accounts.accounts);
                         }
                         Err(e) => self.sign_in_state = Some(SignInState::Done(Err(e))),
                     }
@@ -142,7 +148,7 @@ impl Launcher {
                             self.client = Some(launched.running);
                             self.client_home = Some(home);
                             self.client_run = Some((id, Instant::now()));
-                            self.client_error = account::take_unsaved();
+                            self.client_error = account::with_unsaved(None);
                             if stopped {
                                 // Stop was pressed as the game was being created.
                                 self.stop_client();
@@ -158,6 +164,7 @@ impl Launcher {
                             } else {
                                 self.client_error = Some(e);
                             }
+                            self.client_error = account::with_unsaved(self.client_error.take());
                         }
                     }
                 }
@@ -224,6 +231,7 @@ impl Launcher {
                             account::discard_unread_sessions();
                         }
                     }
+                    self.client_error = account::with_unsaved(self.client_error.take());
                     // No game started: the registry update it stopped runs now.
                     if self.client.is_none() && std::mem::take(&mut self.registry_after_exit) {
                         self.mods_auto_update();
@@ -565,6 +573,11 @@ impl Launcher {
                     };
                     self.follow_min_launcher(cx);
                 }
+                Msg::LauncherRestartFailed(why) => {
+                    self.launcher_restart_failed(why);
+                    // The restart had removed the router's ports.
+                    self.sync_router_ports();
+                }
                 Msg::PackLine(line) => {
                     self.pack_log.push_back(line);
                     if self.pack_log.len() > LOG_LINES {
@@ -836,7 +849,9 @@ impl Launcher {
                     // Sign-in refuses accounts that don't own the game.
                     self.owner = Some(true);
                     self.owner_screen_open = false;
-                    self.client_error = None;
+                    // The sign-in opened the store already, so this doesn't wait for it.
+                    self.keychain = account::no_keychain(&self.accounts.accounts);
+                    self.client_error = account::no_keychain(std::slice::from_ref(account));
                     if !self.settings.owner_notice_seen {
                         self.settings.owner_notice_seen = true;
                         self.save_settings();

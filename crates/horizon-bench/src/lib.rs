@@ -310,9 +310,13 @@ impl Report {
     /// The report without its local-only fields, dated to the day: what an upload sends.
     pub fn for_upload(&self) -> Report {
         let day = self.created.get(..10).unwrap_or_default();
+        let mut metrics = self.metrics.clone();
+        // Not among what the player agreed to send.
+        metrics.remove("thermal.throttled_pct");
         Report {
             label: None,
             local: Vec::new(),
+            metrics,
             created: format!("{day}T00:00:00Z"),
             ..self.clone()
         }
@@ -457,6 +461,7 @@ mod tests {
         );
         r.conditions.scenario = Some("flight".into());
         r.metric("startup.title_ms", &[800.0, 820.0]);
+        r.metric("thermal.throttled_pct", &[12.5]);
         r.frames
             .extend(Frames::of("village", 0, &[2.0, 3.0], &[1.0], &[]));
         r.label = Some("my run".into());
@@ -466,6 +471,11 @@ mod tests {
         r.created = "2026-10-15T14:03:27Z".into();
         let upload = r.for_upload();
         assert_eq!(upload.created, "2026-10-15T00:00:00Z", "the day only");
+        assert_eq!(
+            upload.metrics.keys().collect::<Vec<_>>(),
+            ["startup.title_ms"],
+            "how much the machine was throttled stays on it"
+        );
         let upload = upload.to_json();
         assert!(
             !upload.contains("my run") && !upload.contains("someone"),

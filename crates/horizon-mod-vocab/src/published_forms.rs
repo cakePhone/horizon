@@ -132,6 +132,40 @@ pub fn capability_providers_block_energy(
     Some(answer)
 }
 
+/// [`crate::PlacementContext`] as the SDK of 7ec3f5b46c had it: the view of a player, whoever
+/// places the block.
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct PlacementContext {
+    pub pos: crate::BlockPos,
+    pub hit_pos: crate::BlockPos,
+    pub face: crate::Direction,
+    pub hit: [f64; 3],
+    pub inside: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sneaking: bool,
+    pub item: Option<crate::ItemKey>,
+    pub replace_clicked: bool,
+}
+
+impl From<&crate::PlacementContext> for PlacementContext {
+    fn from(now: &crate::PlacementContext) -> Self {
+        Self {
+            pos: now.pos,
+            hit_pos: now.hit_pos,
+            face: now.face,
+            hit: now.hit,
+            inside: now.inside,
+            yaw: now.yaw,
+            pitch: now.pitch,
+            sneaking: now.sneaking,
+            item: now.item,
+            replace_clicked: now.replace_clicked,
+        }
+    }
+}
+
 /// One slot of a [`Screen`] as the SDK of c666da0ce8 had it.
 #[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
 // exhaustive: it stays as a published SDK had it

@@ -45,6 +45,7 @@ impl Game<'_> {
     ) {
         let _save_lease = horizon_client::join_seq::visibility::PassLease::enter();
         let loaded = std::mem::take(&mut self.world.loaded_entities);
+        let arrivals = self.take_joining_arrivals();
         let provenance = self
             .lan
             .as_ref()
@@ -81,6 +82,9 @@ impl Game<'_> {
                 }
             }
             self.native_entities_load(self.dim.id(), [key.0, key.1], count);
+        }
+        for arrival in arrivals {
+            self.arrival_landed(arrival);
         }
     }
 

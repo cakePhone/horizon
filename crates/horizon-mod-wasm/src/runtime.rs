@@ -1729,6 +1729,7 @@ impl WasmMod {
                 }
             }
             // Deferred releases have the same empty frame as a direct release.
+            let frame = frame.for_revision(store.data().revision);
             *store.data_mut().cx.frames.last_mut().unwrap() = frame;
             let released = self.released.take();
             if !released.is_empty() {

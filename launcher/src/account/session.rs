@@ -67,6 +67,20 @@ impl Status {
         }
     }
 
+    /// This status from a process that ends now: a renewed sign-in only it has (`unsaved`,
+    /// [`take_unsaved`]) is gone with it, so the account isn't ready.
+    pub fn after_this_process(mut self, unsaved: Option<String>) -> Self {
+        if let Some(said) = unsaved {
+            if self.state == State::Ready {
+                self.state = State::Retry;
+                self.message = said;
+            } else {
+                self.message = format!("{}\n{said}", self.message);
+            }
+        }
+        self
+    }
+
     fn failed(message: &str) -> Self {
         Self {
             state: if message == DAMAGED_SIGN_IN {
@@ -361,7 +375,7 @@ pub(super) fn refresh_account(
         if before != after {
             progress(Phase::Saving);
         }
-        if before != after && store.set(&account.uuid, &after).is_err() {
+        if before != after && keep_renewed(store, &account.uuid, &account.name, &after).is_err() {
             status.state = State::Retry;
             status.message =
                 "The renewed sign-in could not be saved in the keychain. Unlock it and retry."

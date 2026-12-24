@@ -288,8 +288,9 @@ Each mob and player in view gets the render hook pair once a frame, NeoForge's
 1. `render_player_pre(player, who, draw, hidden, canceled)`, for a player only (`who` is its
    profile name and whether it is this window's own);
 2. `render_living_pre(entity, draw, hidden, canceled)`, before the entity's model;
-3. `render_worn_equipment(entity, equipment)`, when neither pre hook canceled
-   ([below](#a-living-entitys-armour-and-held-items));
+3. `render_worn_equipment(entity, equipment)` and `render_living_tint(entity, tint)`, when neither
+   pre hook canceled ([below](#a-living-entitys-armour-and-held-items),
+   [tint](#tinting-a-mobs-or-players-own-model));
 4. the model and its vanilla layers, or in their place the renderer a mod registered for its type
    ([entity renderers](entity-renderers.md)), then the layers mods added to its type
    ([entity layers](entity-layers.md));
@@ -398,6 +399,29 @@ Typed humanoid parts have separate storage, so all twelve fit alongside the eigh
   armour, held items and other layers keep every part, and the cape, a layer of its own, stays.
 - In `render_player_pre`, `hidden.hide_named("cape")` leaves out the player's cape instead (vanilla's
   `showCape`): what a mod's armour over the back needs, as Mekanism's MekaSuit hides it.
+
+## Tinting a mob's or player's own model
+
+`render_living_tint(entity, tint)` colours the model vanilla draws, or makes it see-through, without
+replacing it. It is asked once a frame for each mob and player in view, this window's own included,
+right after `render_living_pre` when neither pre hook canceled. `event.tint` starts white
+(`0xFFFFFFFF`, ARGB) and multiplies the model's own tint (`LivingEntityRenderer.getModelTint`: a
+tropical fish's base colour, a wet or angry wolf's), as vanilla's `ARGB.multiply` does. An alpha
+below 255 draws the model translucent, as vanilla draws an invisible teammate's; on a body the game
+already draws see-through it multiplies that body's alpha.
+
+```rust,ignore
+fn render_living_tint(&self, _: &dyn ClientHost, event: &mut RenderLivingTintEvent<'_>) {
+    if event.entity.custom_name == Some("ghost") {
+        event.tint = 0x80FF_FFFF; // half see-through
+    }
+}
+```
+
+Only the entity's own model takes the tint, with its emissive overlay and the parts a `.jem`
+textures itself. Its armour, held items and other layers, and the mods' layers, keep their colours:
+colour what it wears and holds with `render_worn_equipment` ([below](#a-living-entitys-armour-and-held-items)).
+A type drawn by a mod's registered renderer draws its own colours. With no listener nothing is asked.
 
 ## A player's skin for your own model
 

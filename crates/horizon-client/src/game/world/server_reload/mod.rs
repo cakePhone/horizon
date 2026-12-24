@@ -54,13 +54,12 @@ impl Game<'_> {
     pub(in crate::game) fn check_slot_sources(
         &self,
         store: &DataStore,
-    ) -> (horizon_client::command::args::Registries, Vec<String>) {
+    ) -> (
+        horizon_client::command::args::Registries,
+        Vec<(String, String)>,
+    ) {
         let registries = self.candidate_slot_source_registries(store);
-        let mut errors: Vec<_> = store
-            .slot_source_errors
-            .iter()
-            .map(|(id, error)| format!("slot_source {id}: {error}"))
-            .collect();
+        let mut errors = store.slot_source_errors.clone();
         // Ids and tags already walked: shared by every source, so the check stays linear.
         let mut checked = std::collections::BTreeSet::new();
         for (id, value) in &store.slot_sources {
@@ -68,10 +67,8 @@ impl Game<'_> {
             // SlotSources.TYPED_CODEC only accepts an object with a `type`,
             // not a holder id or an inline list.
             if !value.is_object() {
-                errors.push(format!(
-                    "slot_source {id}: {}",
-                    horizon_client::command::codec::not_map(&tag)
-                ));
+                let error = horizon_client::command::codec::not_map(&tag);
+                errors.push((id.clone(), error.to_string()));
                 continue;
             }
             if let Err(error) =
@@ -85,7 +82,7 @@ impl Game<'_> {
                         )
                     })
             {
-                errors.push(format!("slot_source {id}: {error}"));
+                errors.push((id.clone(), error.to_string()));
             }
         }
         (registries, errors)
@@ -117,8 +114,8 @@ impl Game<'_> {
             .map_err(ReloadStageError::DataSource)?;
         // Nobody listens: no registration graph, only the vanilla function library.
         if !mod_api::__private::listened(mod_api::HookId::AddServerReloadListeners) {
-            let store = functions_store(stack, &conditions);
-            stack.validate(self, &store, &conditions, resources)?;
+            let mut store = functions_store(stack, &conditions);
+            stack.validate(self, &mut store, &conditions, resources)?;
             conditions
                 .check_errors()
                 .map_err(ReloadStageError::DataSource)?;
@@ -132,7 +129,7 @@ impl Game<'_> {
         let mut retained = mod_api::RetainedListeners::default();
         let ordered = listeners.finish().map_err(ReloadStageError::Order)?;
         retained.install(ordered.retained);
-        let steps = prepare_listeners(
+        let mut steps = prepare_listeners(
             ordered.listeners,
             "server_reload_prepare",
             |listener| {
@@ -142,7 +139,7 @@ impl Game<'_> {
             |id, converter| stack.reload_context(id, converter),
             ServerReloadListener::prepare,
         )?;
-        for step in &steps {
+        for step in &mut steps {
             if let PreparedStep::Vanilla(store) = step {
                 stack.validate(self, store, &conditions, resources)?;
             }

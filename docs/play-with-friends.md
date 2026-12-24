@@ -225,8 +225,8 @@ connection starting with `GET ` gets an HTTP answer instead.
 
 | From | Line | Meaning |
 | --- | --- | --- |
-| host | `{"op":"host","v":1,"protocol":P,"game":"26.3"}` | register; answer `{"op":"registered","nameplate":"K7QM","token":T,"observed":"ip:port"}` |
-| guest | `{"op":"join","v":1,"nameplate":"K7QM","protocol":P,"game":"26.3"}` | resolve; the relay announces the session to the host and waits for its attach, then answers `{"op":"bridged","session":S,"observed":…}` or `{"op":"error","code":…}` |
+| host | `{"op":"host","v":1,"protocol":P,"game":"26.4.1"}` | register; answer `{"op":"registered","nameplate":"K7QM","token":T,"observed":"ip:port"}` |
+| guest | `{"op":"join","v":1,"nameplate":"K7QM","protocol":P,"game":"26.4.1"}` | resolve; the relay announces the session to the host and waits for its attach, then answers `{"op":"bridged","session":S,"observed":…}` or `{"op":"error","code":…}` |
 | relay → host | `{"op":"join","session":S}` | open a new connection and attach |
 | host | `{"op":"attach","v":1,"session":S,"token":T}` | paired with the guest; both get `bridged`, then raw bytes |
 | relay ↔ host | `{"op":"ping"}` / `{"op":"pong"}` | see [ping interval and host timeout](#fixed-limits) |

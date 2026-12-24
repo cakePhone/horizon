@@ -200,8 +200,11 @@ impl Game<'_> {
             // half hands over the stack it used up; only an event from a
             // remote server, whose item is still in the hand, looks one up.
             let totem = body.protector.unwrap_or_else(|| self.find_totem());
-            self.item_activation
-                .activate(totem, self.particles.random());
+            // Client-only: a mod may show another item, or skip the animation.
+            if let Some(totem) = self.ask_item_activation(totem) {
+                self.item_activation
+                    .activate(totem, self.particles.random());
+            }
         }
     }
     /// `Entity.getSoundSource` of the totem's holder: PLAYERS for this

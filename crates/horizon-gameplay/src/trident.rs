@@ -57,12 +57,14 @@ pub struct ThrownTrident {
     /// `Entity.remainingFireTicks`; on clients, the synchronized on-fire flag.
     pub fire_ticks: i32,
     pub random: EntityRandom,
-    /// `Entity.fallDistance`: kept as loaded; water resets it.
+    /// `Entity.fallDistance`: updated when the trident applies block effects.
     pub fall_distance: f64,
     /// `AbstractArrow.soundEvent`: the trident's own until it first hits a block.
     pub sound_event: String,
     /// Water membership from the preceding `baseTick` (not updated while stuck).
     pub was_touching_water: bool,
+    /// Lava membership from the preceding `baseTick`.
+    pub was_touching_lava: bool,
     /// `Entity.random`, used for the extinguishing sound and a breeze's turn.
     /// `AbstractArrow.lastState`: the block it stuck in; not saved.
     pub last_state: Option<horizon_world::registry::BlockStateId>,
@@ -223,6 +225,7 @@ impl ThrownTrident {
             fall_distance: 0.0,
             sound_event: horizon_client::entity_nbt::TRIDENT_HIT_GROUND.to_owned(),
             was_touching_water: false,
+            was_touching_lava: false,
             age: 0,
             owner: 0,
             guest: None,

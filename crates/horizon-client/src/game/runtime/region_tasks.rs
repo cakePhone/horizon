@@ -10,6 +10,13 @@
 //!   loses nothing: whichever game holds the entity at its next tick runs the task. A task whose entity is gone
 //!   for good (it left the server, or died) runs its `retired` half instead, on the server thread.
 //!
+//! What crosses with its own kind of cargo has a queue of its own per region: entity parcels, players, portal
+//! arrivals (region_arrivals.rs). A region that merged into another, or is gone, is remembered for a while
+//! ([`Tasks::goes_to`]): what is sent to it goes to the one that took its place. The sender asks while it holds the
+//! queue's lock, and [`Tasks::merge_region`] notes the merge before it empties the queues, so nothing is left in the
+//! queue of a region that no longer takes from it. Lock order: a queue, then the note of merged regions; two queues
+//! are never locked at once.
+//!
 //! A task is a closure over the owner's [`Game`]. It may queue more tasks, send an answer back through a channel
 //! it captured, or hand a player to another region ([`HandOff`], delivered by `region_handoff.rs`).
 use super::region_map::RegionId;
@@ -19,6 +26,7 @@ use horizon_core::fast_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The region queue of the server thread's own game: what no region owns.
 pub(super) const SERVER: RegionId = 0;
@@ -33,6 +41,16 @@ const QUESTION_TICKS: u64 = 100;
 /// Server ticks a command that ran in several regions waits for the regions' answers before it tells what it has:
 /// a region that does not answer (it merged, or came home, or lags far behind) is not waited for longer.
 const GATHER_TICKS: u64 = 40;
+
+/// How long a merged region is remembered. A sender looks an owner up and sends in the same tick, and a region whose
+/// tick runs for longer than [`hang_limit`](super::region_cell::hang_limit) is let go, so this is far more than any
+/// sender can need.
+const MERGED_FOR: Duration = Duration::from_secs(600);
+
+/// [`MERGED_FOR`], or longer where a server allows its regions longer ticks.
+fn merges_kept_for() -> Duration {
+    MERGED_FOR.max(super::region_cell::hang_limit() * 2)
+}
 
 /// What a task does with its owner's game.
 pub(super) type Work = Box<dyn for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static>;
@@ -185,6 +203,10 @@ pub(super) struct Tasks {
     /// Direct same-level player transfers queued for each region (oldest first), kept separate
     /// from opaque task closures so shutdown and spent checks never strand a player's sole live kit.
     transfers: Mutex<FxHashMap<RegionId, Vec<PlayerTransfer>>>,
+    /// The entities on their way through a portal, with their queues.
+    pub(super) arrivals: super::region_arrivals::ArrivalList,
+    /// The regions that are gone, with the one that took their place and since when.
+    merged: Mutex<FxHashMap<RegionId, (RegionId, Instant)>>,
     entities: Mutex<FxHashMap<u128, VecDeque<Task>>>,
     /// Players handed off by a region's task, for the server thread to deliver at a tick boundary.
     handoffs: Mutex<Vec<HandOff>>,
@@ -223,8 +245,8 @@ impl Tasks {
         run: impl for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static,
     ) {
         let since = self.now();
-        lock(&self.regions)
-            .entry(region)
+        let mut regions = lock(&self.regions);
+        (regions.entry(self.goes_to(region)))
             .or_default()
             .push_back(Task {
                 run: Box::new(run),
@@ -287,7 +309,10 @@ impl Tasks {
 
     /// Queues an entity crossing parcel for `region`.
     pub(super) fn parcel(&self, region: RegionId, parcel: super::region_entities::Parcel) {
-        lock(&self.parcels).entry(region).or_default().push(parcel);
+        let mut parcels = lock(&self.parcels);
+        (parcels.entry(self.goes_to(region)))
+            .or_default()
+            .push(parcel);
     }
 
     /// Takes every crossing parcel queued for `region`, oldest first.
@@ -309,8 +334,8 @@ impl Tasks {
         kit: super::lan::PlayerKit,
         arrival: Arrival,
     ) {
-        lock(&self.transfers)
-            .entry(region)
+        let mut transfers = lock(&self.transfers);
+        (transfers.entry(self.goes_to(region)))
             .or_default()
             .push(PlayerTransfer { kit, arrival });
     }
@@ -318,6 +343,15 @@ impl Tasks {
     /// Takes every player transfer queued for `region`, oldest first.
     pub(super) fn take_transfers(&self, region: RegionId) -> Vec<PlayerTransfer> {
         lock(&self.transfers).remove(&region).unwrap_or_default()
+    }
+
+    /// Queues portal arrivals for `region`.
+    pub(super) fn send_arrivals(
+        &self,
+        region: RegionId,
+        parcel: super::nether_portal::ArrivalParcel,
+    ) {
+        self.arrivals.send(parcel, || self.goes_to(region));
     }
 
     /// Whether `region` has any player transfer waiting in its queue.
@@ -338,8 +372,31 @@ impl Tasks {
         out
     }
 
-    /// The tasks of `from`, now `to`'s: the region merged into it.
+    /// The region that takes what is sent to `region`: itself, or the one it merged into. Asked with the lock of the
+    /// queue it is for held.
+    fn goes_to(&self, region: RegionId) -> RegionId {
+        lock(&self.merged).get(&region).map_or(region, |m| m.0)
+    }
+
+    /// Notes that `to` takes the place of `from`, and forgets the notes older than [`MERGED_FOR`].
+    fn note_merged(&self, from: RegionId, to: RegionId, now: Instant) {
+        let kept = merges_kept_for();
+        let mut merged = lock(&self.merged);
+        merged.retain(|_, (_, since)| now.saturating_duration_since(*since) < kept);
+        // What went to `from` goes straight on.
+        for (target, _) in merged.values_mut() {
+            if *target == from {
+                *target = to;
+            }
+        }
+        merged.insert(from, (to, now));
+    }
+
+    /// The queues of `from` are `to`'s: the region merged into it, or is gone. What is sent to `from` after this
+    /// goes to `to` as well.
     pub(super) fn merge_region(&self, from: RegionId, to: RegionId) {
+        self.note_merged(from, to, Instant::now());
+        self.arrivals.merge(from, to);
         let mut regions = lock(&self.regions);
         if let Some(mut queue) = regions.remove(&from) {
             regions.entry(to).or_default().append(&mut queue);
@@ -372,6 +429,11 @@ impl Tasks {
         });
         self.queued.fetch_sub(out.len(), Ordering::Relaxed);
         out
+    }
+
+    /// How many tasks wait in the regions' queues and the server's, without those of entities.
+    pub(super) fn region_tasks(&self) -> usize {
+        lock(&self.regions).values().map(VecDeque::len).sum()
     }
 
     /// How many tasks wait in the queue of `region`.
@@ -617,6 +679,9 @@ impl Game<'_> {
         for task in tasks.take_region(id) {
             (task.run)(self);
         }
+        for parcel in tasks.arrivals.take(id, self.regions.abandoned.as_deref()) {
+            self.add_arrivals(parcel);
+        }
         for transfer in tasks.take_transfers(id) {
             self.adopt_player(transfer.kit, transfer.arrival);
         }
@@ -633,6 +698,21 @@ impl Game<'_> {
         // Parcels held for a save round written since, and the entities parcels brought after one.
         self.release_held_parcels();
         self.write_crossed_entities();
+    }
+
+    /// Runs the tasks queued for this game's region alone, for the stop, where one that fails must not keep the rest
+    /// from being saved. Whether there were any.
+    pub(super) fn run_queued_tasks(&mut self) -> bool {
+        let id = self.queue_id();
+        let tasks = self.regions.tasks.take_region(id);
+        let any = !tasks.is_empty();
+        for task in tasks {
+            let run = std::panic::AssertUnwindSafe(|| (task.run)(self));
+            if std::panic::catch_unwind(run).is_err() {
+                log::error!("regions: a task queued for region {id} failed at the stop");
+            }
+        }
+        any
     }
 
     /// The server thread's tick: counts it, and retires the entity tasks whose entity nobody holds any more.
@@ -982,6 +1062,39 @@ mod tests {
         tasks.merge_region(7, 4);
         assert_eq!(tasks.region_len(7), 0);
         assert_eq!(tasks.region_len(4), 2);
+    }
+
+    #[test]
+    fn what_is_sent_to_a_region_that_merged_away_goes_to_the_one_that_has_its_place() {
+        use crate::game::nether_portal::ArrivalParcel;
+        let tasks = Tasks::default();
+        let (n, _read) = counter();
+        // 7 merged into 4, which then ended: the server's game has its place.
+        tasks.merge_region(7, 4);
+        tasks.merge_region(4, SERVER);
+        for (sent, gone) in [7, 4].into_iter().enumerate() {
+            tasks.region(gone, hit(&n));
+            tasks.parcel(gone, Default::default());
+            let ticket = tasks.arrivals.leave(9, None, None);
+            tasks.send_arrivals(gone, ArrivalParcel::of(ticket));
+            assert_eq!(tasks.region_len(SERVER), sent + 1);
+        }
+        assert_eq!(tasks.take_parcels(SERVER).len(), 2);
+        assert_eq!(tasks.arrivals.take(SERVER, None).len(), 2);
+    }
+
+    #[test]
+    fn merged_regions_are_forgotten_in_time() {
+        let tasks = Tasks::default();
+        let start = Instant::now();
+        // A region ends every second, for ten times as long as each is remembered.
+        let kept = merges_kept_for().as_secs() + 1;
+        let end = 10 * kept;
+        for second in 0..end {
+            tasks.note_merged(second + 1, SERVER, start + Duration::from_secs(second));
+        }
+        assert!(lock(&tasks.merged).len() as u64 <= kept);
+        assert_eq!(tasks.goes_to(end), SERVER);
     }
 
     #[test]

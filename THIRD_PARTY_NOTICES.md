@@ -95,7 +95,9 @@ an adapter that offers neither `IDXGIAdapter4` nor `IDXGIAdapter3`, where an `un
 program. Its Metal backend offers mesh shaders only with Metal 3 (macOS 13 / iOS 16) on physical
 devices, where older systems lack the mesh encoder selectors (#26623). Its Vulkan backend answers
 a device poll on a lost device with unfinished work, where
-wgpu panicked on the error. It is licensed under MIT or
+wgpu panicked on the error. On its Metal backend `HORIZON_METAL_LEGACY_INTEL=0` or `=1` turns the
+restricted path for older Intel GPUs (MSL 2.0, no indirect draws or mesh shaders, compute shaders
+rewritten) off or on whatever the GPU is; unset, the GPU decides. It is licensed under MIT or
 Apache-2.0; both licenses are in that folder
 (`LICENSE.MIT`, `LICENSE.APACHE`).
 

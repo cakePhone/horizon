@@ -6029,6 +6029,7 @@ fn fresh_chunk_sculk_charge_does_not_wait_for_ticking_readiness() {
 }
 
 mod barrel;
+mod brittle_ice;
 #[cfg(test)]
 mod removal {
     include!("tests/removal.rs");

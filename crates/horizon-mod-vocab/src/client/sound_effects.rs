@@ -109,8 +109,9 @@ pub struct SoundPlay {
 }
 
 impl SoundPlay {
-    /// Sound event `identifier` at the listener, not fading with distance, on the interface
-    /// source at volume and pitch 1 (`SimpleSoundInstance.forUI`).
+    /// Sound event `identifier` at the listener, on the interface source, without distance
+    /// attenuation. Volume and pitch both start at 1.0. Use [`Self::with_volume`]
+    /// with 0.25 for an ordinary vanilla button click.
     pub fn ui(identifier: &str) -> Self {
         Self {
             identifier: identifier.to_owned(),

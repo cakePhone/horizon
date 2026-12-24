@@ -97,6 +97,8 @@ fn pump_until(game: &mut crate::game::Game<'_>, resident: bool) {
     while game.world.chunks.contains_key(&CHUNK) != resident || game.streaming.busy() {
         assert!(Instant::now() < deadline, "chunk {CHUNK:?} did not change");
         game.streaming.wait(Duration::from_millis(5));
+        // As a server tick does first: the ticket of a chunk a command read runs out.
+        game.streaming.purge_unknown_tickets();
         game.update_world();
     }
 }

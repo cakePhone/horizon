@@ -180,6 +180,12 @@ def versioned(stack, version):
         stack = stack.replace(',eat_seconds:1.0f', '')
     if version >= 4175:  # 1.21.4: custom model data holds lists
         stack = stack.replace('"minecraft:custom_model_data":5', '"minecraft:custom_model_data":{floats:[5.0f]}')
+    if version >= 4996:  # pot decorations became named sides holding item stacks
+        stack = stack.replace('"minecraft:pot_decorations":["minecraft:brick","minecraft:angler_pottery_sherd"]',
+                              '"minecraft:pot_decorations":{back:{id:"minecraft:brick"},'
+                              'left:{id:"minecraft:angler_pottery_sherd"},right:{id:"minecraft:brick"},front:{id:"minecraft:brick"}}')
+    if version >= 5008:  # filled maps no longer have a map_color component
+        stack = stack.replace(',"minecraft:map_color":255', '')
     return stack
 
 
@@ -269,6 +275,10 @@ def block_entities(e, version):
             out.append(('oak_shelf', '{Items:[{Slot:0b,id:"minecraft:apple",count:1}]}'))
         if version >= 4532:
             out.append(('copper_golem_statue', ''))
+        if version >= 4996:
+            out = [(b, '{sherds:{back:{id:"minecraft:brick"},left:{id:"minecraft:skull_pottery_sherd"},'
+                      'right:{id:"minecraft:brick"},front:{id:"minecraft:brick"}}}') if b == 'decorated_pot'
+                   else (b, nbt) for b, nbt in out]
     return out
 
 
@@ -369,6 +379,9 @@ def entities(e, version):
         out.append(('copper_golem', ''))
     if version >= 4543:
         out.append(('mannequin', ''))
+    if version >= 5006:  # BlockState's Name key became id
+        out = [(k, fields.replace('BlockState:{Name:', 'BlockState:{id:'))
+               if k == 'falling_block' else (k, fields) for k, fields in out]
     return out
 
 

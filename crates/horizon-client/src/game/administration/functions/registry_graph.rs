@@ -6,7 +6,12 @@
 #[path = "registry_graph/fields.rs"]
 mod fields;
 
-use horizon_client::{command::args::Registries, datapack::DataPack};
+use horizon_assets::resource_source::ResourceSource;
+use horizon_client::{
+    command::args::Registries,
+    datapack::{DataPack, DataStore},
+    mod_content::VANILLA_ENTRIES,
+};
 use horizon_client_core::identifier::parse_identifier;
 use horizon_world::conditions::LoadConditions;
 use serde_json::Value;
@@ -95,6 +100,8 @@ struct Edge {
 pub(in crate::game) struct Error {
     pub lines: Vec<String>,
     pub binding: bool,
+    /// The definitions and tags at fault, each with its first problem.
+    faulty: BTreeMap<Key, String>,
 }
 
 impl std::fmt::Display for Error {
@@ -156,6 +163,95 @@ struct Graph {
     errors: BTreeMap<Key, String>,
     values: BTreeMap<Key, Value>,
     tags: BTreeMap<Key, Vec<(String, bool)>>,
+    /// The content mods' files among the ones above.
+    mods: BTreeMap<Key, ModFile>,
+}
+
+struct ModFile {
+    owner: String,
+    path: String,
+    /// Where its entries are in the tag's. Empty for a definition. The mods' files of a tag and
+    /// vanilla's are one file, whose first entries are vanilla's and not in here.
+    entries: std::ops::Range<usize>,
+}
+
+/// The content mods' data, which the built-in pack serves with vanilla's.
+pub(super) struct ModData<'a> {
+    pub source: &'a ResourceSource,
+    /// The folder of vanilla's own files, for one a mod's invalid file replaces.
+    pub root: &'a std::path::Path,
+}
+
+impl ModData<'_> {
+    fn owner(&self, pack: &DataPack, path: &str) -> Option<String> {
+        (pack.id == "vanilla" && self.source.contains(path))
+            .then(|| self.source.owner_of(path).unwrap_or("(unknown)").to_owned())
+    }
+
+    fn vanilla(&self, path: &str) -> Option<Value> {
+        serde_json::from_slice(&std::fs::read(self.root.join(path)).ok()?).ok()
+    }
+}
+
+/// What a load leaves out of the content mods' data.
+#[derive(Default)]
+pub(super) struct SkippedFiles {
+    /// The invalid definitions, by `<directory>/<ns>:<path>`, each with the vanilla file it
+    /// replaced.
+    files: BTreeMap<String, Option<Value>>,
+    /// Slot-source tags and their entries that name nothing.
+    slot_tag_entries: BTreeSet<(String, String)>,
+    /// The mods' slot sources that stay.
+    pub slot_sources: BTreeSet<String>,
+}
+
+impl SkippedFiles {
+    pub(super) fn contains(&self, key: &str) -> bool {
+        self.files.contains_key(key)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.slot_tag_entries.is_empty()
+    }
+
+    /// Takes them out of the parsed `store`.
+    pub(super) fn repair(&self, store: &mut DataStore) {
+        self.restore("predicate", &mut store.predicates);
+        self.restore("item_modifier", &mut store.item_modifiers);
+        self.restore("slot_source", &mut store.slot_sources);
+        (store.slot_source_errors).retain(|(id, _)| !self.contains(&format!("slot_source/{id}")));
+        for (tag, entry) in &self.slot_tag_entries {
+            if let Some(entries) = store.slot_source_tags.get_mut(tag) {
+                entries.retain(|(name, _, removes)| *removes || name != entry);
+            }
+        }
+    }
+
+    /// Leaves entry `name` out of the slot-source tag `key`; the other tags are bound here.
+    fn leave_out(&mut self, key: &Key, name: &str) {
+        let nested = name.strip_prefix('#');
+        if key.registry == Registry::Slots
+            && let Some(id) = parse_identifier(nested.unwrap_or(name))
+        {
+            let name = nested.map_or_else(|| id.clone(), |_| format!("#{id}"));
+            self.slot_tag_entries.insert((key.id.clone(), name));
+        }
+    }
+
+    fn restore(&self, directory: &str, values: &mut BTreeMap<String, Value>) {
+        for (key, vanilla) in &self.files {
+            let id = key.strip_prefix(directory).and_then(|id| id.strip_prefix('/'));
+            match (id, vanilla) {
+                (Some(id), Some(vanilla)) => {
+                    values.insert(id.to_owned(), vanilla.clone());
+                }
+                (Some(id), None) => {
+                    values.remove(id);
+                }
+                (None, _) => {}
+            }
+        }
+    }
 }
 
 fn file_id(path: &str, directory: &str) -> Option<String> {
@@ -197,11 +293,15 @@ fn tag_entries(value: &Value) -> Option<Vec<(String, bool)>> {
 
 /// `RegistryDataLoader.load`: read the selected resources and bind their holders before validation.
 /// Includes the same built-in registries as the candidate function library.
+/// A content mod's invalid file is left out and logged instead of refusing the load, and so are its
+/// slot sources in `refused`, which gives why each is invalid.
 pub(super) fn check(
     packs: &[&DataPack],
     registries: Registries,
     conditions: &LoadConditions,
-) -> Result<BoundTags, Error> {
+    mod_data: &ModData<'_>,
+    refused: &BTreeMap<String, String>,
+) -> Result<(BoundTags, SkippedFiles), Error> {
     let mut graph = Graph {
         fields: fields::Fields::new(registries),
         ..Graph::default()
@@ -212,12 +312,17 @@ pub(super) fn check(
                 |key: &Key| !filter.hides_resource(key.registry.directory(), &key.id, ".json");
             graph.values.retain(|key, _| visible(key));
             graph.errors.retain(|key, _| visible(key));
-            graph.tags.retain(|key, _| {
+            let tag_visible = |key: &Key| {
                 !filter.hides_resource(
                     &format!("tags/{}", key.registry.directory()),
                     &key.id,
                     ".json",
                 )
+            };
+            graph.tags.retain(|key, _| tag_visible(key));
+            graph.mods.retain(|key, _| match key.tag {
+                true => tag_visible(key),
+                false => visible(key),
             });
         }
         let mut files = Vec::new();
@@ -246,6 +351,7 @@ pub(super) fn check(
             }));
         });
         for ((key, path), result) in files.into_iter().zip(parsed) {
+            let owner = mod_data.owner(pack, &path);
             if key.tag {
                 let Ok(value) = result else {
                     continue;
@@ -254,12 +360,33 @@ pub(super) fn check(
                 let Some(additions) = tag_entries(&value) else {
                     continue;
                 };
-                let entries = graph.tags.entry(key).or_default();
+                let entries = graph.tags.entry(key.clone()).or_default();
                 if value["replace"].as_bool() == Some(true) {
                     entries.clear();
+                    graph.mods.remove(&key);
                 }
+                let vanilla = value[VANILLA_ENTRIES].as_u64().unwrap_or(0) as usize;
+                let start = entries.len() + vanilla.min(additions.len());
                 entries.extend(additions);
+                if let Some(owner) = owner {
+                    let entries = start..entries.len();
+                    let file = ModFile { owner, path, entries };
+                    graph.mods.insert(key, file);
+                }
                 continue;
+            }
+            match owner {
+                Some(owner) => {
+                    let file = ModFile {
+                        owner,
+                        path: path.clone(),
+                        entries: 0..0,
+                    };
+                    graph.mods.insert(key.clone(), file);
+                }
+                None => {
+                    graph.mods.remove(&key);
+                }
             }
             match result {
                 Ok(value) => {
@@ -284,10 +411,118 @@ pub(super) fn check(
     graph
         .values
         .retain(|key, value| conditions.allows_id(value, key.registry.directory(), &key.id));
-    graph.validate()
+    for (id, error) in refused {
+        let key = Key::element(Registry::Slots, id.clone());
+        graph.values.remove(&key);
+        graph.errors.insert(key, format!("slot_source {id}: {error}"));
+    }
+    let mut skipped = SkippedFiles::default();
+    loop {
+        graph.drop_dangling_mod_entries(&mut skipped);
+        let error = match graph.validate() {
+            Ok(tags) => {
+                let kept = (graph.mods.into_keys())
+                    .filter(|key| key.registry == Registry::Slots && !key.tag);
+                skipped.slot_sources = kept.map(|key| key.id).collect();
+                return Ok((tags, skipped));
+            }
+            Err(error) => error,
+        };
+        // Leaving a file out can unbind another mod's reference to it: check again until what is
+        // left is sound, or only a pack's own file is at fault.
+        if !graph.skip_mod_files(&error, mod_data, conditions, &mut skipped) {
+            return Err(error);
+        }
+    }
 }
 
 impl Graph {
+    /// Takes the required entries that name nothing out of the mods' tags. Vanilla refuses the
+    /// load for a missing element and drops the whole tag for a missing or looping nested one.
+    fn drop_dangling_mod_entries(&mut self, skipped: &mut SkippedFiles) {
+        if !self.mods.keys().any(|key| key.tag) {
+            return;
+        }
+        // What a tag in a loop holds is only known once the names of nothing are gone.
+        for loops in [false, true] {
+            let tags: BTreeSet<Key> = match loops {
+                false => self.tags.keys().cloned().collect(),
+                true => self.resolve_tags().into_keys().collect(),
+            };
+            for (key, file) in self.mods.iter_mut().filter(|(key, _)| key.tag) {
+                let Some(entries) = self.tags.get_mut(key) else {
+                    continue;
+                };
+                let kept: Vec<_> = entries[file.entries.clone()]
+                    .iter()
+                    .filter(|(name, required)| {
+                        let nested = name.starts_with('#');
+                        let id = parse_identifier(name.strip_prefix('#').unwrap_or(name));
+                        let found = id.is_some_and(|id| {
+                            let target = Key {
+                                registry: key.registry,
+                                id,
+                                tag: nested,
+                            };
+                            match nested {
+                                true => tags.contains(&target),
+                                false => self.values.contains_key(&target),
+                            }
+                        });
+                        if *required && !found {
+                            let ModFile { owner, path, .. } = file;
+                            log::error!(
+                                "mod {owner}: {path}: entry {name} skipped: it names nothing"
+                            );
+                            skipped.leave_out(key, name);
+                        }
+                        !*required || found
+                    })
+                    .cloned()
+                    .collect();
+                let end = file.entries.start + kept.len();
+                entries.splice(file.entries.clone(), kept);
+                file.entries.end = end;
+            }
+        }
+    }
+
+    /// Leaves out the content mods' files `error` blames; false when it blames none.
+    fn skip_mod_files(
+        &mut self,
+        error: &Error,
+        mod_data: &ModData<'_>,
+        conditions: &LoadConditions,
+        skipped: &mut SkippedFiles,
+    ) -> bool {
+        let before = self.mods.len();
+        for (key, problem) in &error.faulty {
+            let Some(ModFile { owner, path, entries }) = self.mods.remove(key) else {
+                continue;
+            };
+            log::error!("mod {owner}: invalid data file {path} skipped: {problem}");
+            if key.tag {
+                if let Some(all) = self.tags.get_mut(key) {
+                    let mods: Vec<_> = all.splice(entries, []).collect();
+                    for (name, _) in mods.iter().filter(|entry| !all.contains(entry)) {
+                        skipped.leave_out(key, name);
+                    }
+                }
+                continue;
+            }
+            self.errors.remove(key);
+            self.values.remove(key);
+            let directory = key.registry.directory();
+            let vanilla = (mod_data.vanilla(&path))
+                .filter(|value| conditions.allows_id(value, directory, &key.id));
+            if let Some(value) = &vanilla {
+                self.values.insert(key.clone(), value.clone());
+            }
+            skipped.files.insert(format!("{directory}/{}", key.id), vanilla);
+        }
+        self.mods.len() < before
+    }
+
     /// `TagLoader.build`: resolve nested tags; missing optional entries contribute no holders.
     fn resolve_tag(
         &self,
@@ -341,21 +576,28 @@ impl Graph {
         Some(resolved)
     }
 
+    /// What every tag that resolves holds.
+    fn resolve_tags(&self) -> BTreeMap<Key, Vec<String>> {
+        let mut resolved = BTreeMap::new();
+        for key in self.tags.keys() {
+            let _ = self.resolve_tag(key, &mut BTreeSet::new(), &mut resolved);
+        }
+        (resolved.into_iter())
+            .filter_map(|(key, ids)| Some((key, ids?)))
+            .collect()
+    }
+
     /// `ReloadableServerRegistries.validateLootRegistries`: check the fully bound holder graph.
     fn validate(&mut self) -> Result<BoundTags, Error> {
-        let mut resolved_tags = BTreeMap::new();
-        for key in self.tags.keys() {
-            let _ = self.resolve_tag(key, &mut BTreeSet::new(), &mut resolved_tags);
-        }
-        let tags = BoundTags(
-            resolved_tags
-                .into_iter()
-                .filter_map(|(key, ids)| ids.map(|ids| (key, ids)))
-                .collect(),
-        );
+        let tags = BoundTags(self.resolve_tags());
         let mut graph = BTreeMap::<Key, Vec<Edge>>::new();
         let mut missing = BTreeMap::<(Registry, bool), BTreeSet<String>>::new();
         let mut errors: Vec<_> = self.errors.values().cloned().collect();
+        let mut faulty = self.errors.clone();
+        let unbound = |target: &Key| {
+            let directory = target.registry.directory();
+            format!("no {directory} {} exists", target.display_id())
+        };
         // Writable lookups create every required element holder, even in a tag whose other
         // entries fail to resolve. Freeze then reports these before unbound tag holders.
         for (key, entries) in &self.tags {
@@ -363,11 +605,11 @@ impl Graph {
                 if *required
                     && !name.starts_with('#')
                     && let Some(id) = parse_identifier(name)
-                    && !self
-                        .values
-                        .contains_key(&Key::element(key.registry, id.clone()))
+                    && let target = Key::element(key.registry, id)
+                    && !self.values.contains_key(&target)
                 {
-                    missing.entry((key.registry, false)).or_default().insert(id);
+                    let ids = missing.entry((key.registry, false)).or_default();
+                    ids.insert(target.id);
                 }
             }
         }
@@ -376,6 +618,7 @@ impl Graph {
             let references = match fields::references(value, key.registry, &mut self.fields) {
                 Ok(references) => references,
                 Err(problems) => {
+                    faulty.insert(key.clone(), problems.join("; "));
                     errors.extend(problems.into_iter().map(|problem| {
                         let (ns, name) = key.id.split_once(':').expect("canonical resource id");
                         format!(
@@ -389,6 +632,8 @@ impl Graph {
             };
             for reference in references {
                 let Some(id) = parse_identifier(&reference.name) else {
+                    (faulty.entry(key.clone()))
+                        .or_insert_with(|| format!("invalid identifier {}", reference.name));
                     errors.push(format!(
                         "Couldn't parse data file {}{}: Invalid identifier {}",
                         key.path(),
@@ -408,6 +653,7 @@ impl Graph {
                     self.values.contains_key(&target)
                 };
                 if !bound {
+                    (faulty.entry(key.clone())).or_insert_with(|| unbound(&target));
                     missing
                         .entry((target.registry, target.tag))
                         .or_default()
@@ -433,6 +679,7 @@ impl Graph {
             return Err(Error {
                 lines: errors,
                 binding: true,
+                faulty,
             });
         }
         for (key, entries) in &tags.0 {
@@ -462,6 +709,17 @@ impl Graph {
                 &mut BTreeSet::new(),
                 &mut acyclic,
                 &mut errors,
+                &mut |key, active| {
+                    // One of the mods' files in the loop has to go: the one that closes it, if
+                    // any, and a tag, which vanilla and other mods share, only for want of another.
+                    let files = std::iter::once(key).chain(active);
+                    let key = files
+                        .filter(|key| self.mods.contains_key(key))
+                        .min_by_key(|key| key.tag);
+                    if let Some(key) = key {
+                        faulty.insert(key.clone(), "it refers to itself".to_owned());
+                    }
+                },
             );
         }
         if errors.is_empty() {
@@ -470,6 +728,7 @@ impl Graph {
             Err(Error {
                 lines: errors,
                 binding: false,
+                faulty,
             })
         }
     }
@@ -482,6 +741,7 @@ fn walk(
     active: &mut BTreeSet<Key>,
     acyclic: &mut BTreeSet<Key>,
     errors: &mut Vec<String>,
+    closes_loop: &mut impl FnMut(&Key, &BTreeSet<Key>),
 ) {
     if acyclic.contains(key) {
         return;
@@ -494,6 +754,7 @@ fn walk(
         }
         let here = format!("{path}{}", edge.path);
         if active.contains(&edge.target) {
+            closes_loop(key, active);
             errors.push(format!(
                 "Found loot table element validation problem in {here}: {} of type minecraft:{} is recursively called",
                 edge.target.display_id(), edge.target.registry.directory(),
@@ -506,6 +767,7 @@ fn walk(
                 active,
                 acyclic,
                 errors,
+                closes_loop,
             );
         }
     }

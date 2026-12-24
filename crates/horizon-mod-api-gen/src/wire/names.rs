@@ -417,7 +417,11 @@ fn carried_before(types: &Types<'_>, m: &Method, grown: &Grown) -> String {
             before = before.replace(&field, "");
         }
     }
-    carried(types, m).replace(&now, &before)
+    let text = carried(types, m).replace(&now, &before);
+    match grown.host {
+        Some((now, was)) => text.replace(&format!("dyn:{now}:"), &format!("dyn:{was}:")),
+        None => text,
+    }
 }
 
 /// The owned types, by name, that `m` reached before its event got its fields.
@@ -434,6 +438,12 @@ fn owned_before(types: &Types<'_>, m: &Method, grown: &Grown) -> Vec<String> {
     let mut names: Vec<_> = (found.iter())
         .map(|def| types.defs[*def].rust.replace("mod_api::", "crate::"))
         .collect();
+    if let Some((_, was)) = grown.reshaped {
+        let now = names
+            .iter_mut()
+            .find(|name| name.rsplit("::").next() == Some(was));
+        *now.expect("the reshaped field's type") = format!("crate::wire::published::{was}");
+    }
     names.extend(grown.owned.map(str::to_owned));
     // By the name each has for a mod, as the calls of today.
     names.sort_by(|a, b| a.rsplit("::").next().cmp(&b.rsplit("::").next()));

@@ -1,7 +1,7 @@
 # Installing and using mods
 
 Mods are off until you install and turn them on. A fresh Horizon install has no mods folder and plays exactly
-like vanilla 26.3.
+like vanilla 26.4.1.
 
 ## Installing a mod
 

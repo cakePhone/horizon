@@ -479,6 +479,9 @@ const PACKED_BASE: u32 = 0x10000000u;
 // Far tiles' own compact layout (`lod/packed.rs`), read apart from a section's by the base
 // its draws use: from FAR_BASE on, a corner of the quad whose far record is at that slot.
 const FAR_BASE: u32 = 0x20000000u;
+// Far tiles' 12-byte half-slot layout (`lod/packed.rs`): two records per arena slot,
+// strictly between FAR_BASE and NARROW_BASE.
+const FAR_NARROW_BASE: u32 = 0x30000000u;
 // The narrow layout (`mesher/narrow.rs`): from NARROW_BASE on, a corner of the quad whose
 // 12-byte record is that one of the page's (two a slot).
 const NARROW_BASE: u32 = 0x40000000u;
@@ -695,6 +698,40 @@ fn narrow_record(r: u32) -> Record {
         ((w.y >> 12u) & 0xfffu) | ((w.z & 0x3ffffu) << 12u));
     return Record(lo, hi, slot);
 }
+// `lod::packed::wide_record`: the page's `r`th 12-byte far record, expanded to its 24-byte form.
+fn far_narrow_record(r: u32) -> Record {
+    let w = arena_three(3u * r);
+    let slot = r >> 1u;
+    let tag = w.y >> 29u;
+    if tag == 7u {
+        return slot_record(slot + w.x);
+    }
+    let axis = tag >> 1u;
+    let rev = tag & 1u;
+    let shift = (w.y >> 24u) & 0x1fu;
+    let light = ((w.y >> 12u) & 0x00f0u) | ((w.y >> 8u) & 0xf000u);
+    let lo_y = (w.y & 0xffffu) | (light << 16u);
+    var plane: u32;
+    var u0: u32;
+    var v0: u32;
+    var du: u32;
+    var dv: u32;
+    if axis == 0u {
+        plane = bitcast<u32>(i32(w.z >> 16u) - select(0, 65536, (w.z & 0x80000000u) != 0u));
+        u0 = (w.z & 0xfu) << shift;
+        v0 = ((w.z >> 4u) & 0xfu) << shift;
+        du = (((w.z >> 8u) & 0xfu) + 1u) << shift;
+        dv = (((w.z >> 12u) & 0xfu) + 1u) << shift;
+    } else {
+        plane = (w.z & 0x1fu) << shift;
+        u0 = ((w.z >> 5u) & 0xfu) << shift;
+        v0 = bitcast<u32>(i32((w.z >> 13u) & 0x3ffu) - 256);
+        du = (((w.z >> 9u) & 0xfu) + 1u) << shift;
+        dv = ((w.z >> 23u) & 0x1ffu) + 1u;
+    }
+    let hi_z = axis | (rev << 2u) | (du << 3u) | (dv << 14u);
+    return Record(vec3(w.x, lo_y, plane), vec3(u0, v0, hi_z), slot);
+}
 // The record a section's compact draw vertex names (from PACKED_BASE to FAR_BASE, or from
 // NARROW_BASE on).
 fn vertex_record(vertex: u32) -> Record {
@@ -715,16 +752,26 @@ fn section_corner(vertex: u32) -> SectionCorner {
         return SectionCorner(arena_vertex(vertex), vertex, false);
     }
     if vertex >= FAR_BASE && vertex < NARROW_BASE {
-        let far_slot = (vertex - FAR_BASE) >> 2u;
-        let a = arena_page[far_slot * 3u];
-        let b = arena_page[far_slot * 3u + 1u];
-        let c = arena_page[far_slot * 3u + 2u];
-        // `FULL`: the quad's four vertices, word 0 slots on, as a section's spill.
-        if (c.y & 0x80000000u) != 0u {
-            return SectionCorner(arena_vertex(far_slot + a.x + (vertex & 3u)), far_slot, true);
+        var far_slot = (vertex - FAR_BASE) >> 2u;
+        var lo: vec3<u32>;
+        var hi: vec3<u32>;
+        if vertex >= FAR_NARROW_BASE {
+            let q = far_narrow_record((vertex - FAR_NARROW_BASE) >> 2u);
+            far_slot = q.slot;
+            lo = q.lo;
+            hi = q.hi;
+        } else {
+            let a = arena_page[far_slot * 3u];
+            let b = arena_page[far_slot * 3u + 1u];
+            let c = arena_page[far_slot * 3u + 2u];
+            lo = vec3(a.x, a.y, b.x);
+            hi = vec3(b.y, c.x, c.y);
         }
-        return SectionCorner(far_corner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), vertex & 3u),
-            far_slot, true);
+        // `FULL`: the quad's four vertices, word 0 slots on, as a section's spill.
+        if (hi.z & 0x80000000u) != 0u {
+            return SectionCorner(arena_vertex(far_slot + lo.x + (vertex & 3u)), far_slot, true);
+        }
+        return SectionCorner(far_corner(lo, hi, vertex & 3u), far_slot, true);
     }
     let corner = vertex & 3u;
     let q = vertex_record(vertex);

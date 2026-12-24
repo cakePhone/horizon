@@ -263,7 +263,8 @@ def render(scenario, slot, *, resync_slots=None):
             op['record'] = False
         return op
 
-    chunk = [[x0 >> 4, z0 >> 4]]
+    chunk_x, chunk_z = x0 >> 4, z0 >> 4
+    chunk = [[chunk_x, chunk_z]]
     seed = scenario['seed']
     ops = [cmd(f'/forceload add {x0} {z0}', -1, False), {'op': 'wait_chunks', 'chunks': chunk},
            cmd(f'/fill {x0} {y0 - 1} {z0} {x0 + 15} {y0 - 1} {z0 + 15} minecraft:stone', -1, False),
@@ -309,11 +310,13 @@ def render(scenario, slot, *, resync_slots=None):
             summoned = [uuid_text(uuid_words(slot, s['n'])) for s in scenario['steps'][:i] if s['k'] == 'summon']
             # `allow_chunk_io`: the oracle's ticks have no spare time by default, so `ChunkMap.processUnloads` would
             # leave the chunk in memory, unsaved, with its scheduled ticks still counting.
+            # `ChunkMap.prepareTickingChunk` needs the full 3x3 neighbourhood before the first block tick.
+            ticking_ring = [[chunk_x + dx, chunk_z + dz] for dx in (-1, 0, 1) for dz in (-1, 0, 1)]
             ops += [cmd(f'/forceload remove {x0} {z0}', i, False),
                     {'op': 'tick', 'n': RELOAD_TICKS, 'allow_chunk_io': True},
                     {**cmd(f'/execute unless loaded {x0} {y0} {z0}', i), 'guard': 'chunk'},
                     *({**cmd(f'/execute if entity {uuid}', i), 'guard': 'entity'} for uuid in summoned),
-                    cmd(f'/forceload add {x0} {z0}', i, False), {'op': 'wait_chunks', 'chunks': chunk}]
+                    cmd(f'/forceload add {x0} {z0}', i, False), {'op': 'wait_chunks', 'chunks': ticking_ring}]
         elif kind == 'read_entity':
             path = f' {step["path"]}' if step.get('path') else ''
             ops.append({**cmd(f'/data get entity {uuid_text(uuid_words(slot, step["n"]))}{path}', i), 'read': True})

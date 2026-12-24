@@ -2,7 +2,7 @@
 
 Optional conveniences built into the client: fullbright, dynamic lights, your own name tag, hiding block-break particles, auto-reconnect,
 Mouse Tweaks-style inventory controls, inventory sorting, a smooth chat and a music page. **Every one is off by default**: a fresh
-install looks and behaves exactly like vanilla 26.3, and turning an extra off
+install looks and behaves exactly like vanilla 26.4.1, and turning an extra off
 again restores vanilla's behaviour completely.
 
 ## Where they live
@@ -335,12 +335,13 @@ of P1: the others follow P1's answer.
 - Rebound click-then-press on the Extras page (Escape unbinds it), and stored in `horizon-extras.txt` beside `lastShaderPack` so the toggled-off state and remembered pack survive restarting.
 - Shared with the Shader Packs screen via `Settings::set_shader_pick`; `HORIZON_SHADER_PACK` overrides the pick and leaves the key a no-op.
 
-### Finer far terrain while zoomed (`lodZoomDetail`, default off)
-- No Extras page entry yet: set `lodZoomDetail:true` in `horizon-extras.txt` with
-  the game closed. While a zoom magnifies far terrain (LOD Distance on), its tiles
+### Finer far terrain while zoomed (`lodZoomDetail`, default on)
+- Exposed as **LOD zoom detail** under **Video → Performance → Distant terrain**
+  (kept with the renderer in `horizon-extras.txt`, not on the Extras page or in
+  the Zoom mod). While a zoom magnifies far terrain (LOD Distance on), its tiles
   are planned finer, at the cost of more tiles while the zoom is held
-  (`lod::ZoomAim`, `fov.rs`). Off until a measurement shows those tiles arrive
-  while the zoom is still held.
+  (`lod::ZoomAim`, `fov.rs`), and released afterward. Set `lodZoomDetail:false`
+  or toggle it off in settings to disable.
 
 ### 3D title banner (`titleBannerMode`, default off)
 - `Off` (default) — the title screen's 3D "Rust Edition" banner stays clean

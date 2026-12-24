@@ -50,6 +50,8 @@ fn config_value_str(config: &Value, full_key: &str) -> Option<String> {
 #[derive(Default)]
 pub(super) struct SettingsSync {
     pub(super) details_seq: u64,
+    /// The newest `Details` read asked for each server, whichever is open now.
+    details_asked: HashMap<PathBuf, u64>,
     pub(super) details_applied_seq: u64,
     pub(super) applying_batch: Option<ApplyBatch>,
     pub(super) apply_seq: u64,
@@ -164,7 +166,21 @@ impl Servers {
     pub(super) fn begin_details_load(&mut self) -> Option<(PathBuf, u64)> {
         let dir = self.open.clone()?;
         self.sync.details_seq += 1;
+        self.sync
+            .details_asked
+            .insert(dir.clone(), self.sync.details_seq);
         Some((dir, self.sync.details_seq))
+    }
+
+    /// Whether a `Details` read of `dir` was overtaken: a newer one of that server was asked for
+    /// since (or its settings were saved, while it is open), so what this one read may be from
+    /// before a restart or a save.
+    pub(crate) fn details_overtaken(&self, dir: &Path, seq: u64) -> bool {
+        self.sync
+            .details_asked
+            .get(dir)
+            .is_some_and(|asked| seq < *asked)
+            || self.open.as_deref() == Some(dir) && seq < self.sync.details_seq
     }
 
     pub(super) fn begin_poll(&mut self) -> u64 {
@@ -287,15 +303,7 @@ impl Servers {
         let prev = self.statuses.get(&dir);
         let current = self.open.as_ref() == Some(&dir);
         let running = current && status.phase == "running";
-        let started = running
-            && prev.is_none_or(|old| {
-                old.phase != "running"
-                    || old
-                        .uptime
-                        .zip(status.uptime)
-                        .is_some_and(|(before, after)| after < before)
-                    || status.crashes > old.crashes
-            });
+        let started = running && status.started_since(prev);
         let restarted = started && prev.is_some() && seq > self.sync.restart_needed_seq;
         if current && (!running || started) {
             self.set_pvp(None);
@@ -354,6 +362,21 @@ mod tests {
             uptime: Some(uptime),
             ..Status::default()
         }
+    }
+
+    #[test]
+    fn a_details_read_is_overtaken_by_a_newer_one_of_its_server_whichever_is_open() {
+        let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+        let mut servers = Servers::new();
+        servers.open = Some(a.clone());
+        let (_, before_restart) = servers.begin_details_load().unwrap();
+        let (_, after_restart) = servers.begin_details_load().unwrap();
+        servers.open = Some(b.clone());
+        servers.reset_settings_state();
+        let (_, of_b) = servers.begin_details_load().unwrap();
+        assert!(servers.details_overtaken(&a, before_restart));
+        assert!(!servers.details_overtaken(&a, after_restart));
+        assert!(!servers.details_overtaken(&b, of_b));
     }
 
     #[test]

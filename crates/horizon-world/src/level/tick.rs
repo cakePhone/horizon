@@ -946,6 +946,49 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         }
     }
 
+    /// `BrittleIceBlock.stepOn`, after `shouldEntityIncreaseCracking`: a step
+    /// cracks the ice unless it already has a tick waiting, which holds it for
+    /// 24 ticks. Ice that breaks cracks the brittle ice around it
+    /// (`CrackingIceBlock.propagateMelting`).
+    pub(crate) fn brittle_ice_step(&mut self, pos: BlockPos) {
+        let b = self.b;
+        let state = self.state(pos);
+        if !b.data(state).is(Class::BrittleIce) {
+            return;
+        }
+        let block = b.block(state);
+        if self.ticks.has_block_tick(pos, block) {
+            return;
+        }
+        if self.brittle_slightly_melt(pos, state) {
+            for direction in Direction::ALL {
+                let at = rel(pos, direction);
+                let neighbour = self.state(at);
+                if b.is_block(neighbour, block) && !self.brittle_slightly_melt(at, neighbour) {
+                    self.schedule_tick(at, block, 24);
+                }
+            }
+        }
+        self.schedule_tick(pos, block, 24);
+    }
+    /// `CrackingIceBlock.slightlyMelt` as brittle ice has it: whether it broke.
+    fn brittle_slightly_melt(&mut self, pos: BlockPos, state: BlockStateId) -> bool {
+        let b = self.b;
+        let age = b.table.int(state, b.props.age);
+        if age >= 3 {
+            // `BrittleIceBlock.melt`.
+            self.destroy_block(pos, false, 512);
+            return true;
+        }
+        self.set_block(pos, b.table.set_int(state, b.props.age, age + 1), 2);
+        self.sound(pos, &"minecraft:block.brittle_ice.crack".into(), 1.0, 1.0);
+        if age == 0 {
+            self.level_event(2014, pos, state.0 as i32);
+        }
+        self.game_event_state(pos, "minecraft:block_change", state);
+        false
+    }
+
     // ---- crops and plants ----
 
     /// `CropBlock.getGrowthSpeed`.

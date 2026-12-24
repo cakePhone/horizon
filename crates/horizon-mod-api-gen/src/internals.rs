@@ -8,7 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-use syn::{Fields, ImplItem, Item, Visibility, spanned::Spanned, visit::Visit};
+use syn::{Fields, ImplItem, Item, Visibility, ext::IdentExt, spanned::Spanned, visit::Visit};
 
 /// One exposed signature or a reachable lower-crate type shape.
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
@@ -216,6 +216,71 @@ struct Pass {
     /// lower-crate shape the wasm internals table walks (arismoko/horizon#589 W).
     reaching: bool,
     discovery: bool,
+    extensions: Vec<Extension>,
+}
+
+/// A line of `internals.txt` that names a type in the file its methods were split into: `items`
+/// are that module's, and its parent `home` declares the type.
+struct Extension {
+    file: usize,
+    home: String,
+    home_cfg: String,
+    ident: String,
+    cfg: Vec<String>,
+    items: Vec<Item>,
+}
+
+/// What a module's own items and imports name, with `self` and `super`, but not what its globs do.
+fn bound(items: &[Item]) -> Result<Scope, String> {
+    let mut scope = Scope::default();
+    scope.names.extend(["self".into(), "super".into()]);
+    for item in items {
+        let (ident, attrs) = match item {
+            Item::Use(value) => {
+                if !test_only(&value.attrs) {
+                    scope.import("", &value.tree);
+                }
+                continue;
+            }
+            Item::Impl(_) => continue,
+            Item::Const(value) => (&value.ident, &value.attrs),
+            Item::Enum(value) => (&value.ident, &value.attrs),
+            Item::Fn(value) => (&value.sig.ident, &value.attrs),
+            Item::Mod(value) => (&value.ident, &value.attrs),
+            Item::Static(value) => (&value.ident, &value.attrs),
+            Item::Struct(value) => (&value.ident, &value.attrs),
+            Item::Trait(value) => (&value.ident, &value.attrs),
+            Item::Type(value) => (&value.ident, &value.attrs),
+            Item::Union(value) => (&value.ident, &value.attrs),
+            _ => return Err("its module has an item that may name anything (a macro)".into()),
+        };
+        if !test_only(attrs) {
+            scope.names.insert(ident.to_string());
+        }
+    }
+    scope.names.extend(scope.imports.keys().cloned());
+    scope.names = scope
+        .names
+        .iter()
+        .map(|name| name.trim_start_matches("r#").to_owned())
+        .collect();
+    Ok(scope)
+}
+
+/// The first segments of a signature's paths, and its macros as `name!`.
+#[derive(Default)]
+struct Names(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Names {
+    fn visit_path(&mut self, path: &'ast syn::Path) {
+        if path.leading_colon.is_none() {
+            self.0.insert(path.segments[0].ident.unraw().to_string());
+        }
+        syn::visit::visit_path(self, path);
+    }
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.0.insert(format!("{}!", mac.path.to_token_stream()));
+    }
 }
 
 /// Crates whose types are the mod API's own: their fields stay private in every build.
@@ -834,7 +899,7 @@ impl Pass {
     }
 
     /// A member of `block`: its fingerprint includes the `impl`'s generics and bounds, which decide
-    /// who may call it as much as its own signature does.
+    /// who may call it as much as its own signature does. Names in `hidden` are not `module`'s.
     fn member(
         &mut self,
         file: usize,
@@ -842,6 +907,7 @@ impl Pass {
         path: &str,
         block: &syn::ItemImpl,
         item: &ImplItem,
+        hidden: &BTreeSet<String>,
     ) {
         let (impl_generics, self_ty) = (&block.generics, &block.self_ty);
         let where_clause = &impl_generics.where_clause;
@@ -849,6 +915,8 @@ impl Pass {
         uses.visit_generics(impl_generics);
         uses.visit_type(self_ty);
         uses.visit_impl_item(item);
+        uses.paths
+            .retain(|path| !hidden.contains(path.split("::").next().expect("a path")));
         match item {
             ImplItem::Fn(method) if !test_only(&method.attrs) => {
                 if self.discovery {
@@ -1061,7 +1129,7 @@ impl Pass {
                 let outer = self.cfg.len();
                 self.cfg.extend(conditions(&value.attrs));
                 for member in &value.items {
-                    self.member(file, module, &path, value, member);
+                    self.member(file, module, &path, value, member, &BTreeSet::new());
                 }
                 self.cfg.truncate(outer);
             }
@@ -1085,6 +1153,7 @@ impl Pass {
             .to_owned();
         let mut items = self.sources[file].parsed.items.clone();
         let mut module = crate_name;
+        let (mut home_cfg, mut inline, mut guarded) = (String::new(), false, false);
         while let Some(segment) = segments.next() {
             let ident = &segment.ident;
             let child = items.iter().find_map(|item| match item {
@@ -1099,7 +1168,9 @@ impl Pass {
                 if !whole_module && segments.peek().is_none() {
                     return Ok(());
                 }
+                home_cfg = configuration(&self.cfg, &[]);
                 self.cfg.extend(conditions(&child.attrs));
+                inline = child.content.is_some();
                 if let Some((_, inner)) = &child.content {
                     items = inner.clone();
                     dir = dir.join(ident.to_string());
@@ -1133,7 +1204,11 @@ impl Pass {
                         child_path.with_extension("")
                     };
                     file = self.load(&child_path)?;
-                    items = self.sources[file].parsed.items.clone();
+                    let parsed = &self.sources[file].parsed;
+                    items = parsed.items.clone();
+                    guarded |= parsed.attrs.iter().any(|attr| {
+                        attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr")
+                    });
                 }
                 continue;
             }
@@ -1141,20 +1216,45 @@ impl Pass {
                 return Err("module not found".into());
             }
             let Some(member) = segments.next() else {
-                let selected = items
-                    .iter()
-                    .find(|item| match item {
-                        Item::Fn(value) => value.sig.ident == *ident && !test_only(&value.attrs),
-                        Item::Struct(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Enum(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Union(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Const(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Static(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Type(value) => value.ident == *ident && !test_only(&value.attrs),
-                        Item::Trait(value) => value.ident == *ident && !test_only(&value.attrs),
-                        _ => false,
-                    })
-                    .ok_or("item not found")?;
+                let selected = items.iter().find(|item| match item {
+                    Item::Fn(value) => value.sig.ident == *ident && !test_only(&value.attrs),
+                    Item::Struct(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Enum(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Union(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Const(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Static(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Type(value) => value.ident == *ident && !test_only(&value.attrs),
+                    Item::Trait(value) => value.ident == *ident && !test_only(&value.attrs),
+                    _ => false,
+                });
+                let Some(selected) = selected else {
+                    let extends = items.iter().any(|item| {
+                        matches!(item, Item::Impl(block) if block.trait_.is_none()
+                            && matches!(&*block.self_ty, syn::Type::Path(ty)
+                                if ty.path.segments.last().is_some_and(|ty| ty.ident == *ident)))
+                    });
+                    let Some((home, _)) = module.rsplit_once("::").filter(|_| extends) else {
+                        return Err("item not found".into());
+                    };
+                    if self.reaching {
+                        return Err("item not found".into());
+                    }
+                    if inline {
+                        return Err("its methods are in an inline module, not a file".into());
+                    }
+                    if guarded {
+                        return Err("its file, or one above it, starts with a `#![cfg]`".into());
+                    }
+                    self.extensions.push(Extension {
+                        file,
+                        home: home.to_owned(),
+                        home_cfg,
+                        ident: ident.to_string(),
+                        cfg: self.cfg.clone(),
+                        items,
+                    });
+                    return Ok(());
+                };
                 self.item(file, &module, selected, false);
                 return Ok(());
             };
@@ -1192,6 +1292,7 @@ impl Pass {
                                     &format!("{module}::{}", owner(&block.self_ty)),
                                     block,
                                     member,
+                                    &BTreeSet::new(),
                                 );
                                 found = true;
                             }
@@ -1247,6 +1348,100 @@ impl Pass {
             let items = self.sources[fragment].parsed.items.clone();
             self.whole(fragment, module, &items)?;
         }
+        Ok(())
+    }
+
+    /// The methods an [`Extension`] names, listed under the type's own path. Every name in their
+    /// signatures has to come from `use super::*`: the same text then means the same in both
+    /// modules. Anything else is refused, not resolved.
+    fn extend(&mut self, extension: &Extension) -> Result<(), String> {
+        let Extension { home, ident, .. } = extension;
+        let scope = bound(&extension.items)?;
+        if scope.globs != BTreeSet::from(["super".to_owned()]) {
+            return Err("its module needs `use super::*` and no other glob import".into());
+        }
+        let declared = format!("{home}::{ident}");
+        let mut types = self.entries.values().filter(|entry| {
+            entry.path == declared && matches!(entry.kind, "struct" | "enum") && !entry.shape_only
+        });
+        match (types.next(), types.next()) {
+            (Some(entry), None) if entry.cfg == extension.home_cfg => {}
+            (None, _) => return Err(format!("{declared} is not a listed struct or enum")),
+            _ => return Err(format!("{declared} depends on a cfg")),
+        }
+        let before = self.entries.len();
+        for item in &extension.items {
+            let Item::Impl(block) = item else { continue };
+            let syn::Type::Path(ty) = &*block.self_ty else {
+                continue;
+            };
+            let last = ty.path.segments.last().expect("a type's name");
+            if block.trait_.is_some() || test_only(&block.attrs) || last.ident.unraw() != *ident {
+                continue;
+            }
+            let plain = ty.qself.is_none()
+                && last.ident == *ident
+                && ty.path.leading_colon.is_none()
+                && ty.path.segments.len() == 1
+                && match &last.arguments {
+                    syn::PathArguments::None => true,
+                    syn::PathArguments::AngleBracketed(arguments) => arguments
+                        .args
+                        .iter()
+                        .all(|argument| matches!(argument, syn::GenericArgument::Lifetime(_))),
+                    syn::PathArguments::Parenthesized(_) => false,
+                };
+            if !plain {
+                return Err(format!(
+                    "write `impl {ident}`, without a path or type arguments"
+                ));
+            }
+            self.cfg = extension.cfg.clone();
+            self.cfg.extend(conditions(&block.attrs));
+            let path = format!("{home}::{}", owner(&block.self_ty));
+            for member in &block.items {
+                let mut names = Names::default();
+                names.visit_generics(&block.generics);
+                names.visit_type(&block.self_ty);
+                let (name, attrs) = match member {
+                    ImplItem::Fn(value) => {
+                        names.visit_signature(&value.sig);
+                        (&value.sig.ident, &value.attrs)
+                    }
+                    ImplItem::Const(value) => {
+                        names.visit_generics(&value.generics);
+                        names.visit_type(&value.ty);
+                        (&value.ident, &value.attrs)
+                    }
+                    ImplItem::Type(value) => {
+                        names.visit_impl_item_type(value);
+                        (&value.ident, &value.attrs)
+                    }
+                    _ => return Err("an `impl` has a macro".into()),
+                };
+                if test_only(attrs) {
+                    continue;
+                }
+                if let Some(other) = names
+                    .0
+                    .iter()
+                    .find(|name| scope.names.contains(*name) || name.ends_with('!'))
+                {
+                    return Err(format!(
+                        "{name}: its signature's `{other}` is not taken from {home} by `use super::*`"
+                    ));
+                }
+                let listed = self.entries.len();
+                self.member(extension.file, home, &path, block, member, &scope.names);
+                if self.entries.len() == listed {
+                    return Err(format!("{path}::{name} is listed already"));
+                }
+            }
+        }
+        if self.entries.len() == before {
+            return Err("it adds nothing".into());
+        }
+        self.cfg.clear();
         Ok(())
     }
 
@@ -1560,6 +1755,12 @@ fn collect(root: &Path, lists: &[(&str, String)], discovery: bool) -> Result<Pas
     for function in &marked {
         pass.lower(root, &function.module, true)
             .map_err(|error| function.error(&error))?;
+    }
+    for extension in std::mem::take(&mut pass.extensions) {
+        pass.extend(&extension).map_err(|e| {
+            let Extension { home, ident, .. } = &extension;
+            format!("internals.txt: the methods split from {home}::{ident}: {e}")
+        })?;
     }
     pass.widen_trait_declarations(root, &marked)?;
     pass.shapes(root)?;
@@ -2614,6 +2815,207 @@ const LABEL: &str = "é"; struct AfterUnicode;
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
+    }
+
+    /// A crate whose module `parts` holds an `impl` of a type that `hidden`, listed as a whole for
+    /// its marked function, declares.
+    fn split_impl(hidden: &str, parts: &str) -> Fixture {
+        let fixture = Fixture::new("struct Game;\n");
+        fixture.put(
+            "crates/horizon-lower/Cargo.toml",
+            "[package]\nname = 'horizon-lower'\nversion = '0.1.0'\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/lib.rs",
+            "mod hidden; pub mod other;\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/other.rs",
+            "pub struct Thing; pub struct Size;\n",
+        );
+        fixture.put(
+            "crates/horizon-lower/src/hidden.rs",
+            &format!("#[horizon_mod_api_macros::replaceable] fn listed() {{}}\n{hidden}"),
+        );
+        fixture.put("crates/horizon-lower/src/hidden/parts.rs", parts);
+        fixture
+    }
+
+    const PARTS: &str = "horizon_lower::hidden::parts::";
+
+    const KEPT: &str = "use crate::other::Size;\n#[cfg(windows)] use crate::other::Size as String;\nstruct Thing<'a>(&'a u32);\nimpl<'a> Thing<'a> { fn new(x: &'a u32) -> Self { Self(x) } }\n";
+    const MOVED: &str = "impl Thing<'_> { fn size(&self, _: &Size) -> u32 { *self.0 } fn named(&self, _: &String) {} }\n";
+
+    /// `KEPT` with `MOVED` in a module of its own, widened, and the entries it lists.
+    fn moved_impl() -> (Fixture, Vec<Internal>) {
+        let fixture = split_impl(
+            &format!("{KEPT}mod parts;\n"),
+            &format!("use super::*;\n{MOVED}"),
+        );
+        let list = [("internals.txt", format!("{PARTS}Thing\n"))];
+        let entries = widen_with(&fixture.0, &list).unwrap().entries;
+        (fixture, entries)
+    }
+
+    #[test]
+    fn an_impl_moved_to_another_module_keeps_its_entries() {
+        let before = split_impl(&format!("{KEPT}{MOVED}"), "");
+        let before = widen_with(&before.0, &[]).unwrap().entries;
+        let (_after, mut entries) = moved_impl();
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry.path == "horizon_lower::hidden::Thing<'_>::size")
+        );
+        // The parent's conditional import is read as it is for a method that stands there.
+        assert!(entries.iter().any(|entry| {
+            entry
+                .refs
+                .get("String")
+                .is_some_and(|to| to.ends_with("::Size"))
+        }));
+        entries.retain(|entry| entry.path != "horizon_lower::hidden::parts");
+        assert_eq!(before, entries);
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_method_moved_to_another_module_compiles_from_outside() {
+        let (after, _) = moved_impl();
+        // As a mod reaches it: the declared method's type, re-exported from the staged crate.
+        let file = after.0.join("crates/horizon-lower/src/hidden.rs");
+        let staged = fs::read_to_string(&file).unwrap();
+        fs::write(
+            &file,
+            staged.replace("#[horizon_mod_api_macros::replaceable]", ""),
+        )
+        .unwrap();
+        let user = after.0.join("user.rs");
+        fs::write(&user, "pub use horizon_lower::hidden::Thing;\npub fn uses(size: &horizon_lower::other::Size) -> u32 { Thing::new(&3).size(size) }\n").unwrap();
+        for (source, name) in [
+            (
+                after.0.join("crates/horizon-lower/src/lib.rs"),
+                "horizon_lower",
+            ),
+            (user, "user"),
+        ] {
+            let result = std::process::Command::new("rustc")
+                .args(["--edition=2024", "--crate-type=lib", "--emit=metadata"])
+                .args(["--crate-name", name, "-L"])
+                .arg(&after.0)
+                .arg("--extern=horizon_lower")
+                .args(if name == "user" {
+                    &["-Dwarnings"][..]
+                } else {
+                    &[]
+                })
+                .arg(source)
+                .arg("--out-dir")
+                .arg(&after.0)
+                .output()
+                .unwrap();
+            let error = String::from_utf8_lossy(&result.stderr);
+            assert!(result.status.success(), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_impl_that_is_no_plain_file_split_is_refused() {
+        let refused = |hidden: &str, parts: &str, error: &str| {
+            let module = if hidden.contains("mod parts") {
+                ""
+            } else {
+                "mod parts;"
+            };
+            let fixture = split_impl(&format!("{hidden}\n{module}\n"), parts);
+            let list = [("internals.txt", format!("{PARTS}Thing\n"))];
+            let result = widen_with(&fixture.0, &list).map(|widened| widened.entries.len());
+            assert!(
+                result.as_ref().is_err_and(|e| e.contains(error)),
+                "{parts}: {result:?}"
+            );
+        };
+        let thing = "struct Thing; struct Size;";
+        let run = "impl Thing { fn run(&self) {} }";
+        for (parts, error) in [
+            // The type under another name, beside another type of its name.
+            (
+                "use super::*; use super::Thing as Owner; use crate::other::Thing; impl Owner { fn compare(&self, _: Thing) {} }",
+                "item not found",
+            ),
+            // The type or an argument may be another one, on some systems.
+            (
+                "use super::*; #[cfg(windows)] use crate::other::Thing; impl Thing { fn run(&self) {} }",
+                "`Thing` is not taken from",
+            ),
+            (
+                "use super::*; #[cfg(windows)] use crate::other::Size; impl Thing { fn fit(&self, _: [Size; 2]) {} }",
+                "`Size` is not taken from",
+            ),
+            (
+                "use super::*; use crate::other::Thing as r#Thing; impl Thing { fn run(&self) {} }",
+                "`Thing` is not taken from",
+            ),
+            (
+                "#![cfg(windows)] use super::*; impl Thing { fn run(&self) {} }",
+                "starts with a `#![cfg]`",
+            ),
+            (
+                "#![cfg(test)] use super::*; impl Thing { fn run(&self) {} }",
+                "starts with a `#![cfg]`",
+            ),
+            (
+                "use super::*; struct Size; impl Thing { fn fit(&self, _: Size) {} }",
+                "`Size` is not taken from",
+            ),
+            (
+                "use super::*; impl Thing { fn fit(&self, _: super::Size) {} }",
+                "`super` is not taken from",
+            ),
+            (
+                "use super::*; impl Thing { fn fit(&self, _: size!()) {} }",
+                "`size!` is not taken from",
+            ),
+            (
+                "use super::*; use crate::other::*; impl Thing { fn run(&self) {} }",
+                "no other glob",
+            ),
+            ("impl super::Thing { fn run(&self) {} }", "no other glob"),
+            (
+                "use super::*; make_types!(); impl Thing { fn run(&self) {} }",
+                "a macro",
+            ),
+            (
+                "use super::*; impl super::Thing { fn run(&self) {} }",
+                "without a path",
+            ),
+            ("use super::*; impl Thing {}", "adds nothing"),
+            (
+                "use super::*; impl Thing { #[cfg(test)] fn run(&self) {} }",
+                "adds nothing",
+            ),
+        ] {
+            refused(thing, parts, error);
+        }
+        let run = format!("use super::*; {run}");
+        // Two specializations would share one path.
+        refused(
+            "use crate::other::Size; struct Thing<T>(T); impl Thing<Size> { fn run(&self) {} }",
+            "use super::*; impl Thing<u8> { fn run(&self) {} }",
+            "type arguments",
+        );
+        refused(
+            &format!("{thing} impl Thing {{ fn run(&self) {{}} }}"),
+            &run,
+            "listed already",
+        );
+        refused(
+            &format!("struct Thing; mod parts {{ {run} }}"),
+            &run,
+            "inline module",
+        );
+        refused("#[cfg(windows)] struct Thing;", &run, "depends on a cfg");
+        refused("use crate::other::Thing;", &run, "not a listed struct");
     }
 
     #[test]

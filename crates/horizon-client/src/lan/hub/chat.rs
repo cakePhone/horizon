@@ -764,9 +764,37 @@ impl Hub {
         text: &Text,
         parts: bool,
     ) {
+        self.whisper_inner(i, targets, message, text, parts, None);
+    }
+
+    /// A guest's command whisper whose own lines are captured with its command
+    /// output: skip the packets to `captured_conn`, which the caller records.
+    pub fn whisper_captured(
+        &mut self,
+        i: usize,
+        targets: &[usize],
+        message: Option<ChatMessage>,
+        text: &Text,
+        parts: bool,
+        captured_conn: u32,
+    ) {
+        self.whisper_inner(i, targets, message, text, parts, Some(captured_conn));
+    }
+
+    fn whisper_inner(
+        &mut self,
+        i: usize,
+        targets: &[usize],
+        message: Option<ChatMessage>,
+        text: &Text,
+        parts: bool,
+        captured_conn: Option<u32>,
+    ) {
         if targets.is_empty() {
             return;
         }
+        let capture_sender =
+            captured_conn == Some(self.guests[i].conn) && self.guests[i].info.chat_visibility == 0;
         let msg = shown(text, parts);
         let message = message.map(|mut m| {
             if parts {
@@ -782,17 +810,29 @@ impl Hub {
         for &t in targets {
             outgoing.target =
                 Some(self.player_display_name(self.guests[t].uuid, &self.guests[t].name));
-            self.send_command_chat(i, message.as_ref(), &outgoing, || msg.clone());
+            if !capture_sender {
+                self.send_command_chat(i, message.as_ref(), &outgoing, || msg.clone());
+            }
             // A player who asked not to be sent private messages (`player_hide_messages`) is not
             // sent it; the sender's own line stays.
             if !self
                 .lan
                 .shared
                 .hides_line(self.guests[t].uuid, crate::lan::SystemLine::Whisper)
+                && !(capture_sender && t == i)
             {
                 self.send_command_chat(t, message.as_ref(), &incoming, || msg.clone());
             }
         }
+    }
+
+    /// Whether guest `k` hides private messages (`player_hide_messages`).
+    pub fn hides_whisper(&self, k: usize) -> bool {
+        self.guests.get(k).is_some_and(|guest| {
+            self.lan
+                .shared
+                .hides_line(guest.uuid, crate::lan::SystemLine::Whisper)
+        })
     }
 
     /// MsgCommand.sendMessage to players another hub holds (a region): the outgoing line for the sender and the

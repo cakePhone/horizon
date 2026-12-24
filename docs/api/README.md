@@ -24,7 +24,7 @@ section has one page per surface, plus the rules every surface follows:
   needs it.
 - **Our own design.** Horizon's APIs are not modelled on any other project's. Contributors may know other mod
   loaders, renderers and server platforms exist, but their source and API references are never read, copied or
-  paraphrased here, and our names, shapes and docs are not taken from theirs. Vanilla Minecraft 26.3 is the reference for game
+  paraphrased here, and our names, shapes and docs are not taken from theirs. Vanilla Minecraft 26.4.1 is the reference for game
   concepts: ids, commands, `server.properties`, data packs and resource packs.
 - **Safe by default.** A content mod is data and runs no code; a native mod runs with the player's rights, so it is
   off by default, behind a warning and reviewed before the registry lists it; the control

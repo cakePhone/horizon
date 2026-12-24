@@ -1487,6 +1487,7 @@
   "Free for everyone. Each theme has a light and a dark look and remembers the accent you pick under it.": "对所有人免费。每个主题都有浅色和深色外观，并记住你在其中选择的强调色。",
   "Reduced stops the sky, the fades and the slides; buttons still answer at once. System follows your computer's setting.": "减少会停用天空、淡入淡出和滑动动画；按钮仍会立即响应。跟随系统会随电脑的设置切换。",
   "Light or dark, theme, accent colour, glass, blur and Home's background go back to how Horizon ships.": "浅色或深色、主题、强调色、玻璃、模糊和主页背景恢复为 Horizon 的默认设置。",
+  "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.": "启动器在运行期间已更新。请重启启动器，然后重新使用 Microsoft 登录。",
   "The launcher's look is back to how Horizon ships": "启动器外观已恢复为 Horizon 的默认设置",
   "The launcher's look is reset for now, but it could not be saved": "启动器外观已暂时重置，但未能保存",
   "Glass and Blur shape the dark appearance's frosted panels; the light one draws solid white panels.": "玻璃和模糊塑造深色外观的磨砂面板；浅色外观绘制纯白面板。",
@@ -1934,6 +1935,7 @@
   "its index names build {commit}, not {version}'s": "其索引指向构建 {commit}，而非 {version}",
   "its package doesn't say what it uses": "其包没有说明它使用什么",
   "its release lists no checksum for it": "其发布版本没有为它列出校验和",
+  "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.": "macOS 无法验证启动器，因此你的登录只会保留到关闭启动器为止。若要保留登录，请重启 Mac，然后重新登录。",
   "macOS didn't let the launcher read your saved sign-in, which can happen after a launcher update. Try again, enter the password that unlocks your Mac (not your Microsoft password) and choose Always Allow. Or sign in with Microsoft again.": "macOS 不允许启动器读取你保存的登录信息，启动器更新后可能会出现这种情况。请重试，输入用于解锁 Mac 的密码（不是你的 Microsoft 密码），然后选择“始终允许”。也可以重新使用 Microsoft 登录。",
   "missing SDK assets for build {commit}: {archives}": "构建 {commit} 缺少 SDK 文件：{archives}",
   "missing SDK assets: {archives}": "缺少 SDK 文件：{archives}",
@@ -2237,5 +2239,13 @@
   "Go back": "回退",
   "Update this instance, or ask its author for an update made for this game.": "更新此实例，或请作者发布一个为此游戏制作的更新。",
   "The next build tries it, and switches it off if that fails.": "下次构建时会尝试编译它，如果失败则将其关闭。",
-  "The game closed unexpectedly: {error}. Its log may say more.": "游戏意外关闭：{error}。其日志中可能有更多信息。"
+  "The game closed unexpectedly: {error}. Its log may say more.": "游戏意外关闭：{error}。其日志中可能有更多信息。",
+  "Open the router port by itself": "自动打开路由器端口",
+  "When the server runs, ask your router to forward its port (PCP, NAT-PMP or UPnP), keep it open while the server runs and close it when the server stops or this launcher closes. Off by default; not every router answers.": "服务器运行时，请求路由器转发其端口（PCP、NAT-PMP 或 UPnP），在服务器运行期间保持开放，并在服务器停止或本启动器关闭时关闭。默认关闭；并非所有路由器都会响应。",
+  "Friends outside can join at {address} (opened on your router with {method}).": "外部的好友可以通过 {address} 加入（已使用 {method} 在路由器上打开）。",
+  "Opened on your router with {method}: friends outside join your public address on port {port}.": "已使用 {method} 在路由器上打开：外部的好友可通过你的公网地址和端口 {port} 加入。",
+  "Your router did not open the port: {reason}": "路由器没有打开端口：{reason}",
+  "Asking your router to open the port…": "正在请求路由器打开端口…",
+  "The port is opened once the server runs.": "服务器运行后会打开端口。",
+  "This computer has no private network address, so there is no router to ask.": "这台电脑没有专用网络地址，因此没有可请求的路由器。"
 }

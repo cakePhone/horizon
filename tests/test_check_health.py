@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tests.environment import patched_environment
 from tools import check_health, merge_base
 
 
@@ -607,12 +608,12 @@ class PrDeltaTests(unittest.TestCase):
                              {"crates": {}, "max_file_lines": 3})
             write(tmp, "crates/demo/src/lib.rs", "a\nb\nc\nd\n")
             write(tmp, "crates/demo/src/new.rs", "a\nb\nc\nd\ne\n")  # untracked brand-new file
-            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            with patched_environment(GITHUB_ACTIONS=""):
                 code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 0, out)
             self.assertIn("warning: crates/demo/src/lib.rs now has 4 lines (it had 2;", out)
             self.assertIn("warning: crates/demo/src/new.rs now has 5 lines (it had 0;", out)
-            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            with patched_environment(GITHUB_ACTIONS="true"):
                 code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 0, out)
             self.assertIn("\n::warning file=crates/demo/src/new.rs::", "\n" + out)
@@ -643,7 +644,7 @@ class PrDeltaTests(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\n"}, {"crates": {}, "max_file_lines": 3})
                 write(tmp, "crates/demo/src/" + name, "#[allow(dead_code)]\nb\nc\nd\n")
-                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                with patched_environment(GITHUB_ACTIONS="true"):
                     code, out = run_main(*args, "--base", "HEAD")
                 self.assertEqual(code, 1, out)
                 self.assertEqual(len(out.splitlines()), 1, out)

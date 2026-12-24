@@ -30,9 +30,12 @@ pub use crate::world::HealthRules;
 mod accepted_hit;
 mod attack;
 mod hit_attempt;
+mod hit_writes;
 mod living_body;
 pub use accepted_hit::AcceptedHit;
 pub use attack::{damage_type, melee, mob_source, source_damage_type};
+pub use hit_writes::HitWrite;
+use hit_writes::HitWriteQueue;
 pub use living_body::{LiveEntityView, LivingBody, PlayerBody, PlayerHitExtra, SimpleBody};
 /// What `LivingEntity.hurtServer` is about to hurt, for [`DamageHooks::incoming`], or
 /// `LivingEntity.knockback` to push, for [`DamageHooks::knockback`]: the entity and the
@@ -153,6 +156,10 @@ pub struct DamageLevel<'a> {
     /// call takes it. No reborrow copies it, so no other hook, block callback or later hit on
     /// a long-lived level (the mob tick's) reads it.
     hit_entity: Option<mod_api::HitEntity>,
+    /// What the damage hooks of this hit wrote, until its site takes it.
+    hit_writes: HitWriteQueue<'a>,
+    /// Whether the hook this level is lent to may write: one whose site takes `hit_writes`.
+    writable: bool,
 }
 impl<'a> DamageLevel<'a> {
     /// The level of `world`, whose blocks `registry` names.
@@ -193,6 +200,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: None,
             player_extra: None,
             hit_entity: None,
+            hit_writes: HitWriteQueue::default(),
+            writable: false,
         }
     }
     /// The level of `world`, with the random and attachments `lent` took out of it.
@@ -225,6 +234,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: None,
             player_extra: None,
             hit_entity: None,
+            hit_writes: HitWriteQueue::default(),
+            writable: false,
         }
     }
     /// A hookless level over `world` using `random`, for parallel mob lanes that run only while
@@ -260,6 +271,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: None,
             player_extra: None,
             hit_entity: None,
+            hit_writes: HitWriteQueue::default(),
+            writable: false,
         }
     }
     /// The same level, for a shorter borrow. It carries no hurt-entity snapshot: that is
@@ -286,6 +299,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: self.causing_body,
             player_extra: self.player_extra,
             hit_entity: None,
+            hit_writes: HitWriteQueue::Lent(self.hit_writes.queue()),
+            writable: self.writable,
         }
     }
     /// The same level with a task-local random, retaining its typed hook and attachment context
@@ -315,6 +330,8 @@ impl<'a> DamageLevel<'a> {
             causing_body: self.causing_body,
             player_extra: self.player_extra,
             hit_entity: None,
+            hit_writes: HitWriteQueue::Lent(self.hit_writes.queue()),
+            writable: self.writable,
         }
     }
     /// Runs `push` as the short entry of `LivingEntity.knockback` (power and direction), which
@@ -489,9 +506,27 @@ impl<'a> DamageLevel<'a> {
             Hurting::Mob(mob, _) => Some(mob.hit_entity()),
             _ => supplied,
         };
-        let mut level = self.reborrow();
+        let mut level = self.writable_reborrow();
         level.hit_entity = snapshot;
         hook(level, hurting, victim, container)
+    }
+    /// [`Self::reborrow`] for a hook that may write to the hit.
+    fn writable_reborrow(&mut self) -> DamageLevel<'_> {
+        let mut level = self.reborrow();
+        level.writable = !level.client_side;
+        level
+    }
+    /// Whether the hook this level is lent to may write to the hit.
+    pub fn hit_writable(&self) -> bool {
+        self.writable
+    }
+    /// Keep a hook's write for the hit's site ([`Self::take_hit_writes`]).
+    pub fn queue_hit_write(&self, write: HitWrite) {
+        self.hit_writes.queue().borrow_mut().push(write);
+    }
+    /// The writes queued on this level and on its reborrows since the last call, in order.
+    pub fn take_hit_writes(&self) -> Vec<HitWrite> {
+        std::mem::take(&mut *self.hit_writes.queue().borrow_mut())
     }
     /// The hurt entity's read-only snapshot (`LevelRandomHost::hit_entity`): on the level lent to
     /// `living_incoming_damage` for its one call, and on a site's level between
@@ -518,13 +553,13 @@ impl<'a> DamageLevel<'a> {
     /// `LivingDamageEvent.Pre` of the hit on `hurting` ([`DamageHooks::pre`]; nothing without it).
     pub fn damage_pre(&mut self, hurting: Hurting<'_>, container: &mut DamageContainer) {
         if let Some(hook) = self.hooks.pre {
-            hook(self.reborrow(), hurting, container);
+            hook(self.writable_reborrow(), hurting, container);
         }
     }
     /// `LivingDamageEvent.Post` of the hit on `hurting` ([`DamageHooks::post`]; nothing without it).
     pub fn damage_post(&mut self, hurting: Hurting<'_>, container: &DamageContainer) {
         if let Some(hook) = self.hooks.post {
-            hook(self.reborrow(), hurting, container);
+            hook(self.writable_reborrow(), hurting, container);
         }
     }
 }
@@ -665,7 +700,7 @@ impl DamageLevel<'_> {
         let mut block = vanilla;
         if let Some(hook) = self.hooks.shield {
             hook(
-                self.reborrow(),
+                self.writable_reborrow(),
                 hurting,
                 damage,
                 vanilla.blocked,
@@ -1024,6 +1059,9 @@ pub struct PlayerHealth {
     /// A non-hand death-protection stack supplied by `living_death_protection` when neither hand
     /// held one; carried into `apply_totem` instead of consuming a hand slot.
     pub totem_item: Option<crate::items::ItemStack>,
+    /// What damage hooks wrote to anything but this player's own body, for the game to do once
+    /// the hit is over (`Game::apply_player_hit_writes`).
+    pub hit_writes: Vec<HitWrite>,
 }
 impl PlayerHealth {
     pub fn new(resources: &HealthResources, attributes: &mut Attributes) -> Result<Self> {
@@ -1066,6 +1104,7 @@ impl PlayerHealth {
                 last_stamp: 0,
             },
             accepted_hit: None,
+            hit_writes: Vec::new(),
             permanently_invulnerable: false,
             invulnerable_time: 0,
             hurt_animation_time: 0,
@@ -1571,6 +1610,8 @@ impl PlayerMotion {
             hit.stopped_sleeping = true;
             self.wake_pending = true;
         }
+        // The two halves of a hit may run on levels of their own: take each one's writes.
+        self.apply_hit_writes(level.take_hit_writes());
         Ok(result)
     }
     /// Whether `set_health(value, false)` would change nothing: the health already holds exactly `value`

@@ -220,7 +220,7 @@ Server benchmarks of mob ticking and natural spawning move by +-20% MSPT between
 
 ```sh
 cargo build --locked --release -p horizon-client --example mob_tick_bench --features mob-tick-bench
-./target/release/examples/mob_tick_bench --resources .local/horizon-client/26.3 \
+./target/release/examples/mob_tick_bench --resources .local/horizon-client/26.4.1 \
     [--mobs 1500] [--ticks 80] [--repeats 15] [--seed 1234] [--spawning on|off] [--json out.json]
 ```
 
@@ -229,7 +229,7 @@ On a Blacksmith testbox (the usual place for server numbers), copy the prepared 
 ```sh
 cd "$(git rev-parse --show-toplevel)"
 blacksmith testbox warmup testbox.yml --ref testbox/agents --idle-timeout 15   # note the tbx_… id
-# copy .local/horizon-client/26.3 to ~/.local/horizon-client/26.3 on the box (see server benchmarks)
+# copy .local/horizon-client/26.4.1 to ~/.local/horizon-client/26.4.1 on the box (see server benchmarks)
 blacksmith testbox run --id <id> "set -o pipefail; cargo build --locked --release -p horizon-client --example mob_tick_bench --features mob-tick-bench && ./target/release/examples/mob_tick_bench --resources ~/.local/horizon-client/26.3 --json ~/mob-base.json"
 # the same at the branch, then alternate base/branch runs a few times and take the medians
 blacksmith testbox stop --id <id>

@@ -139,15 +139,19 @@ impl Renderer {
         // The arenas' looks follow before the next frame (`follow_terrain_looks`).
         self.external = pack;
         self.executor = capabilities;
+        // A new pack's guide starts with no last frame.
+        self.motion_guide = None;
         self.pack_metadata = None;
         None
     }
 
-    /// Every section is gone (a new world, a new dimension): so are the pack's kept resources.
+    /// Every section is gone (a new world, a new dimension): so are the pack's kept resources
+    /// and the motion guide's last frame.
     pub(in crate::gfx) fn ray_clear(&mut self) {
         if let Some(pipeline) = &mut self.external {
             pipeline.world_cleared();
         }
+        self.motion_guide = None;
         if let Some(rt) = &mut self.ray_scene {
             rt.clear();
         }

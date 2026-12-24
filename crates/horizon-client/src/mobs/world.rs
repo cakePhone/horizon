@@ -218,6 +218,7 @@ impl<'a> MobWorld<'a> {
             village: None,
             species_slots: None,
             others_solid: None,
+            solid_entities: &[],
             player: None,
             teams: std::sync::Arc::clone(&self.teams),
             ..self.clone()

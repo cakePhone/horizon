@@ -117,6 +117,10 @@ A new call replaces the current muffle; `ticks` of 0 ends it immediately. The ef
 
 Play the accompanying sound through `ClientHost::play_local_sound` with a `SoundPlay`.
 
+For interface sounds, `SoundPlay::ui(id)` plays at the listener without distance attenuation, at volume and
+pitch `1.0`. To match an ordinary vanilla button click, use
+`SoundPlay::ui("minecraft:ui.button.click").with_volume(0.25)`.
+
 ## Per-sound filters and shared reverbs
 
 `SoundPlay::effects` (`SoundEffects`, defaulting to `SoundEffects::NONE`) lets a client mod shape an individual sound's gain, direct filtering, and sends to three shared reverb buses. Set it through `SoundPlay::with_effects` (for `play_local_sound`) or by editing `sound.effects` in `Hooks::play_sound`.
@@ -244,6 +248,20 @@ item's `camera_overlay`, such as the carved pumpkin's blur), `PowderSnow`, `Port
 it draws. Change `alpha` (0 to 1) to fade it, or cancel the hook to leave it out. To draw your own in its place, use a
 HUD layer registered below `minecraft:crosshair`. The block, water and fire overlays are
 `extract_block_screen_effect`'s, and the nausea swirl is not asked about.
+
+## Skipping or changing the totem animation
+
+`item_activation` is asked once before the item activation animation starts: the item that flies up to the screen
+when a totem of undying saves the player (`GameRenderer.displayItemActivation`). `event.stack` is the item the game
+would show; change it to show another one, or cancel the hook to skip the animation. The totem's particles, sound and
+rumble still happen. `ClientHost::show_item_activation(stack)` plays the animation with any item, as Java mods do with
+`GameRenderer.displayItemActivation`; that call is not asked through `item_activation`.
+
+```rust,ignore
+fn item_activation(&self, _: &dyn ClientHost, event: &mut ItemActivationEvent<'_>) -> Flow {
+    Flow::Cancel // no totem animation
+}
+```
 
 ## Pausing and stopping sounds by source
 

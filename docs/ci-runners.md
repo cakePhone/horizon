@@ -406,6 +406,27 @@ shrunk). It takes the data by the rules above and adds none:
   table. All are kept 3 days.
 - **Cost.** One 16-vCPU runner per 8 slices, plus one for the build.
 
+### The daily tests
+
+`.github/workflows/daily-tests.yml` runs horizon-client's tests marked `daily` (tools/ci/ignored-tests/README.md) every
+night when `main` moved, on eight of GitHub's own runners, which are free for a public repository. It is no check of a
+pull request, the merge queue or a Nightly. It takes the data by the fuzzer's rules above, with these differences:
+
+- **Main only.** It starts on its schedule or by hand (`gh workflow run daily-tests.yml`), and the plan job fails unless
+  the run is on `refs/heads/main` of this repository. The jobs with the data and with the issue check that again. As
+  above, write access is the guard against a branch that edits the workflow file itself.
+- **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
+  fills the memory costs its own result only. One that fails runs once more, alone, before it counts.
+- **Skipped tests.** Rows with the reason `wasm-fixture` need a compiled guest that no workflow builds. The log, the run's
+  summary and the issue name them with that reason. One whose test is gone makes the run red, like any other row.
+- **What leaves the runner.** One JSON file per job with test names, panic locations in tracked sources and counts. What
+  a test prints is never logged or uploaded.
+- **The issue.** `tools/ci/daily_summary.py` keeps one issue, "Daily tests": the failing tests and since when, a comment
+  when a new one fails, closed when all are green. A result that is missing, compared with the rows by name, is red too:
+  the issue says "Results incomplete" and the summary job fails. Known failures are the rows of `tools/ci/ignored-tests/`.
+
+`tests/test_ci_daily_tests.py` pins this, and compares the step that holds the secrets with hosted parity's.
+
 ## Which jobs, and when
 
 The repository variable `SELF_HOSTED_CI` decides, from the next job queued (queued jobs keep the runner they asked

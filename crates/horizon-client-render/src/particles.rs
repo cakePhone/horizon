@@ -2826,10 +2826,10 @@ impl ParticleEngine {
                 q
             }
             T::Freezing => {
-                // FreezingParticle: the quad size the shared constructor drew,
-                // then the particle's own drift, gravity and a sprite fixed at
-                // birth.
-                let mut q = Particle::at(r, ty, p);
+                // FreezingParticle calls the moving SingleQuadParticle constructor
+                // before replacing the initial velocity. Its random draws still
+                // determine the quad size and the particle's subsequent drift.
+                let mut q = Particle::moving(r, ty, p, v);
                 for (i, scale) in [1.0, 0.25, 1.0].into_iter().enumerate() {
                     q.velocity[i] = f64::from((r.next_float() * 2.0 - 1.0) * 0.01 * scale);
                 }

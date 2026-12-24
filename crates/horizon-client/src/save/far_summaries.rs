@@ -4,7 +4,11 @@
 //! files of their own under `data/horizon_far_summaries/` in the level's
 //! folder, which vanilla never reads. A far read of a saved chunk is then one
 //! small record instead of the whole chunk decoded. Tiles of one block a
-//! column, the nearest, decode the chunk itself.
+//! column, the nearest, decode the chunk itself. Coarser tiles (`32` and `64`
+//! blocks a column) read only each chunk's `16`-wide column
+//! ([`FarSummaries::read_coarsest`]) and aggregate the `2x2` or `4x4` saved
+//! chunks covering the cell with `Column::reduced_square`, keeping the
+//! on-disk per-chunk [`FORMAT`] = 2 layout unchanged.
 //!
 //! Far terrain writes a chunk's summary when it first reads the chunk at a
 //! stride a summary has and finds none (`SaveDir::lod_saved`, on its own
@@ -41,8 +45,9 @@ const FORMAT: i32 = 2;
 const FORMAT_KEY: &str = "HorizonFarSummary";
 /// The record of a chunk with no far columns (a proto chunk).
 const NO_COLUMNS: &str = "HorizonFarNone";
-/// The column widths a summary keeps: every saved tile stride but one, up to
-/// `far_lod::SAVED_LOD_STRIDE`.
+/// The column widths a per-chunk summary keeps: every saved tile stride
+/// within a chunk (`2`, `4`, `8`, `16`). Coarser strides (`32`, `64`)
+/// aggregate the `16`-wide column across `2x2` or `4x4` saved chunks.
 const WIDTHS: [usize; 4] = [2, 4, 8, 16];
 /// Spans a column may hold in a record read back, and materials a record.
 const MAX_SPANS: usize = 4096;
@@ -82,6 +87,16 @@ pub(super) enum Summary {
     Missing,
 }
 
+/// Only the chunk's `16`-wide column, for coarser strides (`32`, `64`) that
+/// aggregate across `2x2` or `4x4` saved chunks.
+pub(super) enum CoarseSummary {
+    /// The chunk's `16`-wide column (`None` for a proto chunk).
+    Column(Option<Column>),
+    /// None written for it, or for another save of it, or by another layout
+    /// or state table.
+    Missing,
+}
+
 pub(super) struct FarSummaries {
     dir: PathBuf,
     /// [`tables_hash`] of the level's block states and biomes.
@@ -116,27 +131,34 @@ impl FarSummaries {
         (self.clock)() > u64::from(timestamp)
     }
 
-    /// Chunk `x z`'s summary, if one was written for its record saved at
-    /// `timestamp`.
-    pub(super) fn read(&self, x: i32, z: i32, timestamp: u32) -> Summary {
+    /// The validated summary tag for chunk `x z` saved at `timestamp`, if
+    /// present and matching [`FORMAT`], `DataVersion`, and [`Self::tables`].
+    fn read_record(&self, x: i32, z: i32, timestamp: u32) -> Option<NamedTag> {
         let record = {
             let mut regions = self.regions.lock().unwrap_or_else(|e| e.into_inner());
             self.region(&mut regions, (x >> 5, z >> 5), false)
                 .and_then(|region| region.read(ChunkPos::new(x, z)).ok().flatten())
         };
-        let Some(root) = record
+        let root = record
             .filter(|record| record.timestamp == timestamp)
-            .and_then(|record| record.nbt(Limits::default()).ok())
-        else {
-            return Summary::Missing;
-        };
+            .and_then(|record| record.nbt(Limits::default()).ok())?;
         let tag = &root.tag;
         if tag.get(FORMAT_KEY) != Some(&Tag::Int(FORMAT))
             || tag.get("DataVersion") != Some(&Tag::Int(horizon_world::DATA_VERSION))
             || tag.get("States") != Some(&Tag::Long(self.tables))
         {
-            return Summary::Missing;
+            return None;
         }
+        Some(root)
+    }
+
+    /// Chunk `x z`'s summary, if one was written for its record saved at
+    /// `timestamp`.
+    pub(super) fn read(&self, x: i32, z: i32, timestamp: u32) -> Summary {
+        let Some(root) = self.read_record(x, z, timestamp) else {
+            return Summary::Missing;
+        };
+        let tag = &root.tag;
         if tag.get(NO_COLUMNS).is_some() {
             return Summary::Columns(None);
         }
@@ -146,6 +168,25 @@ impl FarSummaries {
                 None => Summary::Missing,
             },
             _ => Summary::Missing,
+        }
+    }
+
+    /// Chunk `x z`'s `16`-wide summary column, without allocating the finer
+    /// widths (`2`, `4`, `8`), for coarser tiles (`stride = 32, 64`).
+    pub(super) fn read_coarsest(&self, x: i32, z: i32, timestamp: u32) -> CoarseSummary {
+        let Some(root) = self.read_record(x, z, timestamp) else {
+            return CoarseSummary::Missing;
+        };
+        let tag = &root.tag;
+        if tag.get(NO_COLUMNS).is_some() {
+            return CoarseSummary::Column(None);
+        }
+        match tag.get("Columns") {
+            Some(Tag::ByteArray(bytes)) => match decode_coarsest(bytes) {
+                Some(column) => CoarseSummary::Column(Some(column)),
+                None => CoarseSummary::Missing,
+            },
+            _ => CoarseSummary::Missing,
         }
     }
 
@@ -277,65 +318,110 @@ fn encode_reduced(reduced: &Reduced) -> Vec<u8> {
     out
 }
 
-/// `encode_reduced`'s columns, or `None` for bytes it doesn't write.
-fn decode_reduced(bytes: &[u8]) -> Option<Reduced> {
-    let mut bytes = bytes.iter().copied();
-    let mut next = || -> Option<u32> {
-        let mut value = 0u32;
-        for shift in (0..35).step_by(7) {
-            let byte = bytes.next()?;
-            value |= u32::from(byte & 0x7f).checked_shl(shift)?;
-            if byte & 0x80 == 0 {
-                return Some(value);
-            }
+fn next_varint(bytes: &mut std::iter::Copied<std::slice::Iter<'_, u8>>) -> Option<u32> {
+    let mut value = 0u32;
+    for shift in (0..35).step_by(7) {
+        let byte = bytes.next()?;
+        value |= u32::from(byte & 0x7f).checked_shl(shift)?;
+        if byte & 0x80 == 0 {
+            return Some(value);
         }
-        None
-    };
-    let count = usize::try_from(next()?)
+    }
+    None
+}
+
+fn decode_materials(
+    bytes: &mut std::iter::Copied<std::slice::Iter<'_, u8>>,
+) -> Option<Vec<(BlockStateId, u16, u16)>> {
+    let count = usize::try_from(next_varint(bytes)?)
         .ok()
         .filter(|&n| n <= MAX_MATERIALS)?;
     let mut materials = Vec::with_capacity(count);
     for _ in 0..count {
-        let state = BlockStateId(next()?);
-        let biome = u16::try_from(next()?).ok()?;
-        let light = u16::try_from(next()?).ok()?;
+        let state = BlockStateId(next_varint(bytes)?);
+        let biome = u16::try_from(next_varint(bytes)?).ok()?;
+        let light = u16::try_from(next_varint(bytes)?).ok()?;
         materials.push((state, biome, light));
     }
-    let mut level = |width: usize| -> Option<Vec<Column>> {
+    Some(materials)
+}
+
+fn decode_column(
+    bytes: &mut std::iter::Copied<std::slice::Iter<'_, u8>>,
+    materials: &[(BlockStateId, u16, u16)],
+    keep: bool,
+) -> Option<Option<Column>> {
+    let count = usize::try_from(next_varint(bytes)?)
+        .ok()
+        .filter(|&n| n <= MAX_SPANS)?;
+    let mut column = if keep {
+        let mut column = Column::default();
+        column.spans.reserve(count);
+        Some(column)
+    } else {
+        None
+    };
+    let mut below = 0i32;
+    for _ in 0..count {
+        let gap = next_varint(bytes)?;
+        let min = below.checked_add((gap >> 1) as i32 ^ -((gap & 1) as i32))?;
+        let max = min.checked_add(i32::try_from(next_varint(bytes)?).ok()?)?;
+        let (state, biome, light) = *materials.get(usize::try_from(next_varint(bytes)?).ok()?)?;
+        let span = Span {
+            min: i16::try_from(min).ok()?,
+            max: i16::try_from(max).ok()?,
+            state,
+            biome,
+            light,
+        };
+        if let Some(column) = column.as_mut() {
+            column.spans.push(span);
+        }
+        below = max;
+    }
+    Some(column)
+}
+
+/// `encode_reduced`'s columns, or `None` for bytes it doesn't write.
+fn decode_reduced(bytes: &[u8]) -> Option<Reduced> {
+    let mut bytes = bytes.iter().copied();
+    let materials = decode_materials(&mut bytes)?;
+    let mut levels = Vec::with_capacity(WIDTHS.len());
+    for width in WIDTHS {
         let side = 16 / width;
         let mut columns = Vec::with_capacity(side * side);
         for _ in 0..side * side {
-            let count = usize::try_from(next()?).ok().filter(|&n| n <= MAX_SPANS)?;
-            let mut column = Column::default();
-            column.spans.reserve(count);
-            let mut below = 0i32;
-            for _ in 0..count {
-                let gap = next()?;
-                let min = below.checked_add((gap >> 1) as i32 ^ -((gap & 1) as i32))?;
-                let max = min.checked_add(i32::try_from(next()?).ok()?)?;
-                let (state, biome, light) = *materials.get(usize::try_from(next()?).ok()?)?;
-                column.spans.push(Span {
-                    min: i16::try_from(min).ok()?,
-                    max: i16::try_from(max).ok()?,
-                    state,
-                    biome,
-                    light,
-                });
-                below = max;
-            }
-            columns.push(column);
+            columns.push(
+                decode_column(&mut bytes, &materials, true)?.expect("keep = true returns a column"),
+            );
         }
-        Some(columns)
-    };
-    let mut levels = Vec::with_capacity(WIDTHS.len());
-    for width in WIDTHS {
-        levels.push(level(width)?);
+        levels.push(columns);
     }
-    drop(level);
-    if next().is_some() {
+    if bytes.next().is_some() {
         return None;
     }
     Some(Reduced(levels.try_into().ok()?))
+}
+
+/// Only the `16`-wide column from `encode_reduced`'s bytes, validating and
+/// skipping the finer widths (`2`, `4`, `8`) without allocating their columns.
+fn decode_coarsest(bytes: &[u8]) -> Option<Column> {
+    let mut bytes = bytes.iter().copied();
+    let materials = decode_materials(&mut bytes)?;
+    let (&last, finer) = WIDTHS.split_last()?;
+    debug_assert_eq!(last, 16);
+    for &width in finer {
+        let side = 16 / width;
+        for _ in 0..side * side {
+            decode_column(&mut bytes, &materials, false)?;
+        }
+    }
+    let column =
+        decode_column(&mut bytes, &materials, true)?.expect("keep = true returns a column");
+    if bytes.next().is_some() {
+        return None;
+    }
+    Some(column)
 }
 
 #[cfg(test)]
@@ -631,6 +717,153 @@ mod tests {
         region.write(ChunkPos::new(1, 2), &record.unwrap()).unwrap();
         drop(regions);
         assert!(matches!(ours.read(1, 2, 100), Summary::Missing));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decode_coarsest_matches_decode_reduced_and_rejects_corrupt_bytes() {
+        let mut columns: [Column; 256] = std::array::from_fn(|i| {
+            let mut column = Column::default();
+            column.spans.push(Span {
+                min: -64,
+                max: 60 + (i % 3) as i16,
+                state: BlockStateId(1 + (i % 4) as u32),
+                biome: (i % 5) as u16,
+                light: 240,
+            });
+            column
+        });
+        // Add a tall tower on one column so the 16-wide summary carries multiple spans.
+        columns[5 * 16 + 3].spans.push(Span {
+            min: 61,
+            max: 180,
+            state: BlockStateId(9),
+            biome: 2,
+            light: 0x00f0,
+        });
+        let reduced = Reduced::of(&columns);
+        let bytes = encode_reduced(&reduced);
+        let full = decode_reduced(&bytes).expect("valid encoded summary");
+        let coarsest = decode_coarsest(&bytes).expect("valid coarsest column");
+        assert_eq!(&coarsest, full.column(0, 0, 16).unwrap());
+        assert_eq!(coarsest.spans.last().unwrap().max, 180);
+
+        // Trailing bytes, truncation, and invalid material index are rejected.
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(decode_coarsest(&trailing).is_none());
+        assert!(decode_coarsest(&bytes[..bytes.len() - 1]).is_none());
+        let mut bad_material = Vec::new();
+        varint(&mut bad_material, 0); // 0 materials
+        varint(&mut bad_material, 1); // 1 span referencing missing material 0
+        varint(&mut bad_material, 0);
+        varint(&mut bad_material, 1);
+        varint(&mut bad_material, 0);
+        assert!(decode_coarsest(&bad_material).is_none());
+    }
+
+    #[test]
+    fn read_coarsest_handles_format_2_and_rejects_old_or_stale_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-far-summaries-coarsest-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let make = |tables| FarSummaries {
+            dir: dir.clone(),
+            tables,
+            regions: Default::default(),
+            clock: unix_seconds,
+        };
+        let mut column = Column::default();
+        column.spans.push(Span {
+            min: -64,
+            max: 64,
+            state: BlockStateId(1),
+            biome: 0,
+            light: 240,
+        });
+        let mut tower = column.clone();
+        tower.spans.push(Span {
+            min: 64,
+            max: 140,
+            state: BlockStateId(2),
+            biome: 1,
+            light: 240,
+        });
+        let columns: [Column; 256] = std::array::from_fn(|i| {
+            if i == 0 {
+                tower.clone()
+            } else {
+                column.clone()
+            }
+        });
+        let reduced = Reduced::of(&columns);
+        let ours = make(42);
+        ours.write(2, 3, 100, Some(&reduced));
+        ours.write(4, 3, 100, None);
+
+        // Existing FORMAT = 2 record reads back cleanly through `read_coarsest`.
+        let CoarseSummary::Column(Some(read)) = ours.read_coarsest(2, 3, 100) else {
+            panic!("expected FORMAT = 2 coarsest column");
+        };
+        assert_eq!(read, *reduced.column(0, 0, 16).unwrap());
+        // Proto chunk marker reads as `Column(None)`.
+        assert!(matches!(
+            ours.read_coarsest(4, 3, 100),
+            CoarseSummary::Column(None)
+        ));
+        // Wrong timestamp or wrong state-table hash reads as `Missing`.
+        assert!(matches!(
+            ours.read_coarsest(2, 3, 101),
+            CoarseSummary::Missing
+        ));
+        let other_tables = make(43);
+        assert!(matches!(
+            other_tables.read_coarsest(2, 3, 100),
+            CoarseSummary::Missing
+        ));
+
+        // Legacy FORMAT = 1 and unknown FORMAT = 99 records read as `Missing` without crashing.
+        for (cx, tag) in [
+            (
+                5,
+                Tag::compound([
+                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                    ("HorizonFarTerrain", Tag::Int(1)),
+                    ("columns", Tag::IntArray(vec![0; 512])),
+                ]),
+            ),
+            (
+                6,
+                Tag::compound([
+                    (FORMAT_KEY, Tag::Int(99)),
+                    ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                    ("States", Tag::Long(42)),
+                    ("Columns", Tag::ByteArray(encode_reduced(&reduced))),
+                ]),
+            ),
+        ] {
+            let record = ChunkRecord::from_nbt(
+                &NamedTag {
+                    name: "".into(),
+                    tag,
+                },
+                Compression::Zlib,
+                100,
+                Limits::default(),
+            )
+            .unwrap();
+            let mut regions = ours.regions.lock().unwrap();
+            let region = ours.region(&mut regions, (0, 0), true).unwrap();
+            region.write(ChunkPos::new(cx, 3), &record).unwrap();
+            drop(regions);
+            assert!(matches!(
+                ours.read_coarsest(cx, 3, 100),
+                CoarseSummary::Missing
+            ));
+            assert!(matches!(ours.read(cx, 3, 100), Summary::Missing));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

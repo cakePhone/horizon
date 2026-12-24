@@ -141,6 +141,9 @@ impl LodSampler for AliasSampler {
     fn set_approximate(&mut self, approximate: bool) {
         self.inner.set_approximate(approximate);
     }
+    fn set_max_saved_stride(&mut self, stride: i32) {
+        self.inner.set_max_saved_stride(stride);
+    }
     fn sample(&mut self, x: i32, z: i32) -> Option<Surface> {
         let (dx, dz) = self.offset(x, z);
         self.inner.sample(x - dx, z - dz)

@@ -283,3 +283,85 @@ mod recipes {
         assert!(recipes.is_err());
     }
 }
+
+mod broken_mod_files {
+    //! What a load leaves out of the content mods' data, and what it refuses.
+    use super::*;
+    use horizon_world::conditions::LoadConditions;
+
+    /// The mods' data comes from the built-in pack and as content of its own; a pack below them
+    /// brings the built-in one's shared files once more.
+    fn stack(root: &std::path::Path, files: &[(&str, &str)], in_world: &[(&str, &str)]) -> PackStack {
+        let source = |files: &[(&str, &str)]| {
+            let files = files.iter().map(|(name, text)| {
+                let file = Resource::bytes((*text).into()).owned_by("voltz".into());
+                (format!("data/voltz/{name}.json"), file)
+            });
+            ResourceSource::indexed(files.collect())
+        };
+        let mods = source(files);
+        let mut stack = pack_stack(root, root, &mods, &mods, false, &[], &[]);
+        stack.packs = vec![Arc::new(DataPack::from_source("world".into(), source(in_world)))];
+        stack.enabled = vec!["world".into()];
+        stack
+    }
+
+    #[test]
+    fn every_copy_of_a_skipped_file_leaves_the_tables() {
+        let root = tempfile::tempdir().unwrap();
+        let files = [
+            ("loot_table/bad", r#"{"pools":[{"entries":[]}]}"#),
+            ("loot_table/good", r#"{"pools":[]}"#),
+        ];
+        let mut stack = stack(root.path(), &files, &files);
+        stack.below_vanilla = 1;
+        let mod_data = registry_graph::ModData {
+            source: stack.content.source(),
+            root: root.path(),
+        };
+        let (_, skipped) = registry_graph::check(
+            &stack.selected_packs(),
+            Default::default(),
+            &LoadConditions::new([]),
+            &mod_data,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(stack.skipped_files.set(skipped).is_ok());
+        let files: Vec<_> = content_overlay(&stack).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(files, ["loot_table/voltz:good"]);
+    }
+
+    /// A slot source only its codec refuses goes, with the one that needs it. A world pack's same
+    /// file refuses the load.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mods_bad_slot_source_is_skipped_and_a_world_packs_refuses_the_load() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let bad = r#"{"type":"slot_range","slots":"no_such_slot"}"#;
+            let files = [
+                ("slot_source/good", r#"{"type":"slot_range","slots":"container.0"}"#),
+                ("slot_source/bad", bad),
+                ("slot_source/user", r#"{"type":"group","terms":["voltz:bad"]}"#),
+                ("tags/slot_source/all", r#"{"values":["voltz:good","voltz:bad"]}"#),
+            ];
+            let root = game.options.resources.clone();
+            let conditions = LoadConditions::new([]);
+            let load = |files: &[(&str, &str)], in_world: &[(&str, &str)]| {
+                let stack = stack(&root, files, in_world);
+                let packs = stack.selected_packs();
+                let mut store = DataStore::load_with_conditions(&packs, &conditions);
+                let result = stack.validate(game, &mut store, &conditions, &root);
+                (store, result.map_err(|error| error.to_string()))
+            };
+            let (store, result) = load(&files, &[]);
+            assert_eq!(result, Ok(()));
+            assert_eq!(store.slot_sources.into_keys().collect::<Vec<_>>(), ["voltz:good"]);
+            assert_eq!(store.slot_source_tags["voltz:all"].len(), 1);
+
+            let (_, result) = load(&files[..1], &[("slot_source/bad", bad)]);
+            let error = result.unwrap_err();
+            assert!(error.contains("voltz:bad"), "{error}");
+        });
+    }
+}

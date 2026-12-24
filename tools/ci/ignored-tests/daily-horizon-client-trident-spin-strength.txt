@@ -1,0 +1,1 @@
+horizon-client game::trident::tests::trident_spin_strength_comes_from_the_component lib daily resources

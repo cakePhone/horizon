@@ -1,0 +1,3 @@
+ids = ["method:prelude::ClientOptionsClientHost::toggle_attack", "method:prelude::ClientOptionsClientHost::toggle_use"]
+why = "Expose the client's Toggle Attack and Toggle Use options through ClientHost::toggle_attack() and toggle_use(), so a mod that presses key.attack or key.use with set_mapping_down knows whether the mapping latches and releases it correctly, without changing ClientInputOptions' wire layout."
+migrate = "Nothing to change: both reads are additive and ClientInputOptions is unchanged."

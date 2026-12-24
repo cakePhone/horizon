@@ -160,6 +160,44 @@ pub fn shown_equipment() -> mod_api::EquipmentRender {
     SHOWN_EQUIPMENT.get()
 }
 
+thread_local! {
+    /// The tint a mod's `render_living_pre` gave the model of the entity being drawn on this
+    /// thread ([`ModelTintScope`]), as `body_color` packs colours; white outside one.
+    static MODEL_TINT: std::cell::Cell<u32> = const { std::cell::Cell::new(u32::MAX) };
+}
+
+/// Multiplies the body colour ([`body_color`]) of the entity being drawn by a mod's tint until it
+/// is dropped: its own model, not its armour, held items or other layers.
+#[must_use]
+pub struct ModelTintScope(u32);
+impl ModelTintScope {
+    /// Tints the entity's own model by `argb` (`0xAARRGGBB`) until the scope is dropped. An alpha
+    /// below 255 draws the model translucent, as an invisible teammate's is.
+    pub fn enter(argb: u32) -> Self {
+        let (a, r, g, b) = (
+            argb >> 24,
+            (argb >> 16) & 255,
+            (argb >> 8) & 255,
+            argb & 255,
+        );
+        Self(MODEL_TINT.replace(a << 24 | b << 16 | g << 8 | r))
+    }
+}
+impl Drop for ModelTintScope {
+    fn drop(&mut self) {
+        MODEL_TINT.set(self.0);
+    }
+}
+
+/// `ARGB.multiply` of two colours packed alike: each channel `a * b / 255`.
+fn multiply_color(a: u32, b: u32) -> u32 {
+    (0..4).fold(0, |out, i| {
+        let shift = i * 8;
+        let channel = ((a >> shift) & 255) * ((b >> shift) & 255) / 255;
+        out | channel << shift
+    })
+}
+
 struct ModelPosedContext {
     context: std::sync::Arc<horizon_world::native_load_context::LoopContext>,
     entity_id_override: Option<u32>,
@@ -907,8 +945,27 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
         _ => (m.kind.model_name().into(), m.kind.texture.as_str().into()),
     }
 }
-/// LivingEntityRenderer.getModelTint (tropical fish base colour).
+/// LivingEntityRenderer.getModelTint (tropical fish base colour), times the tint a mod gave the
+/// model ([`ModelTintScope`]).
 pub fn body_color(m: &Mob, alpha: f32) -> u32 {
+    let color = vanilla_body_color(m, alpha);
+    match MODEL_TINT.get() {
+        u32::MAX => color,
+        tint => multiply_color(color, tint),
+    }
+}
+
+/// `forceTransparent`'s body colour: [`body_color`] at `baseColor` 654311423 (alpha 38), times the
+/// tint a mod gave the model.
+pub fn translucent_body_color(m: &Mob, alpha: f32) -> u32 {
+    let color = (vanilla_body_color(m, alpha) & 0x00FF_FFFF) | 0x2600_0000;
+    match MODEL_TINT.get() {
+        u32::MAX => color,
+        tint => multiply_color(color, tint),
+    }
+}
+
+fn vanilla_body_color(m: &Mob, alpha: f32) -> u32 {
     match m.species() {
         Species::Wolf => super::tame::tint(m, alpha),
         Species::TropicalFish => abgr(dye(m.extra.variant2 as usize)),
@@ -4296,6 +4353,28 @@ fn empty_mob_data() -> MobData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A mod's tint multiplies a cow's white body while its scope lasts, the see-through body of
+    /// an invisible teammate too, and leaves with the scope.
+    #[test]
+    fn a_mods_tint_multiplies_the_body_colour_while_it_is_held() {
+        let cow = Mob::new(
+            1,
+            crate::mobs::sensor_scan_tests::kind(),
+            horizon_core::geometry::Vec3::ZERO,
+            0.0,
+        );
+        assert_eq!(body_color(&cow, 0.0), 0xFFFF_FFFF);
+        assert_eq!(translucent_body_color(&cow, 0.0), 0x26FF_FFFF);
+        {
+            // ARGB a 0x80, r 0xFF, g 0x40, b 0; packed ABGR as vertices carry it.
+            let _tint = ModelTintScope::enter(0x80FF_4000);
+            assert_eq!(body_color(&cow, 0.0), 0x8000_40FF);
+            // 0x26 * 0x80 / 255 = 0x13.
+            assert_eq!(translucent_body_color(&cow, 0.0), 0x1300_40FF);
+        }
+        assert_eq!(body_color(&cow, 0.0), 0xFFFF_FFFF);
+    }
 
     #[test]
     fn unknown_hidden_parts_report_once_per_kind_and_name() {

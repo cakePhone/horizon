@@ -24,6 +24,7 @@ horizon-mod-api-gen game_modules::tests::existing_game_exports_keep_their_visibi
 horizon-mod-api-gen hook_targets::tests::every_catalog_target_resolves_and_missing_function_is_rejected lib daily slow
 horizon-stage horizon_stage_scans_through_its_child test:scan_child daily child-process
 horizon-mod-api-gen host::state_write_tests::boolean_state_writes_refuse_before_mutation_without_changing_the_bool_contract lib daily child-process
+horizon-mod-api-gen internals::tests::a_method_moved_to_another_module_compiles_from_outside lib daily child-process
 horizon-mod-api-gen internals::tests::discovery_keeps_the_catalog_and_normal_output_and_reports_compiler_uses lib daily child-process
 horizon-mod-api-gen internals::tests::listed_function_module_helpers_compile_from_outside lib daily child-process
 horizon-mod-api-gen internals::tests::staged_signatures_expose_private_types_and_traits lib daily child-process

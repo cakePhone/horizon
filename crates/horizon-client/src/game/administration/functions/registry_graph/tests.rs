@@ -367,8 +367,15 @@ fn only_the_highest_resource_and_replaced_tag_entries_are_admitted() {
     );
     let low = DataPack::builtin(&dir.join("low"));
     let high = DataPack::builtin(&dir.join("high"));
-    let check =
-        |packs: &[&DataPack]| check(packs, Registries::default(), &LoadConditions::default());
+    let mod_data = ModData {
+        source: &ResourceSource::default(),
+        root: &dir,
+    };
+    let conditions = LoadConditions::default();
+    let check = |packs: &[&DataPack]| {
+        let none = BTreeMap::new();
+        check(packs, Registries::default(), &conditions, &mod_data, &none)
+    };
     assert!(check(&[&low, &high]).is_ok());
     assert!(check(&[&high, &low]).is_err());
     write(
@@ -385,4 +392,133 @@ fn only_the_highest_resource_and_replaced_tag_entries_are_admitted() {
             .any(|line| line.contains("p:missing"))
     );
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A content mod's bad files are left out, with what only they made valid, and the rest of the mod
+/// stays. The same files in a world's pack refuse the load.
+#[test]
+fn a_mods_bad_files_are_skipped_and_a_world_packs_refuse_the_load() {
+    use horizon_assets::resource_source::Resource;
+    let vanilla = tempfile::tempdir().unwrap();
+    let truth = r#"{"type":"minecraft:all_of","terms":[]}"#;
+    let replaced = vanilla.path().join("data/minecraft/predicate/replaced.json");
+    std::fs::create_dir_all(replaced.parent().unwrap()).unwrap();
+    std::fs::write(&replaced, truth).unwrap();
+    let files = [
+        ("p/predicate/good", truth),
+        ("p/predicate/no_type", r#"{"terms":[]}"#),
+        ("p/predicate/unbound", r#"{"type":"inverted","term":"p:no_type"}"#),
+        ("p/predicate/loop", r#"{"type":"inverted","term":"p:loop"}"#),
+        ("p/tags/predicate/yes", r#"{"values":["p:good","p:missing"]}"#),
+        ("p/loot_table/no_rolls", r#"{"pools":[{"entries":[]}]}"#),
+        ("minecraft/predicate/replaced", "[]"),
+    ];
+    let source = ResourceSource::indexed(
+        files
+            .map(|(name, text)| {
+                let file = Resource::bytes(text.into()).owned_by("doors".into());
+                (format!("data/{name}.json"), file)
+            })
+            .into(),
+    );
+    let mod_data = ModData {
+        source: &source,
+        root: vanilla.path(),
+    };
+    let check = |id: &str| {
+        let pack = DataPack::from_source(id.into(), source.clone());
+        check(
+            &[&pack],
+            Registries::default(),
+            &LoadConditions::default(),
+            &mod_data,
+            &BTreeMap::new(),
+        )
+    };
+    let (_, skipped) = check("vanilla").unwrap();
+    let mut predicates = BTreeMap::from(
+        ["p:good", "p:no_type", "p:loop", "p:unbound", "minecraft:replaced"]
+            .map(|id| (id.to_owned(), Value::Null)),
+    );
+    skipped.restore("predicate", &mut predicates);
+    let truth = serde_json::from_str(truth).unwrap();
+    assert_eq!(
+        predicates,
+        BTreeMap::from([
+            ("p:good".to_owned(), Value::Null),
+            ("minecraft:replaced".to_owned(), truth),
+        ])
+    );
+    assert!(skipped.contains("loot_table/p:no_rolls"));
+    assert!(check("world").is_err());
+}
+
+/// Vanilla's file of a tag and the mods' reach the check as one. Only the entries that name nothing
+/// go: those vanilla has too stay, and so do the other mods'. A world pack's own still refuse.
+#[test]
+fn a_mods_tag_entries_that_name_nothing_leave_the_others() {
+    use horizon_assets::resource_source::Resource;
+    let truth = r#"{"type":"minecraft:all_of","terms":[]}"#;
+    // `minecraft:x` is vanilla's and the first mod's, `one` and `two` are a mod's each.
+    let merged = r##"{"values":["minecraft:x","minecraft:x","one:good","one:missing","#one:none",
+        "two:good","two:missing","#two:loop","#two:partly"],"horizon:vanilla_entries":1}"##;
+    let pack = |id: &str, files: &[(&str, &str)]| {
+        let files = files.iter().map(|(name, text)| {
+            let file = Resource::bytes((*text).into()).owned_by("one, two".into());
+            (format!("data/{name}.json"), file)
+        });
+        let source = ResourceSource::indexed(files.collect());
+        (DataPack::from_source(id.into(), source.clone()), source)
+    };
+    let (content, source) = pack(
+        "vanilla",
+        &[
+            ("minecraft/predicate/x", truth),
+            ("one/predicate/good", truth),
+            ("two/predicate/good", truth),
+            ("two/predicate/broken", "{}"),
+            ("minecraft/tags/predicate/t", merged),
+            ("two/tags/predicate/loop", r##"{"values":["#two:loop"]}"##),
+            (
+                "two/tags/predicate/partly",
+                r##"{"values":["two:broken","#two:none","two:good"]}"##,
+            ),
+            (
+                "one/predicate/user",
+                r##"{"type":"minecraft:any_of","terms":"#minecraft:t"}"##,
+            ),
+        ],
+    );
+    let mod_data = ModData {
+        source: &source,
+        root: std::path::Path::new(""),
+    };
+    let conditions = LoadConditions::default();
+    let check = |packs: &[&DataPack]| {
+        let none = BTreeMap::new();
+        check(packs, Registries::default(), &conditions, &mod_data, &none)
+    };
+    let user = || json!({"type":"minecraft:any_of","terms":"#minecraft:t"});
+    let (tags, skipped) = check(&[&content]).unwrap();
+    let mut predicates = BTreeMap::from([("one:user".to_owned(), user())]);
+    tags.expand_predicates(&mut predicates);
+    assert_eq!(
+        predicates["one:user"]["terms"],
+        json!(["minecraft:x", "one:good", "two:good"])
+    );
+    assert!(skipped.contains("predicate/two:broken"));
+    assert!(!skipped.contains("predicate/one:user"));
+    let (world, _) = pack(
+        "world",
+        &[("minecraft/tags/predicate/t", r#"{"values":["one:missing"]}"#)],
+    );
+    let error = check(&[&content, &world]).err().unwrap();
+    assert!(error.to_string().contains("one:missing"), "{error}");
+
+    // A pack hides the predicate vanilla's own entry names: refused, though the mods name it too.
+    let filter = r#"{"pack":{},"filter":{"block":[{"namespace":"minecraft","path":"predicate/x.json"}]}}"#;
+    let filter = [("pack.mcmeta".to_owned(), Resource::bytes(filter.into()))];
+    let hides = DataPack::from_source("world".into(), ResourceSource::indexed(filter.into()));
+    let error = check(&[&content, &hides]).err().unwrap();
+    assert!(error.to_string().contains("minecraft:x"), "{error}");
 }

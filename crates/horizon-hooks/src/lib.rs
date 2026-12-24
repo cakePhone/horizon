@@ -29,6 +29,7 @@ pub mod mod_links;
 pub mod pages;
 pub mod perf;
 pub mod players;
+pub mod pregen;
 mod registry;
 pub mod screens;
 pub mod server_rules;
@@ -364,6 +365,7 @@ pub mod engine {
         crate::hud::engine::all();
         crate::screens::engine::all();
         crate::lang::all();
+        crate::pregen::seal();
         crate::title::engine::all();
     }
 

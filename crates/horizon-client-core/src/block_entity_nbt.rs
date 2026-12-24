@@ -189,6 +189,7 @@ impl<'a> Fields<'a> {
     fn container(&mut self, size: usize, also_when_empty: bool) {
         if !self.loot_table() {
             self.items(size, also_when_empty);
+            self.keep_compound(WAITING_LOOT);
         }
     }
     /// An optional `ItemStack` (`RecordItem`, `Book`, `item`).
@@ -202,6 +203,10 @@ impl<'a> Fields<'a> {
         }
     }
 }
+
+/// Holds the `LootTable` and `LootTableSeed` of a container that got items while its table was
+/// missing: beside `LootTable` no container, vanilla's included, reads its `Items`.
+pub const WAITING_LOOT: &str = "horizon:waiting_loot";
 
 /// `ComponentSerialization.CODEC` on loaded NBT: a literal without style is a plain
 /// string; anything else is kept as loaded.

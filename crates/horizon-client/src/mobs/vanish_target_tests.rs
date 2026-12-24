@@ -226,6 +226,7 @@ fn hidden_player_is_untargetable_by_mobs_and_hostile_triggers() {
         village: None,
         species_slots: None,
         others_solid: None,
+        solid_entities: &[],
         daylight: true,
         monsters_burn: false,
         entity_tags: None,

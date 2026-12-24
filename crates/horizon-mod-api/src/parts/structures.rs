@@ -117,4 +117,66 @@ impl StructuresRegistrar for PartRegistrar {
             selector,
         });
     }
+
+    fn add_structure_placement_type(
+        &mut self,
+        name: &str,
+        mut config: Vec<crate::DatapackField>,
+        ty: Arc<dyn crate::StructurePlacementType>,
+    ) {
+        /// The placement keys the game reads for every type, so none can be a config field.
+        const SHARED: [&str; 6] = [
+            "type",
+            "salt",
+            "frequency",
+            "frequency_reduction_method",
+            "exclusion_zone",
+            "locate_offset",
+        ];
+        let id = match self.owned_declaration_id(name) {
+            Ok(id) => id,
+            Err(reason) => {
+                self.refused.push(reason);
+                return;
+            }
+        };
+        let schema = mod_vocab::canonicalize_datapack_defaults(&mut config).and_then(|()| {
+            mod_vocab::__private::parts_installation::validate_datapack_schema(&config)
+        });
+        let taken = |t: &StructurePlacementTypeDeclaration| *t.id == *id;
+        let shared = config
+            .iter()
+            .find(|field| SHARED.contains(&&*field.name) || field.name.starts_with("horizon:"));
+        let refusal = if self.structure_placement_types.iter().any(taken) {
+            Some(format!(
+                "{} registered structure placement type {id} twice",
+                self.mod_id
+            ))
+        } else if let Err(error) = schema {
+            Some(format!(
+                "{} registered structure placement type {id} with an invalid config schema: \
+                 {error:?}",
+                self.mod_id
+            ))
+        } else {
+            shared.map(|field| {
+                format!(
+                    "{} registered structure placement type {id} with a config field named {:?}, \
+                     which the game reads for every placement",
+                    self.mod_id, field.name
+                )
+            })
+        };
+        if let Some(refusal) = refusal {
+            self.refused.push(refusal);
+            return;
+        }
+        self.structure_placement_types
+            .push(StructurePlacementTypeDeclaration::new(
+                id.into(),
+                self.mod_id,
+                config.into(),
+                ty,
+            ));
+    }
 }

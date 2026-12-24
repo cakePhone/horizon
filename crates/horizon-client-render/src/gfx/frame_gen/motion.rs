@@ -567,4 +567,85 @@ mod tests {
             assert_eq!(at(7), [0.0; 4], "an untagged shadow");
         }
     }
+
+    /// The `[motion]` guide's sky (`gfx::motion_guide`): where the depth is 0, a turn of the
+    /// view writes where each pixel's ray was last frame, as the CPU projects it, whatever the
+    /// bob's translation; the first frame and a ray behind last frame's view write `w = 1`.
+    #[test]
+    fn the_motion_guide_writes_the_sky_s_turn() {
+        use super::super::super::motion_guide::{GuideFrame, MotionGuide};
+        let Some((device, queue)) = super::super::optical_flow::tests::device() else {
+            return;
+        };
+        let size = [8, 4];
+        let sky = depth(&device, &queue, size, 0.0);
+        let atlas = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d::default(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&Default::default());
+        let mut guide = MotionGuide::new(&device, &atlas);
+        let projection = Mat4::perspective_infinite_reverse_rh(1.2, 2.0, 0.05);
+        let mut draw = |turn: f32| -> Vec<[f32; 4]> {
+            // The view bob moves the camera too: the sky must not see it.
+            let bob = Mat4::from_translation(Vec3::new(0.03, -0.05, 0.0));
+            let sky_view_proj = projection * bob * Mat4::from_rotation_y(turn);
+            guide.track(&[], &[], DVec3::ZERO);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let frame = GuideFrame {
+                depth: &sky,
+                size,
+                jittered: projection,
+                view_proj: projection,
+                camera: DVec3::ZERO,
+                sky_view_proj,
+            };
+            let view = guide.draw(&device, &queue, &mut encoder, &frame);
+            queue.submit([encoder.finish()]);
+            super::super::optical_flow::tests::read(&device, &queue, view.texture(), 8)
+                .chunks(8)
+                .map(|t| {
+                    std::array::from_fn(|c| {
+                        half::f16::from_le_bytes([t[2 * c], t[2 * c + 1]]).to_f32()
+                    })
+                })
+                .collect()
+        };
+        let first = draw(0.0);
+        assert!(first.iter().all(|t| t[3] == 1.0), "no last frame");
+        let still = draw(0.0);
+        assert!(
+            still.iter().flatten().all(|v| v.abs() < 1e-3),
+            "the same pose, bobbed: {still:?}"
+        );
+        let turned = draw(0.1);
+        let (now, then) = (projection * Mat4::from_rotation_y(0.1), projection);
+        for (i, [x, y, z, w]) in turned.iter().copied().enumerate() {
+            let uv =
+                (glam::Vec2::new((i % 8) as f32, (i / 8) as f32) + 0.5) / glam::Vec2::new(8.0, 4.0);
+            let ndc = Vec3::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0);
+            let clip = then * now.inverse().project_point3(ndc).extend(0.0);
+            let was = glam::Vec2::new(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+            let delta = was - uv;
+            assert!(
+                (x - delta.x).abs() < 2e-3 && (y - delta.y).abs() < 2e-3,
+                "{i}: {x} {y} {delta}"
+            );
+            assert!(delta.x.abs() > 0.01, "the turn moves the sky");
+            assert_eq!([z, w], [0.0, 0.0], "{i}");
+        }
+        let behind = draw(std::f32::consts::PI);
+        assert!(
+            behind.iter().all(|t| t[3] == 1.0),
+            "behind last frame's view"
+        );
+    }
 }

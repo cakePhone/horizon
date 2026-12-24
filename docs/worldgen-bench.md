@@ -71,7 +71,7 @@ through client requests, not for these examples.
 Locally it only drives `blacksmith`/`ssh`/`rsync` and parses small result
 files — all compiling and bench-running happen on the testbox. It warms a
 box (`--ref testbox/agents`), rsyncs the prepared game files to
-`~/.local/horizon-client/26.3` **outside** the synced checkout, builds base
+`~/.local/horizon-client/26.4.1` **outside** the synced checkout, builds base
 and branch into separate `CARGO_TARGET_DIR`s (`~/target-base-ab`,
 `~/target-branch-ab`), verifies the two binaries' sha256 differ (refusing
 to compare identical binaries unless `--allow-identical`), runs the bench

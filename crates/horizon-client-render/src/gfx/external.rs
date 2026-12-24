@@ -248,6 +248,9 @@ pub struct Capabilities {
     /// sub-pixel offset every frame and says it in `frame.jitter` (`[frame] jitter`), for the
     /// pack's own temporal pass; it doesn't resolve, upscale or keep a history for it.
     pub jitter: bool,
+    /// Its post passes read the motion guide (`[motion]`), which `WorldPost::motion` carries:
+    /// the renderer tracks the entities for it and poses them on the CPU.
+    pub motion: bool,
 }
 
 /// What the renderer hands the pack's post stage (`ExternalPipeline::run_post`).
@@ -264,6 +267,8 @@ pub struct WorldPost<'a> {
     pub window: [u32; 2],
     /// The ray scene and the camera, when the game traces rays.
     pub scene: Option<(&'a RayScene, glam::DVec3)>,
+    /// The motion guide, of `size`, where `Capabilities::motion` asked for it.
+    pub motion: Option<&'a wgpu::TextureView>,
 }
 
 /// What the renderer hands the pack's output (`ExternalPipeline::run_output`).

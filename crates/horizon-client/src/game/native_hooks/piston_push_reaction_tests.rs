@@ -1019,21 +1019,29 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                 let tag = game.block_entity_nbt([4, 64, 2]).unwrap();
                 assert_eq!(tag.get("x"), Some(&Tag::Int(4)));
                 assert!(game.block_entity_nbt([3, 64, 2]).is_none());
+                let diamonds = |slots: &[Option<ItemStack>]| {
+                    let found = slots.iter().flatten();
+                    let found = found.filter(|s| &*s.item == "minecraft:diamond");
+                    found.map(|s| s.count).sum::<u32>()
+                };
                 if case == "mixed-loot" {
+                    let waiting = tag.get("horizon:waiting_loot").unwrap();
                     assert_eq!(
-                        tag.get("LootTable"),
+                        waiting.get("LootTable"),
                         Some(&Tag::String("test:carry".into()))
                     );
-                    assert_eq!(tag.get("LootTableSeed"), Some(&Tag::Long(37)));
+                    assert_eq!(waiting.get("LootTableSeed"), Some(&Tag::Long(37)));
                     game.build_registries();
                     assert!(game.as_console(|g| g.run_command(
                         "execute if items block 4 64 2 container.* minecraft:diamond run say mixed"
                     )));
                     assert!(game.world.block_entity_extras(to).pending_loot.is_none());
-                    assert_eq!(
-                        game.world.block_entities.get(&to).unwrap().slots(),
-                        slots.as_slice()
-                    );
+                    // The roll takes a free slot and leaves what is there (`LootTable.fill`).
+                    let rolled = game.world.block_entities.get(&to).unwrap().slots();
+                    let kept = |(was, is): (&Option<ItemStack>, _)| was.is_none() || was == is;
+                    assert!(slots.iter().zip(rolled).all(kept));
+                    assert_eq!(diamonds(rolled), 8);
+                    slots = rolled.to_vec();
                 }
                 let mut batch = horizon_client::save::chunks_with_block_entities(
                     game.world.chunks.values(),
@@ -1113,18 +1121,13 @@ fn piston_push_reaction_position_state_opens_ticks_and_saves() {
                     for _ in 0..2 {
                         assert!(game.as_console(|g|g.run_command("execute if items block 4 64 2 container.* minecraft:diamond run say carried")));
                         assert!(game.world.block_entity_extras(to).pending_loot.is_none());
-                        let count: u32 = game
-                            .world
-                            .block_entities
-                            .get(&to)
-                            .unwrap()
-                            .slots()
-                            .iter()
-                            .flatten()
-                            .filter(|s| &*s.item == "minecraft:diamond")
-                            .map(|s| s.count)
-                            .sum();
-                        assert_eq!(count, if case == "loot" { 1 } else { 7 });
+                        let expected = match case.as_str() {
+                            "loot" => 1,
+                            "mixed-loot" => 8,
+                            _ => 7,
+                        };
+                        let slots = game.world.block_entities.get(&to).unwrap().slots();
+                        assert_eq!(diamonds(slots), expected);
                     }
                 }
             },

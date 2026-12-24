@@ -353,7 +353,7 @@ fn per_save_overlays_apply_after_a_hit() {
         .iter()
         .find(|t| number(t.get("x")) == Some(5) && number(t.get("y")) == Some(64))
         .unwrap();
-    assert!(entry.get("LootTable").is_some());
+    assert!(crate::chunk::PendingContainerLoot::from_tag(entry).is_some());
 }
 
 #[test]

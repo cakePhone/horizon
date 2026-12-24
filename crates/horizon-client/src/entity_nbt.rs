@@ -4614,21 +4614,19 @@ pub fn boat_to_nbt(
         fall_distance: ground.1,
     }
     .tag(raw);
+    let pending = crate::save::PendingContainerLoot::from_tag(&tag);
     if let Tag::Compound(map) = &mut tag {
         map.remove(&"Items".into());
+        crate::save::PendingContainerLoot::clear_tags(map);
         if let Some(items) = items {
-            let table = crate::save::text(map.get(&"LootTable".into()))
-                .and_then(|id| horizon_client_core::identifier::normalize_id(&id));
-            if let Some(table) = table {
-                map.insert("LootTable".into(), Tag::String(table.as_str().into()));
-            } else {
-                map.remove(&"LootTable".into());
-                map.remove(&"LootTableSeed".into());
-                map.insert("Items".into(), crate::save::encode_items(items));
+            map.insert("Items".into(), crate::save::encode_items(items));
+            match pending {
+                Some(pending) if items.iter().any(Option::is_some) => {
+                    pending.write_beside_items(map);
+                }
+                Some(pending) => pending.write_tags(map),
+                None => {}
             }
-        } else {
-            map.remove(&"LootTable".into());
-            map.remove(&"LootTableSeed".into());
         }
     }
     tag

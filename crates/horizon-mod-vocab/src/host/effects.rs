@@ -49,6 +49,14 @@ pub trait EffectsClientHost {
     #[access(WorldOnly)]
     fn flame_particle(&mut self, at: [f64; 3], soul: bool);
     /// Side: client.
+    /// Plays the item activation animation with `stack`, the one a totem of undying shows when it
+    /// saves the player (`GameRenderer.displayItemActivation`): the item spins up to the screen
+    /// and back for 40 ticks, replacing one already showing. Only the animation: no particles,
+    /// sound or rumble, and `item_activation` is not asked. False, with nothing shown, on a
+    /// server, with no local player, or for an empty stack.
+    #[access(WorldOnly)]
+    fn show_item_activation(&mut self, stack: &ItemStack) -> bool;
+    /// Side: client.
     /// Plays `sound` for this player only (`SoundPlay`'s event: `minecraft:ui.button.click`,
     /// or a mod's own from its `assets/<id>/sounds.json`): nothing is sent to the server, and
     /// other players don't hear it. It takes `&self`, so a screen, key or mouse hook can play
