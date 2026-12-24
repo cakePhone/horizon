@@ -391,6 +391,7 @@ fn old_replaced_worlds_are_pruned_by_replaced_keep() {
         "replaced-2000-01-02_00-00-00",
     ] {
         std::fs::create_dir_all(dir.join(DIR).join(old).join("world")).unwrap();
+        mark_made(&dir.join(DIR).join(old), "world").unwrap();
     }
     config.backups.replaced_keep = 1;
     let moved = restore_dimension(&dir, &config, &name, "the_nether")
@@ -404,6 +405,7 @@ fn old_replaced_worlds_are_pruned_by_replaced_keep() {
     // The folder just created is protected even if its clock stamp sorts older than others.
     let future = dir.join(DIR).join("replaced-2030-01-01_00-00-00");
     std::fs::create_dir_all(future.join("world")).unwrap();
+    mark_made(&future, "world").unwrap();
     config.backups.replaced_keep = 1;
     let protected = restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(4))
         .unwrap()
@@ -420,11 +422,81 @@ fn old_replaced_worlds_are_pruned_by_replaced_keep() {
     beside.world.name = "replaced-2020-01-01_00-00-00".into();
     let live = dir.join(&beside.world.name);
     std::fs::create_dir(&live).unwrap();
+    mark_made(&live, "world").unwrap();
     std::fs::write(live.join("level.dat"), b"live").unwrap();
     create(&dir, &beside, "beside.zip").unwrap();
     let later = t + std::time::Duration::from_secs(5);
     restore_at(&dir, &beside, "beside.zip", later).unwrap();
     assert_eq!(std::fs::read(live.join("level.dat")).unwrap(), b"live");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What only looks like a restore's own folder is never deleted: neither history nor scratch.
+#[test]
+fn a_restore_deletes_only_folders_it_made() {
+    let dir = std::env::temp_dir().join(format!("horizon-server-foreign-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut config = Config::default();
+    config.backups.replaced_keep = 1;
+    let world = dir.join("world");
+    let internal = dir.join(".horizon");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::create_dir_all(&internal).unwrap();
+    std::fs::write(world.join("level.dat"), b"level").unwrap();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let name = file_name(t, Some("base")).unwrap();
+    create(&dir, &config, &name).unwrap();
+    let mut keeps = Vec::new();
+    let mut keep = |file: PathBuf| {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"theirs").unwrap();
+        keeps.push(file);
+    };
+
+    // History: without the mark; with it, but another world in it, beside or inside the replaced one.
+    let history = |day: u32| {
+        dir.join(DIR)
+            .join(format!("replaced-2000-01-0{day}_00-00-00"))
+    };
+    keep(history(1).join("world/level.dat"));
+    keep(history(2).join("other/level.dat"));
+    keep(history(3).join("world/saves/other/session.lock"));
+    for day in [2, 3] {
+        mark_made(&history(day), "world").unwrap();
+    }
+    // One of ours, with a world's usual files in it.
+    std::fs::create_dir_all(history(4).join("world/region")).unwrap();
+    std::fs::write(history(4).join("world/level.dat"), b"old").unwrap();
+    mark_made(&history(4), "world").unwrap();
+    // Scratch: without the mark, and with it but a link out of it.
+    keep(internal.join("restore/notes.txt"));
+    std::fs::create_dir(internal.join("restore-3")).unwrap();
+    mark_made(&internal.join("restore-3"), "world").unwrap();
+    #[cfg(unix)]
+    {
+        keep(dir.join("elsewhere/notes.txt"));
+        let link = internal.join("restore-2/world/link");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        mark_made(&internal.join("restore-2"), "world").unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere"), &link).unwrap();
+        // A link named like history, to a folder with the mark.
+        std::fs::create_dir(dir.join("marked")).unwrap();
+        mark_made(&dir.join("marked"), "world").unwrap();
+        keep(dir.join("marked/notes.txt"));
+        std::os::unix::fs::symlink(dir.join("marked"), history(5)).unwrap();
+    }
+
+    let moved = restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(moved.join("level.dat")).unwrap(), b"level");
+    for file in keeps {
+        assert_eq!(std::fs::read(&file).unwrap(), b"theirs", "{file:?}");
+    }
+    assert!(!history(4).exists(), "ours is pruned");
+    assert!(!internal.join("restore-3").exists(), "ours is cleaned up");
+    #[cfg(unix)]
+    assert!(internal.join("restore-2/world/link").exists() && exists(&history(5)));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -963,11 +1035,26 @@ fn prune_keeps_backups_labelled_by_hand_whatever_their_label() {
         auto_name(t + std::time::Duration::from_secs(60)),
         file_name(t, Some("nightly-auto")).unwrap(),
     ];
-    for name in &names {
+    // As long as an automatic name, but no time in front; and one that is a folder.
+    let lookalikes = [
+        "world-before-update-auto.zip",
+        "9999-99-99_99-99-99-auto.zip",
+        "2099.01.01_00-00-00-auto.zip",
+    ];
+    assert_eq!(lookalikes.map(str::len), [names[0].len(); 3]);
+    for name in names.iter().map(String::as_str).chain(lookalikes) {
         std::fs::write(dir.join(DIR).join(name), b"zip").unwrap();
     }
-    assert_eq!(prune(&dir, &config, 0).len(), 2);
+    std::fs::create_dir(dir.join(DIR).join("2099-01-01_00-00-00-auto.zip")).unwrap();
+    // None of them takes the place of the newest automatic backup.
+    assert_eq!(prune(&dir, &config, 1), [names[0].clone()]);
+    assert_eq!(prune(&dir, &config, 0), [names[1].clone()]);
     assert!(dir.join(DIR).join(&names[2]).exists(), "kept: made by hand");
+    assert!(
+        lookalikes
+            .iter()
+            .all(|name| dir.join(DIR).join(name).exists())
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

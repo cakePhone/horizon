@@ -102,6 +102,11 @@ const SWAP: &str = ".horizon/restore-swap.json";
 /// Where a restore unpacks the backup before the swap; `restore-2` and so on while something in it can't be
 /// deleted ([`new_scratch`]).
 const SCRATCH: &str = ".horizon/restore";
+/// The mark in the folders a restore makes and later deletes with all they hold: the scratch folder, and
+/// `replaced-<time>/`. One without it is somebody else's, whatever its name.
+const MADE: &str = ".horizon-restore";
+/// The start of [`MADE`]'s text; the name of the world follows.
+const MADE_TEXT: &str = "Made by horizon-server, which may delete this folder. World: ";
 /// In a backup folder that isn't plainly the server's own `backups/`: the server whose backups these are.
 const OWNER: &str = "horizon-server.txt";
 
@@ -635,10 +640,31 @@ pub fn list(dir: &Path, config: &Config) -> Vec<Backup> {
     list_checked(dir, config).unwrap_or_default()
 }
 
-/// Deletes the oldest automatic backups beyond `keep`. Backups made by hand are never deleted.
 /// The length of a backup name's time stamp, `2026-11-11_13-15-00`.
 const STAMP_LEN: usize = "0000-00-00_00-00-00".len();
 
+/// Whether `text` is exactly what [`stamp`] writes for some time.
+fn is_stamp(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let form = bytes.len() == STAMP_LEN
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 | 13 | 16 => *b == b'-',
+            10 => *b == b'_',
+            _ => b.is_ascii_digit(),
+        });
+    let within = |at: usize, low: u8, high: u8| {
+        let value = (bytes[at] - b'0') * 10 + (bytes[at + 1] - b'0');
+        (low..=high).contains(&value)
+    };
+    form && within(5, 1, 12)
+        && within(8, 1, 31)
+        && within(11, 0, 23)
+        && within(14, 0, 59)
+        && within(17, 0, 59)
+}
+
+/// Deletes the oldest automatic backups beyond `keep`. Backups made by hand, and files that only look
+/// like an automatic one, are neither deleted nor counted.
 pub fn prune(dir: &Path, config: &Config, keep: usize) -> Vec<String> {
     let Ok(Some(backups)) = checked_directory(dir, config) else {
         return Vec::new();
@@ -651,7 +677,8 @@ pub fn prune(dir: &Path, config: &Config, keep: usize) -> Vec<String> {
     list_in(&backups)
         .into_iter()
         // Only `<stamp>-auto.zip`: a backup labelled by hand `nightly-auto` is not automatic.
-        .filter(|b| b.name.len() == STAMP_LEN + auto_suffix.len() && b.name.ends_with(&auto_suffix))
+        .filter(|b| b.name.strip_suffix(&auto_suffix).is_some_and(is_stamp))
+        .filter(|b| std::fs::symlink_metadata(backups.join(&b.name)).is_ok_and(|m| m.is_file()))
         .skip(keep)
         .filter(|b| std::fs::remove_file(backups.join(&b.name)).is_ok())
         .map(|b| b.name)
@@ -662,21 +689,79 @@ pub fn auto_name(time: SystemTime) -> String {
     stamped(time, AUTO).expect("the automatic name is valid")
 }
 
-/// Whether `name` is a `replaced-<stamp>` folder made by restore, not another folder a person put there.
+/// Whether `name` is one a restore gives a replaced world.
 fn is_replaced_name(name: &str) -> bool {
-    let Some(stamp) = name.strip_prefix("replaced-") else {
-        return false;
-    };
-    let bytes = stamp.as_bytes();
-    bytes.len() == STAMP_LEN
-        && bytes.iter().enumerate().all(|(i, b)| match i {
-            4 | 7 | 13 | 16 => *b == b'-',
-            10 => *b == b'_',
-            _ => b.is_ascii_digit(),
-        })
+    name.strip_prefix("replaced-").is_some_and(is_stamp)
 }
 
-/// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, never one that
+/// Marks `folder` as made by a restore of `world`, on the disk when this returns.
+fn mark_made(folder: &Path, world: &str) -> io::Result<()> {
+    let mut file = File::create_new(folder.join(MADE))?;
+    file.write_all(format!("{MADE_TEXT}{world}\n").as_bytes())?;
+    file.sync_all()?;
+    sync_dir(folder)
+}
+
+/// The world a restore made `folder` for; `None` for a link and for a folder without the mark.
+fn made_for(folder: &Path) -> Option<String> {
+    let mark = folder.join(MADE);
+    let plain = std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir())
+        && std::fs::symlink_metadata(&mark).is_ok_and(|m| m.is_file() && m.len() < 4096);
+    let text = plain.then(|| std::fs::read_to_string(&mark).ok())??;
+    let world = text.strip_prefix(MADE_TEXT)?.strip_suffix('\n')?;
+    Some(world.to_owned())
+}
+
+/// The first thing under `folder` that `stops` is true for, or that can't be read. Links are not followed.
+fn find_under(folder: &Path, stops: &dyn Fn(&Path, std::fs::FileType) -> bool) -> Option<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Some(folder.to_owned());
+    };
+    for entry in entries {
+        let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
+            return Some(folder.to_owned());
+        };
+        if stops(&path, kind) {
+            return Some(path);
+        }
+        if kind.is_dir()
+            && let Some(found) = find_under(&path, stops)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Deletes a scratch folder of a restore ([`new_scratch`]) if it is surely one and holds no link.
+fn remove_scratch(scratch: &Path) {
+    if made_for(scratch).is_some() && find_under(scratch, &|_, kind| kind.is_symlink()).is_none() {
+        let _ = std::fs::remove_dir_all(scratch);
+    }
+}
+
+/// Deletes a replaced world ([`made_for`] `world`), unless another world's files lie in its folder.
+fn remove_replaced(folder: &Path, world: &str) {
+    let own = folder.join(world);
+    let other = find_under(folder, &|path, kind| {
+        let named = |name: &str| (path.file_name()).is_some_and(|n| n.eq_ignore_ascii_case(name));
+        !kind.is_dir()
+            && (named("level.dat") || named("session.lock"))
+            && path.parent() != Some(own.as_path())
+    });
+    if let Some(other) = other {
+        eprintln!(
+            "horizon-server: {} stays: {} may belong to another world",
+            folder.display(),
+            other.display()
+        );
+        return;
+    }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, only those with
+/// the mark of a restore ([`MADE`]), never one that
 /// holds the `live` world (which may be named like that, beside its backups), and always
 /// keeping `protected` (the folder just created by this restore) even if its timestamp sorts older than
 /// other folders. `keep = 0` keeps all of them.
@@ -687,7 +772,8 @@ fn prune_replaced_in(backups: &Path, live: &Path, keep: usize, protected: Option
     if keep == 0 {
         return;
     }
-    let mut names: Vec<String> = std::fs::read_dir(backups)
+    let mut unmarked = Vec::new();
+    let mut names: Vec<(String, String)> = std::fs::read_dir(backups)
         .into_iter()
         .flatten()
         .flatten()
@@ -696,13 +782,31 @@ fn prune_replaced_in(backups: &Path, live: &Path, keep: usize, protected: Option
             let old = is_replaced_name(&name)
                 && e.file_type().is_ok_and(|t| t.is_dir())
                 && (e.path().canonicalize()).is_ok_and(|path| !live.starts_with(path));
-            old.then_some(name)
+            if !old {
+                return None;
+            }
+            let world = made_for(&e.path());
+            if world.is_none() {
+                unmarked.push(name.clone());
+            }
+            Some((name, world?))
         })
         .collect();
+    if !unmarked.is_empty() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            eprintln!(
+                "horizon-server: `backups.replaced_keep` leaves these folders in {} alone, which an older \
+                 version or somebody else made; delete them by hand if you don't need them: {}",
+                backups.display(),
+                unmarked.join(", ")
+            );
+        });
+    }
     names.sort_by(|a, b| b.cmp(a));
-    let protected = protected.filter(|name| names.iter().any(|n| n == name));
+    let protected = protected.filter(|name| names.iter().any(|(n, _)| n == name));
     let mut slots = keep.saturating_sub(usize::from(protected.is_some()));
-    for name in names {
+    for (name, world) in names {
         if Some(name.as_str()) == protected {
             continue;
         }
@@ -710,7 +814,7 @@ fn prune_replaced_in(backups: &Path, live: &Path, keep: usize, protected: Option
             slots -= 1;
             continue;
         }
-        let _ = std::fs::remove_dir_all(backups.join(&name));
+        remove_replaced(&backups.join(&name), &world);
     }
 }
 
@@ -1067,8 +1171,9 @@ fn found(path: &Path) -> Result<bool, String> {
 }
 
 /// An empty folder of `.horizon/` for this restore, relative to the server folder. What an earlier restore
-/// left is deleted if it can be (on Windows, not a file that is open somewhere) and never used again.
-fn new_scratch(dir: &Path) -> Result<PathBuf, String> {
+/// left is deleted if it can be (on Windows, not a file that is open somewhere) and never used again; a
+/// folder that isn't surely a restore's stays ([`remove_scratch`]).
+fn new_scratch(dir: &Path, world: &str) -> Result<PathBuf, String> {
     let internal = dir.join(".horizon");
     std::fs::create_dir_all(&internal).map_err(|e| format!("{}: {e}", internal.display()))?;
     // The journal of the last restore must be gone for good before the files it names go.
@@ -1078,21 +1183,22 @@ fn new_scratch(dir: &Path) -> Result<PathBuf, String> {
         n => PathBuf::from(format!("{SCRATCH}-{n}")),
     };
     for n in 1..100 {
-        let scratch = dir.join(numbered(n));
-        if exists(&scratch) {
-            let _ = std::fs::remove_dir_all(&scratch);
-        }
+        remove_scratch(&dir.join(numbered(n)));
     }
     for n in 1..100 {
         let scratch = dir.join(numbered(n));
         match std::fs::create_dir(&scratch) {
-            Ok(()) => return Ok(numbered(n)),
+            Ok(()) => {
+                return mark_made(&scratch, world)
+                    .map(|()| numbered(n))
+                    .map_err(|e| format!("{}: {e}", scratch.display()));
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("{}: {e}", scratch.display())),
         }
     }
     Err(format!(
-        "{} and 98 more folders like it can't be deleted: close what uses them, or delete them by hand",
+        "{} and 98 more folders like it are taken: close what uses them, or delete them by hand",
         dir.join(SCRATCH).display()
     ))
 }
@@ -1143,7 +1249,9 @@ impl Swap {
             on_phase(RestorePhase::BeforeMoveAside);
             if !current.is_empty() {
                 std::fs::create_dir_all(&old)
+                    .and_then(|()| mark_made(&self.aside(dir), &self.world))
                     .map_err(|e| format!("moving the current world aside: {e}"))?;
+                self.sync(dir)?;
             }
             for name in current {
                 std::fs::rename(live.join(name), old.join(name))
@@ -1172,6 +1280,11 @@ impl Swap {
                 old.display()
             )
         })
+    }
+
+    /// `.horizon/replaced-<time>`, which holds `old`.
+    fn aside(&self, dir: &Path) -> PathBuf {
+        dir.join(self.old.components().take(2).collect::<PathBuf>())
     }
 
     /// Before [`Self::run`]: the folder to fill is there, and the unpacked backup is on the disk.
@@ -1231,7 +1344,10 @@ impl Swap {
                 old.display()
             )
         })?;
-        // `.horizon/replaced-<time>` is empty now, down to `old`.
+        // `.horizon/replaced-<time>` is empty now, down to `old`, but for the mark.
+        if made_for(&self.aside(dir)).is_some() {
+            let _ = std::fs::remove_file(self.aside(dir).join(MADE));
+        }
         let _ = std::fs::remove_dir(&old);
         for parent in self.old.ancestors().skip(1).take_while(|p| {
             p.file_name()
@@ -1241,7 +1357,7 @@ impl Swap {
         }
         // The journal may come back after a power cut until this works, and then needs these files.
         if sync_dir(&dir.join(".horizon")).is_ok() {
-            let _ = std::fs::remove_dir_all(dir.join(&self.scratch));
+            remove_scratch(&dir.join(&self.scratch));
         }
         Ok(())
     }
@@ -1421,7 +1537,7 @@ fn restore_at_with_hook_in(
     let backups = check_backup_location(dir, config, backups)?;
     require_no_swap(dir)?;
     let zip_path = backups.join(name);
-    let unpacked_in = new_scratch(dir)?;
+    let unpacked_in = new_scratch(dir, world)?;
     let scratch = dir.join(&unpacked_in);
     let restored = scratch.join(world);
     let unpacked = (|| {
@@ -1586,7 +1702,7 @@ pub(crate) fn restore_dimension_in(
     let backups = check_backup_location(dir, config, backups)?;
     require_no_swap(dir)?;
     let zip_path = backups.join(name);
-    let unpacked_in = new_scratch(dir)?;
+    let unpacked_in = new_scratch(dir, world)?;
     let scratch = dir.join(&unpacked_in);
     let result = (|| {
         let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;

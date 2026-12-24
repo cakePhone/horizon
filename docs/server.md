@@ -871,7 +871,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   dimension's folder (`dimensions/<namespace>/<path>`), the same way, and leaves the other dimensions,
   `level.dat` and the players as they are; the folder it replaces goes to `<backups>/replaced-<time>/`.
   `backups.replaced_keep` (0 to 1000; 0 is the default and keeps all) deletes older `replaced-<time>/` folders
-  after a restore or rollback so they don't accumulate forever.
+  after a restore or rollback so they don't accumulate forever. Only folders with the mark a restore leaves in
+  them (`.horizon-restore`) are deleted, and none that holds another world: those an older version made stay, and
+  the server names them.
 - **Stopped game.** A `stop` that reaches the game in game, over RCON or through `horizon-server cmd` leaves the
   supervisor, control API and panel alive with no engine process; `stop` on the supervisor's own stdin (`run`, a
   hosting panel's console) still ends both, and while the game is stopped that stdin takes `start` and `stop`.
