@@ -309,6 +309,7 @@ mod hardware {
         pub(in crate::game) fn seen(&self, _: PadId) -> horizon_client::gamepad::Seen {
             Default::default()
         }
+        pub(in crate::game) fn close_output(&mut self) {}
         pub(in crate::game) fn name(&self, _: PadId) -> String {
             String::new()
         }

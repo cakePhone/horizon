@@ -357,6 +357,11 @@ impl RegionCell {
         st.save_failed = None;
     }
 
+    /// Whether the region has been in one tick for so long that what waits for it waits for no fault of its own.
+    pub(super) fn hangs(&self) -> bool {
+        (self.lock().ticking).is_some_and(|since| since.elapsed() >= Duration::from_secs(1))
+    }
+
     /// The watchdog's look at the region.
     pub(super) fn watch(&self) -> Watch {
         let mut st = self.lock();
@@ -512,6 +517,12 @@ impl RegionCell {
             };
             block_states.sync(w.pack.assets.registry);
             Game::sync_block_change_causes();
+            // A host shell it was given after its slot was made.
+            if let Some(host) = w.lan.as_mut()
+                && host.hub.abandoned.is_none()
+            {
+                host.hub.abandoned = Some(Arc::clone(&self.abandoned));
+            }
             #[cfg(test)]
             // A one-shot fault is taken when the tick starts: one set while a tick runs hits the next, not none.
             let fault = {

@@ -55,7 +55,9 @@ impl Game<'_> {
         if self.far_player(uuid).is_none() {
             return false;
         }
-        self.regions.tasks.entity(uuid, work, None);
+        self.regions
+            .tasks
+            .entity(uuid, work, None, self.regions.abandoned.as_deref());
         true
     }
 }

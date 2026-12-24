@@ -208,10 +208,11 @@ fn a_stop_keeps_the_arrivals_and_runs_the_tasks_still_queued() {
         let ran = Arc::new(AtomicU32::new(0));
         for game in [REGION, SERVER] {
             let ran = Arc::clone(&ran);
-            server.regions.tasks.region(game, move |w| {
+            let run = move |w: &mut Game<'_>| {
                 assert_eq!(w.queue_id(), game);
                 ran.fetch_add(1, Ordering::Relaxed);
-            });
+            };
+            server.regions.tasks.region(game, run, None);
         }
         let set = ResidentSet {
             games: vec![Slot::new(region, REGION)],

@@ -1902,7 +1902,8 @@ impl Game<'_> {
     /// `player_state.attachments` holds them only for the length of a turn, and a save runs
     /// outside one.
     pub(super) fn save_guest(&mut self, guest: &mut horizon_client::lan::guest::Guest) {
-        if !guest.participates_in_player_simulation() {
+        // The watchdog let the region go: its players were disconnected as their last save left them.
+        if !guest.participates_in_player_simulation() || self.region_abandoned() {
             return;
         }
         // A proxy released this record to another server, which now owns saving it.
@@ -2165,15 +2166,21 @@ impl Game<'_> {
     /// live record, independently of the dirty entries sent to their client.
     pub(super) fn save_connected_guest_statistics(&self, host: &LanHost) {
         for guest in &host.hub.guests {
-            if !guest.placed || guest.released || !guest.participates_in_player_simulation() {
+            if self.region_abandoned()
+                || !guest.placed
+                || guest.released
+                || !guest.participates_in_player_simulation()
+            {
                 continue;
             }
             let Some(uuid) = self.records_uuid(host, guest.uuid) else {
                 continue;
             };
             if let Some(play) = host.play.get(&guest.conn) {
-                play.stats
-                    .write(&super::stats::player_json(&self.world_root, "stats", uuid));
+                play.stats.write_fenced(
+                    &super::stats::player_json(&self.world_root, "stats", uuid),
+                    self.regions.abandoned.as_deref(),
+                );
             }
         }
     }
@@ -2655,6 +2662,10 @@ impl Game<'_> {
         let mut timings = EventTimings::new(horizon_client::spans::NOTE_MS);
         let mut kinds = KindTotals::default();
         while let Some(event) = self.lan.as_mut().and_then(|host| host.events.pop_front()) {
+            // Let go by the watchdog meanwhile: its players are gone, and what they asked for with them.
+            if self.region_abandoned() {
+                break;
+            }
             if timed && let Some(host) = self.lan.as_ref() {
                 note_event(host, previous.take(), &mut timings, &mut kinds);
             }

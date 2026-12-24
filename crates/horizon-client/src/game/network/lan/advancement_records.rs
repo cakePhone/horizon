@@ -11,6 +11,7 @@ impl Game<'_> {
             || guest.released
             || !guest.participates_in_player_simulation()
             || self.adv.tree.list.is_empty()
+            || self.region_abandoned()
         {
             return;
         }
@@ -21,7 +22,9 @@ impl Game<'_> {
         let json = guest
             .advancements
             .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
-        if let Err(e) = super::stats::write_player_json(&path, &json) {
+        if let Err(e) =
+            super::stats::write_player_json_fenced(&path, &json, self.regions.abandoned.as_deref())
+        {
             log::warn!("{e}");
         }
     }
@@ -35,6 +38,7 @@ impl Game<'_> {
             || guest.released
             || !guest.participates_in_player_simulation()
             || self.adv.tree.list.is_empty()
+            || self.region_abandoned()
         {
             return;
         }
@@ -43,8 +47,10 @@ impl Game<'_> {
         };
         self.save_guest_advancements(host, guest);
         if let Some(play) = host.play.get(&guest.conn) {
-            play.stats
-                .write(&super::stats::player_json(&self.world_root, "stats", uuid));
+            play.stats.write_fenced(
+                &super::stats::player_json(&self.world_root, "stats", uuid),
+                self.regions.abandoned.as_deref(),
+            );
         }
     }
 }

@@ -912,6 +912,88 @@ fn serve_by_regions<'a>(
     (game, port)
 }
 
+/// A dedicated server given another view and simulation distance while it runs (`config set`, the management
+/// protocol, a mod): each region loads and ticks its players' chunks out to the new distances and sends them, and
+/// takes them away again, with no player joining anew.
+#[test]
+#[ignore = "daily"]
+fn players_in_regions_follow_the_distances_a_running_server_is_given() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-distances", 2);
+        assert!(game.server_set_view_distance(2) && game.server_set_simulation_distance(2));
+        let bots: Vec<_> = ["Alpha", "Bravo"]
+            .into_iter()
+            .map(|name| join_bot(&mut game, port, name))
+            .collect();
+        until(&mut game, "the bots in the world", 120, |g| {
+            bots.iter()
+                .all(|b| find(g, b.name).is_some() && b.position().is_some())
+        });
+        // Their clients ask for more than the server gives.
+        for b in &bots {
+            b.send(S::ClientInformation(ClientInformation::new(16)));
+        }
+        let bravo_at = [4800.5, find(&mut game, "Bravo").unwrap().position[1], 5.5];
+        let bravo = Target::Guest(guest_conn(&game, "Bravo"));
+        game.teleport_to(bravo, bravo_at, None, true, false);
+        until(&mut game, "a region for each bot", 240, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && bots
+                    .iter()
+                    .all(|b| find(g, b.name).is_some_and(|h| h.region.is_some()))
+                && is(bots[1].position(), bravo_at)
+                && bots.iter().all(Bot::has_terrain)
+        });
+        // A view of 2 reaches 3 chunks along an axis, one of 6 reaches 7 (`ChunkTrackingView.isInViewDistance`).
+        let sees = |b: &Bot, chunks: i32| {
+            let at = b.position().unwrap();
+            let (x, z) = ((at[0].floor() as i32) >> 4, (at[2].floor() as i32) >> 4);
+            let seen = b.seen.lock().unwrap();
+            seen.chunks.contains(&(x + chunks, z)) && !seen.chunks.contains(&(x + chunks + 1, z))
+        };
+        until(&mut game, "a view of 2", 60, |_| {
+            bots.iter().all(|b| sees(b, 3))
+        });
+        assert!(bots.iter().all(|b| !region_ticks(&mut game, b.name, 5)));
+
+        assert!(game.server_set_view_distance(6) && game.server_set_simulation_distance(5));
+        until(
+            &mut game,
+            "a view of 6 and chunks ticking 5 away",
+            120,
+            |g| {
+                bots.iter()
+                    .all(|b| sees(b, 7) && region_ticks(g, b.name, 5))
+            },
+        );
+        assert!(game.server_set_view_distance(2) && game.server_set_simulation_distance(2));
+        until(&mut game, "a view of 2 again", 120, |g| {
+            bots.iter()
+                .all(|b| sees(b, 3) && !region_ticks(g, b.name, 5))
+        });
+        assert_eq!(regions_of(&game, Dim::Overworld), 2);
+    });
+}
+
+/// Whether the region that holds the player `name` ticks the blocks of the chunk `east` chunks east of them.
+fn region_ticks(game: &mut Game<'_>, name: &str, east: i32) -> bool {
+    game.regions
+        .resident
+        .values_mut()
+        .flat_map(|set| &mut set.games)
+        .any(|slot| {
+            let _ = slot.home(Some(Instant::now() + Duration::from_secs(5)));
+            slot.game.as_deref().is_some_and(|w| {
+                let guests = &w.lan.as_ref().unwrap().hub.guests;
+                guests.iter().find(|g| g.name == name).is_some_and(|g| {
+                    let (x, z) = g.chunk();
+                    w.tickets.levels().block_ticking(x + east, z)
+                })
+            })
+        })
+}
+
 /// Bots that walk across new ground in separate regions: each region loads, lights and sends the chunks ahead of
 /// its player itself. No landing is for terrain or for an area that changed, every chunk a bot's view holds is
 /// lit in its region's world, and the bot was sent each of them.
@@ -2390,6 +2472,7 @@ fn a_sidebar_sent_as_its_player_changes_regions_is_added_once_and_taken_away() {
                     assert!(w.native_sidebar(bravo, Some(&board)));
                 },
                 None,
+                None,
             );
             until(&mut game, "both sidebars at the client", 60, |_| {
                 changes(true) >= before + 2
@@ -2406,6 +2489,7 @@ fn a_sidebar_sent_as_its_player_changes_regions_is_added_once_and_taken_away() {
                 assert!(w.native_send_sidebar(bravo, None));
                 assert!(w.native_sidebar(bravo, None));
             },
+            None,
             None,
         );
         until(&mut game, "both sidebars taken away", 60, |_| {
@@ -2789,6 +2873,239 @@ fn a_region_whose_tick_never_returns_is_let_go_after_the_limit_and_its_chunks_co
             [true, false],
             "the saved block is there and the unsaved one is not"
         );
+    });
+}
+
+/// A region the watchdog let go wakes up and finishes the tick it hung in, with a cow, an item, a boat and its rider
+/// and its player all about to be another region's, and a score changed. None of it is written: the entities
+/// stay where the last save left them, and the player stays gone.
+#[test]
+#[ignore = "daily"]
+fn a_region_that_was_let_go_no_longer_writes() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, y) = regions_apart(&mut resources, "region-late", &["Alpha", "Bravo"]);
+        let uuids: [u128; 4] = std::array::from_fn(|k| (0x11E << 64) | (k as u128 + 1));
+        let snbt = |k: usize| {
+            let [a, b, c, d] = horizon_client::lan::playerdata::uuid_ints(uuids[k]);
+            format!("UUID:[I;{a},{b},{c},{d}]")
+        };
+        let (bx, bz) = (4800.5 + 20.0, 5.5);
+        let key = ((bx as i32) >> 4, (bz as i32) >> 4);
+        until(&mut game, "the chunk loaded in Bravo's region", 120, |g| {
+            in_region(g, "Bravo", |w| w.world.chunks.contains_key(&key)) == Some(true)
+        });
+        let summoned = in_region(&mut game, "Bravo", |w| {
+            [
+                format!("summon cow {bx} {y} {bz} {{NoAI:1b,{}}}", snbt(0)),
+                format!(
+                    "summon item {bx} {y} {} {{Item:{{id:\"minecraft:stick\",count:3}},Age:-32768s,\
+                     PickupDelay:32767s,{}}}",
+                    bz + 2.0,
+                    snbt(1)
+                ),
+                format!(
+                    "summon oak_boat {bx} {y} {} {{{},Passengers:[{{id:\"minecraft:pig\",NoAI:1b,{}}}]}}",
+                    bz + 4.0,
+                    snbt(2),
+                    snbt(3)
+                ),
+            ]
+            .map(|line| w.native_run_command_with_output(&line).success)
+        });
+        assert_eq!(summoned, Some([true; 3]));
+        until(&mut game, "Bravo's region holds them", 30, |g| {
+            in_region(g, "Bravo", |w| uuids.iter().all(|&u| w.holds_entity(u))) == Some(true)
+        });
+        let round = in_region(&mut game, "Bravo", |w| w.regions.saves.saved).unwrap();
+        game.save_game().expect("save-all");
+        until(&mut game, "Bravo's region's save", 60, |g| {
+            in_region(g, "Bravo", |w| {
+                w.regions.saves.due.is_none() && w.regions.saves.saved > round
+            })
+            .unwrap_or(false)
+        });
+        game.save.flush().unwrap();
+        let on_disk = |game: &Game<'_>| {
+            let saved = readable(&format!("{:?}", game.save.load_entities(key.0, key.1)));
+            [
+                "minecraft:cow",
+                "minecraft:stick",
+                "minecraft:oak_boat",
+                "minecraft:pig",
+            ]
+            .map(|id| saved.matches(id).count())
+        };
+        assert_eq!(on_disk(&game), [1; 4], "all are saved");
+        let bravo_uuid = offline_uuid("Bravo");
+        let file = horizon_client::lan::playerdata::path(&game.world_root, bravo_uuid);
+        let file_before = std::fs::read(&file).expect("Bravo's saved file");
+
+        let alpha = cell_of(&mut game, "Alpha");
+        let uid = region_of_player(&mut game, "Bravo").unwrap();
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = HangGuard(Arc::clone(&release));
+        super::region_cell::HANG_LIMIT.with(|l| l.set(Some(Duration::from_secs(3))));
+        let (wake, done) = (Arc::clone(&release), Arc::clone(&finished));
+        // The tick hangs in the middle, where a look at the start of a tick cannot catch it.
+        game.regions.tasks.region(
+            uid,
+            move |w| {
+                while !wake.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                // All in Alpha's ground now: the end of this tick would hand them over.
+                for (k, z) in [(0, 6.5), (1, 8.5), (2, 10.5)] {
+                    let t = w.target_by_uuid(uuids[k]).expect("still held");
+                    w.teleport_to(t, [6.5, y, z], None, true, false);
+                }
+                w.native_run_command_with_output("scoreboard objectives add late dummy");
+                w.teleport_player_task(
+                    bravo_uuid,
+                    super::region_tasks::Arrival {
+                        dim: Dim::Overworld,
+                        position: [8.5, y, 6.5],
+                        rotation: None,
+                        keep_motion: false,
+                    },
+                );
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            },
+            None,
+        );
+        until(&mut game, "the hung region let go", 60, |g| {
+            regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
+        });
+        release.store(true, std::sync::atomic::Ordering::Relaxed);
+        until(&mut game, "the late tick", 30, |_| {
+            finished.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        assert!(ticks_over(&mut game, &[&alpha], 3.0)[0] > 0);
+
+        // Whether a live game holds the cow, the item, the boat or its rider, or Bravo, a score of the late tick arrived,
+        // and Bravo's file changed.
+        let live = in_region(&mut game, "Alpha", |w| uuids.map(|u| w.holds_entity(u))).unwrap();
+        let live: [bool; 4] = std::array::from_fn(|k| live[k] || game.holds_entity(uuids[k]));
+        let back = find(&mut game, "Bravo").is_some();
+        let scored = (game.score.board.objectives.iter()).any(|o| o.name == "late");
+        let rewritten = std::fs::read(&file).unwrap() != file_before;
+        assert_eq!(
+            (live, back, scored, rewritten),
+            ([false; 4], false, false, false),
+            "a region that was let go no longer writes"
+        );
+        assert_eq!(on_disk(&game), [1; 4], "what was saved stays");
+    });
+}
+
+/// The cow is of a region that hangs in the first of its three tasks, for longer than a task waits for an owner that
+/// is gone. Once the region is let go, the game that holds the cow then runs the other two.
+#[test]
+#[ignore = "daily"]
+fn tasks_of_an_entity_outlast_the_hang_of_its_region() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, y) =
+            regions_apart(&mut resources, "region-hang-tasks", &["Alpha", "Bravo"]);
+        let uid = region_of_player(&mut game, "Bravo").unwrap();
+        let tasks = Arc::clone(&game.regions.tasks);
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = HangGuard(Arc::clone(&release));
+        super::region_cell::HANG_LIMIT.with(|l| l.set(Some(Duration::from_secs(12))));
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cow = 0xC0B;
+        let put_cow = move |w: &mut Game<'_>, id: u32| {
+            let kind = w.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let at = horizon_core::geometry::Vec3::new(4805.5, y, 5.5);
+            w.mobs.push(crate::game::Mob::new(id, kind, at, 0.0));
+            w.persist.uuids.insert(id, [0, 0, 0, cow as i32]);
+        };
+        let (queues, log, wake) = (Arc::clone(&tasks), Arc::clone(&ran), Arc::clone(&release));
+        tasks.region(
+            uid,
+            move |w| {
+                put_cow(w, 77_004);
+                for n in 1..=3 {
+                    let (log, wake) = (Arc::clone(&log), Arc::clone(&wake));
+                    let run = move |w: &mut Game<'_>| {
+                        log.lock().unwrap().push((w.regions.link.is_some(), n));
+                        while n == 1 && !wake.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    };
+                    queues.entity(cow, run, None, None);
+                }
+            },
+            None,
+        );
+        until(&mut game, "the first task", 30, |_| {
+            ran.lock().unwrap().len() == 1
+        });
+        let since = tasks.now();
+        until(&mut game, "the hung region let go", 60, |g| {
+            regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
+        });
+        let hung = tasks.now() - since;
+        assert!(hung > 150, "only {hung} server ticks");
+        // As when it is read from the disk again.
+        put_cow(&mut game, 77_005);
+        until(&mut game, "the tasks left", 10, |_| {
+            tasks.entity_len(cow) == 0
+        });
+        assert_eq!(*ran.lock().unwrap(), [(true, 1), (false, 2), (false, 3)]);
+    });
+}
+
+/// Alpha teleports to the ground of a region that ends after the look at who owns the place and before Alpha is handed
+/// over: they arrive all the same.
+#[test]
+#[ignore = "daily"]
+fn a_player_sent_to_a_region_that_ends_meanwhile_arrives() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let names = ["Alpha", "Bravo", "Charlie"];
+        let (mut game, bots, y) = regions_apart(&mut resources, "region-ends", &names);
+        let there = [4808.5, y, 8.5];
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = HangGuard(Arc::clone(&release));
+        let looked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (wake, seen) = (Arc::clone(&release), Arc::clone(&looked));
+        *game.regions.tasks.before_hand_over.lock().unwrap() = Some(Box::new(move || {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            while !wake.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }));
+        let bravo = region_of_player(&mut game, "Bravo").unwrap();
+        let alpha = region_of_player(&mut game, "Alpha").unwrap();
+        let to = move |position| super::region_tasks::Arrival {
+            dim: Dim::Overworld,
+            position,
+            rotation: None,
+            keep_motion: false,
+        };
+        let goes = move |w: &mut Game<'_>| w.teleport_player_task(offline_uuid("Alpha"), to(there));
+        game.regions.tasks.region(alpha, goes, None);
+        until(&mut game, "Alpha about to be handed over", 30, |_| {
+            looked.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        // Bravo goes to Charlie, and nobody is left in the region.
+        let leaves = move |w: &mut Game<'_>| {
+            w.teleport_player_task(offline_uuid("Bravo"), to([9604.5, y, 5.5]));
+        };
+        game.regions.tasks.region(bravo, leaves, None);
+        until(&mut game, "Bravo's region ended", 50, |g| {
+            !g.live_region_ids().contains(&bravo)
+        });
+        release.store(true, std::sync::atomic::Ordering::Relaxed);
+        until(&mut game, "Alpha there", 60, |g| {
+            let held = region_of_player(g, "Alpha").is_some_and(|r| r != alpha && r != bravo);
+            held && is(bots[0].position(), there)
+        });
+        for bot in &bots {
+            assert!(bot.seen.lock().unwrap().left.is_none(), "{}", bot.name);
+        }
     });
 }
 
@@ -3466,24 +3783,28 @@ fn a_map_and_locate_used_from_two_regions_at_once_lose_nothing_and_land_nothing(
                 Arc::clone(&done),
                 Arc::clone(&together),
             );
-            game.regions.tasks.region(region, move |g| {
-                // Both regions in their ticks at once, on their own threads.
-                arrived.fetch_add(1, Ordering::SeqCst);
-                let deadline = Instant::now() + Duration::from_secs(10);
-                while arrived.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
-                    std::thread::yield_now();
-                }
-                if arrived.load(Ordering::SeqCst) == 2 {
-                    together.fetch_add(1, Ordering::SeqCst);
-                }
-                for _ in 0..100 {
-                    let mut m = g.maps.data.get_mut(7).expect("the level's map");
-                    m.colors[0] += 1;
-                    drop(m);
-                    std::thread::yield_now();
-                }
-                done.fetch_add(1, Ordering::SeqCst);
-            });
+            game.regions.tasks.region(
+                region,
+                move |g| {
+                    // Both regions in their ticks at once, on their own threads.
+                    arrived.fetch_add(1, Ordering::SeqCst);
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while arrived.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    if arrived.load(Ordering::SeqCst) == 2 {
+                        together.fetch_add(1, Ordering::SeqCst);
+                    }
+                    for _ in 0..100 {
+                        let mut m = g.maps.data.get_mut(7).expect("the level's map");
+                        m.colors[0] += 1;
+                        drop(m);
+                        std::thread::yield_now();
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
+                },
+                None,
+            );
         }
         for b in &bots {
             b.command("locate biome minecraft:plains");

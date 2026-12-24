@@ -800,6 +800,7 @@ impl Game<'_> {
                     }
                 },
                 None,
+                self.regions.abandoned.as_deref(),
             );
         }
     }
@@ -1312,7 +1313,8 @@ impl Game<'_> {
             .as_ref()
             .map_or(super::region_tasks::SERVER, |l| l.id);
         let tasks = std::sync::Arc::clone(&self.regions.tasks);
-        for parcel in tasks.take_parcels(id) {
+        let abandoned = self.regions.abandoned.clone();
+        for parcel in tasks.take_parcels(id, abandoned.as_deref()) {
             if parcel.dim.is_none_or(|d| d == dim) {
                 if mark_resave && parcel.saved < written {
                     self.regions.saves.resave = true;
@@ -1405,7 +1407,9 @@ impl Game<'_> {
                 "regions: {n} entities of {} handed to region {dest}",
                 self.dim.id()
             );
-            self.regions.tasks.parcel(dest, parcel);
+            self.regions
+                .tasks
+                .parcel(dest, parcel, self.regions.abandoned.as_deref());
         }
     }
 
@@ -1432,6 +1436,7 @@ impl Game<'_> {
             Some(Box::new(move |_| {
                 let _ = gone.send(None);
             })),
+            self.regions.abandoned.as_deref(),
         );
         rx
     }
@@ -1583,9 +1588,12 @@ impl Game<'_> {
     /// `ThrownEnderpearl.onHit` for a thrower another game holds: their game takes them to `to` in this level.
     pub(super) fn send_far_pearl(&mut self, uuid: u128, to: horizon_core::geometry::Vec3) {
         let dim = self.dim;
-        self.regions
-            .tasks
-            .entity(uuid, move |w| w.take_far_pearl(uuid, dim, to), None);
+        self.regions.tasks.entity(
+            uuid,
+            move |w| w.take_far_pearl(uuid, dim, to),
+            None,
+            self.regions.abandoned.as_deref(),
+        );
     }
 
     /// The pearl of the player `uuid` this game holds landed at `to` in level `dim`, in another game: as
@@ -1704,18 +1712,21 @@ impl Game<'_> {
                 "regions: player on connection {conn} goes through a portal to {}",
                 trip.target.id()
             );
-            self.regions.tasks.hand_off(super::region_tasks::HandOff {
-                kit,
-                from: dim,
-                arrival: super::region_tasks::Arrival {
-                    dim,
-                    position,
-                    rotation: None,
-                    keep_motion: false,
+            self.regions.tasks.hand_off(
+                super::region_tasks::HandOff {
+                    kit,
+                    from: dim,
+                    arrival: super::region_tasks::Arrival {
+                        dim,
+                        position,
+                        rotation: None,
+                        keep_motion: false,
+                    },
+                    trip: Some(trip),
+                    respawn: false,
                 },
-                trip: Some(trip),
-                respawn: false,
-            });
+                self.regions.abandoned.as_deref(),
+            );
         }
     }
 
@@ -1886,7 +1897,9 @@ impl Game<'_> {
                 parcel.memory.gateway_arrivals.len(),
                 self.dim.id()
             );
-            self.regions.tasks.parcel(dest, parcel);
+            self.regions
+                .tasks
+                .parcel(dest, parcel, self.regions.abandoned.as_deref());
         }
     }
 }

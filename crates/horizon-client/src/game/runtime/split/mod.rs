@@ -942,6 +942,7 @@ impl ApplicationHandler for Split<'_> {
                 player.exiting(event_loop);
             }
         }
+        self.pads.close_output();
         self.turn(0);
     }
 }

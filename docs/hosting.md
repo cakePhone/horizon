@@ -610,8 +610,8 @@ vanilla's does, at most every 15 seconds.
 server.max_players=10`. Each key is a section and a name from the file (`properties.spawn-protection=0` for any
 other vanilla key). The values are checked as the server checks them, and nothing is written if one is wrong.
 A running server takes the difficulty, the default game mode, the whitelist, the message of the day, the
-player limit and the backup settings at once; the rest applies at its next start, and `config set` says which. `--json` prints that as `saved`, `applied`
-and `restart`.
+player limit, the view distance, the simulation distance and the backup settings at once; the rest applies at
+its next start, and `config set` says which. `--json` prints that as `saved`, `applied` and `restart`.
 
 **`/restart [reason]`** starts a one-minute countdown. An optional reason appears in the first
 warning only, e.g. `/restart to fix mob targeting`. Players get chat and action bar warnings at 60, 30 and 10

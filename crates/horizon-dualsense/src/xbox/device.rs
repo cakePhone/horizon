@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 #[cfg(not(target_os = "ios"))]
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread::JoinHandle;
-use std::time::Duration;
 #[cfg(not(target_os = "ios"))]
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use std::time::Instant;
 
 /// Why a pad could not take a report.
@@ -563,22 +563,106 @@ pub type Rumble = Vec<(Motors, Duration)>;
 // Link's API is the same everywhere.
 #[cfg_attr(target_os = "ios", allow(dead_code))]
 enum Message {
-    Rumble(Rumble),
+    /// And when the game sent it.
+    Rumble(Rumble, Instant),
     /// The lightbar's colour (a DualShock 4's); `None` stops setting one.
     Light(Option<[u8; 3]>),
     Scan,
 }
 
-/// The output thread. Dropping it stops the motors before it ends; on iOS there is none (no
-/// hidapi backend) and the Link stays closed.
+/// A running output thread. Dropping its [`Link`] sets `stop` and leaves it to end by itself: a
+/// write the system holds up must not hold up the game.
+#[cfg(not(target_os = "ios"))]
+struct Worker {
+    target: Target,
+    stop: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_os = "ios"))]
+static WORKERS: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
+/// A worker ended, or was told to.
+#[cfg(not(target_os = "ios"))]
+static WORKERS_CHANGED: Condvar = Condvar::new();
+
+#[cfg(not(target_os = "ios"))]
+fn workers() -> MutexGuard<'static, Vec<Worker>> {
+    WORKERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes its worker off the list once the thread is done with the pad.
+#[cfg(not(target_os = "ios"))]
+struct Ended(Arc<AtomicBool>);
+
+#[cfg(not(target_os = "ios"))]
+impl Drop for Ended {
+    fn drop(&mut self) {
+        workers().retain(|worker| !Arc::ptr_eq(&worker.stop, &self.0));
+        WORKERS_CHANGED.notify_all();
+    }
+}
+
+/// Whether the worker of `stop` has to wait before it writes to `target`: another one was told to
+/// stop and still has the pad. What that one's stuck write sends would land on top of the new
+/// one's. Identical pads count as one, as their order can change; a worker told to stop waits for
+/// nobody.
+#[cfg(not(target_os = "ios"))]
+fn must_wait(workers: &[Worker], target: Target, stop: &Arc<AtomicBool>) -> bool {
+    !stop.load(Ordering::Relaxed)
+        && workers.iter().any(|other| {
+            other.stop.load(Ordering::Relaxed)
+                && !Arc::ptr_eq(&other.stop, stop)
+                && (other.target.matches(target.vendor, target.product)
+                    || target.matches(other.target.vendor, other.target.product))
+        })
+}
+
+#[cfg(not(target_os = "ios"))]
+fn wait_turn(target: Target, stop: &Arc<AtomicBool>) {
+    drop(
+        WORKERS_CHANGED
+            .wait_while(workers(), |workers| must_wait(workers, target, stop))
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+}
+
+/// The game is quitting and has dropped its links: give their threads up to `limit` to stop the
+/// motors, which the process's end would leave running.
+pub fn finish(limit: Duration) {
+    #[cfg(not(target_os = "ios"))]
+    let _ = WORKERS_CHANGED.wait_timeout_while(workers(), limit, |workers| {
+        workers
+            .iter()
+            .any(|worker| worker.stop.load(Ordering::Relaxed))
+    });
+    #[cfg(target_os = "ios")]
+    let _ = limit;
+}
+
+/// The output thread. Dropping it doesn't wait: the thread stops the motors and ends by itself,
+/// and the next one for that pad starts after it. On iOS there is none (no hidapi backend) and the
+/// Link stays closed.
 pub struct Link {
     tx: Option<Sender<Message>>,
     /// 0: no pad open, else 1 + the transport.
     open: Arc<AtomicU8>,
-    thread: Option<JoinHandle<()>>,
+    #[cfg(not(target_os = "ios"))]
+    stop: Arc<AtomicBool>,
 }
 
 impl Link {
+    /// Native Windows grip feedback, without a background mixer writing
+    /// zeroes every 50 ms while the four-motor writer owns the pad.
+    #[cfg(windows)]
+    pub fn start_grips(target: Target) -> Link {
+        Link::spawn(target, move |open, stop, rx| {
+            let mut writer = Writer::new(open, stop, target);
+            writer.grips_only = true;
+            // Nothing asks this one to scan again when Windows lists the pad late.
+            writer.scans_left = SCAN_TRIES;
+            writer.run(rx);
+        })
+    }
+
     /// Start the thread and look for the pad `target` names. Where the output is turned off
     /// ([`crate::output_allowed`]) no thread starts and the Link stays closed.
     #[cfg(not(target_os = "ios"))]
@@ -586,16 +670,20 @@ impl Link {
         if !crate::output_allowed() {
             return Link::closed();
         }
-        Link::spawn(move |open, rx| Writer::new(open, target).run(rx))
+        Link::spawn(target, move |open, stop, rx| {
+            Writer::new(open, stop, target).run(rx);
+        })
     }
 
-    /// Write to the pad `target` names from now on, without waiting here for the old thread, which
-    /// may be in the middle of a slow scan or write: the new one does, so the two never hold the
-    /// same pad at once.
+    /// Write to the pad `target` names from now on. The old thread may be in the middle of a slow
+    /// scan or write: the new one waits for it, not the caller, so the two never hold the same pad
+    /// at once.
     #[cfg(not(target_os = "ios"))]
     pub fn retarget(&mut self, target: Target) {
         if crate::output_allowed() {
-            self.replace(move |open, rx| Writer::new(open, target).run(rx));
+            // The old one is told to stop before the new one looks for whom to wait for.
+            drop(std::mem::replace(self, Link::closed()));
+            *self = Link::start(target);
         }
     }
 
@@ -603,33 +691,35 @@ impl Link {
     #[cfg(target_os = "ios")]
     pub fn retarget(&mut self, _target: Target) {}
 
-    /// Run `writer` in this Link's place once the old thread has stopped its motors and ended.
+    /// Run `writer` on a thread of its own, once no worker told to stop still has the pad.
     #[cfg(not(target_os = "ios"))]
-    fn replace(
-        &mut self,
-        writer: impl FnOnce(Arc<AtomicU8>, mpsc::Receiver<Message>) + Send + 'static,
-    ) {
-        let old = std::mem::replace(self, Link::closed());
-        *self = Link::spawn(move |open, rx| {
-            drop(old);
-            writer(open, rx);
-        });
-    }
-
-    #[cfg(not(target_os = "ios"))]
-    fn spawn(writer: impl FnOnce(Arc<AtomicU8>, mpsc::Receiver<Message>) + Send + 'static) -> Link {
+    fn spawn(
+        target: Target,
+        writer: impl FnOnce(Arc<AtomicU8>, Arc<AtomicBool>, mpsc::Receiver<Message>) + Send + 'static,
+    ) -> Link {
         let (tx, rx) = mpsc::channel();
         let open = Arc::new(AtomicU8::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        workers().push(Worker {
+            target,
+            stop: stop.clone(),
+        });
         let shown = open.clone();
-        let thread = std::thread::Builder::new()
+        let ended = Ended(stop.clone());
+        let started = std::thread::Builder::new()
             .name("xbox".into())
-            .spawn(move || writer(shown, rx))
-            .map_err(|e| log::warn!("Horizon: Xbox output: {e}"))
-            .ok();
+            .spawn(move || {
+                let ended = ended;
+                wait_turn(target, &ended.0);
+                writer(shown, ended.0.clone(), rx);
+            });
+        if let Err(e) = started {
+            log::warn!("Horizon: Xbox output: {e}");
+        }
         Link {
             tx: Some(tx),
             open,
-            thread,
+            stop,
         }
     }
 
@@ -644,7 +734,8 @@ impl Link {
         Link {
             tx: None,
             open: Arc::new(AtomicU8::new(0)),
-            thread: None,
+            #[cfg(not(target_os = "ios"))]
+            stop: Arc::default(),
         }
     }
 
@@ -664,7 +755,7 @@ impl Link {
 
     /// Play a vibration, replacing the one playing.
     pub fn rumble(&self, rumble: Rumble) {
-        self.send(Message::Rumble(rumble));
+        self.send(Message::Rumble(rumble, Instant::now()));
     }
 
     /// Show `colour` on a DualShock 4's lightbar, or `None` to stop setting one. A colour is kept
@@ -681,13 +772,15 @@ impl Link {
     }
 }
 
+#[cfg(not(target_os = "ios"))]
 impl Drop for Link {
     fn drop(&mut self) {
-        // Closing the channel ends the thread, which stops the motors first.
-        self.tx = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        // Under the lock, so a worker about to wait can't miss it. The channel closes after this,
+        // which wakes the thread.
+        let workers = workers();
+        self.stop.store(true, Ordering::Relaxed);
+        drop(workers);
+        WORKERS_CHANGED.notify_all();
     }
 }
 
@@ -703,9 +796,13 @@ const RUMBLE_WAIT: Duration = Duration::from_secs(2);
 
 #[cfg(not(target_os = "ios"))]
 struct Writer {
+    #[cfg(windows)]
+    grips_only: bool,
     api: Option<HidApi>,
     pad: Option<Box<dyn Handle>>,
     open: Arc<AtomicU8>,
+    /// The Link was dropped: stop the motors and end.
+    stop: Arc<AtomicBool>,
     /// The pad this writer drives, not just the first one there is.
     target: Target,
     rumble: Rumble,
@@ -739,11 +836,14 @@ impl Handle for Xbox {
 
 #[cfg(not(target_os = "ios"))]
 impl Writer {
-    fn new(open: Arc<AtomicU8>, target: Target) -> Self {
+    fn new(open: Arc<AtomicU8>, stop: Arc<AtomicBool>, target: Target) -> Self {
         Writer {
+            #[cfg(windows)]
+            grips_only: false,
             api: None,
             pad: None,
             open,
+            stop,
             target,
             rumble: Vec::new(),
             step_end: None,
@@ -757,7 +857,7 @@ impl Writer {
     }
 
     fn run(mut self, rx: mpsc::Receiver<Message>) {
-        loop {
+        while !self.stop.load(Ordering::Relaxed) {
             if self.pad.is_none() && self.scans_left > 0 && Instant::now() >= self.next_scan {
                 self.scan();
             }
@@ -773,7 +873,18 @@ impl Writer {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
-                Ok(Message::Rumble(rumble)) => self.queue(rumble),
+                Ok(Message::Rumble(rumble, sent)) => {
+                    if must_wait(&workers(), self.target, &self.stop) {
+                        // Not with the last vibration running on meanwhile.
+                        self.rumble.clear();
+                        self.step_end = None;
+                        if self.sent.is_some_and(|motors| motors != Motors::STOP) {
+                            self.flush();
+                        }
+                        wait_turn(self.target, &self.stop);
+                    }
+                    self.queue(rumble, sent);
+                }
                 Ok(Message::Light(colour)) => self.set_light(colour),
                 Ok(Message::Scan) => {
                     self.retry_budget.reset();
@@ -801,6 +912,28 @@ impl Writer {
     fn scan(&mut self) {
         self.scans_left -= 1;
         self.next_scan = Instant::now() + RETRY_INTERVAL;
+        #[cfg(windows)]
+        if self.grips_only {
+            match wgi::Pad::grips(self.target) {
+                Ok(Some(pad)) => {
+                    let transport = if pad.wireless() {
+                        Transport::Bluetooth
+                    } else {
+                        Transport::Usb
+                    };
+                    self.open.store(1 + transport as u8, Ordering::Relaxed);
+                    self.opened(Box::new(Xbox {
+                        backend: Backend::Wgi(pad),
+                        transport,
+                        frame: Frame::Gip,
+                        report: Report::Sony,
+                    }));
+                }
+                Ok(None) => {}
+                Err(e) => log::warn!("Horizon: Windows grip feedback: {e}"),
+            }
+            return;
+        }
         let api = match self.api.as_mut() {
             Some(api) => api.refresh_devices().map(|()| &*api),
             None => HidApi::new().map(|api| &*self.api.insert(api)),
@@ -837,12 +970,12 @@ impl Writer {
         self.flush();
     }
 
-    /// Play `rumble` next, instead of the one playing.
-    fn queue(&mut self, rumble: Rumble) {
+    /// Play `rumble`, `sent` by the game then, next instead of the one playing.
+    fn queue(&mut self, rumble: Rumble, sent: Instant) {
         self.rumble = rumble;
         self.rumble.reverse();
         self.step_end = None;
-        self.start_by = Instant::now() + RUMBLE_WAIT;
+        self.start_by = sent + RUMBLE_WAIT;
     }
 
     /// Keep a new lightbar colour (`None`: stop setting one): the motors may not have changed, so
@@ -959,7 +1092,7 @@ mod tests {
         Arc<std::sync::Mutex<Vec<(Motors, Option<[u8; 3]>)>>>,
     ) {
         let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut writer = Writer::new(open.clone(), Target::ANY);
+        let mut writer = Writer::new(open.clone(), Arc::default(), Target::ANY);
         writer.pad = Some(Box::new(FakePad {
             writes: writes.clone(),
             write_fails,
@@ -967,31 +1100,79 @@ mod tests {
         (writer, writes)
     }
 
-    /// The game's frame doesn't wait for a writer busy with its pad, and the next writer starts only
-    /// once that one is done. What is sent meanwhile waits for it.
+    /// A pad whose writes hang until `release` is dropped, as a stalled Windows call does.
+    struct StuckPad {
+        name: &'static str,
+        entered: Sender<()>,
+        release: mpsc::Receiver<()>,
+        written: Sender<(&'static str, Motors)>,
+    }
+
+    impl Handle for StuckPad {
+        fn write(&mut self, motors: Motors, _: Option<[u8; 3]>) -> std::result::Result<(), String> {
+            let _ = self.entered.send(());
+            let _ = self.release.recv_timeout(Duration::from_secs(20));
+            let _ = self.written.send((self.name, motors));
+            Ok(())
+        }
+    }
+
+    /// Dropping a Link whose pad hangs doesn't wait for it. Nothing else is written to that pad
+    /// until the hanging write and the stop after it are through, neither by a new Link nor by one
+    /// already open; another pad isn't held up.
     #[test]
-    fn a_retargeted_link_leaves_the_waiting_to_its_new_thread() {
-        let (finish, busy) = mpsc::channel::<()>();
-        let (said, order) = mpsc::channel();
-        let old = said.clone();
-        let mut link = Link::spawn(move |_, _| {
-            let finished = busy.recv_timeout(Duration::from_secs(10)).is_ok();
-            old.send(if finished { "old ended" } else { "waited for" })
-                .unwrap();
-        });
-        link.replace(move |_, rx| {
-            said.send("new started").unwrap();
-            if let Ok(Message::Scan) = rx.recv() {
-                said.send("new got it").unwrap();
-            }
-        });
-        link.scan();
-        finish.send(()).unwrap();
-        drop(link);
-        assert_eq!(
-            order.iter().collect::<Vec<_>>(),
-            ["old ended", "new started", "new got it"]
-        );
+    fn a_stuck_pad_holds_up_neither_the_game_nor_another_pad() {
+        for (product, already_open) in [(1, false), (2, true)] {
+            let (entered, entries) = mpsc::channel();
+            let (written, writes) = mpsc::channel();
+            let link = |name, target| {
+                let (release, wait) = mpsc::channel();
+                let pad = StuckPad {
+                    name,
+                    entered: entered.clone(),
+                    release: wait,
+                    written: written.clone(),
+                };
+                let link = Link::spawn(target, move |open, stop, rx| {
+                    let mut writer = Writer::new(open, stop, target);
+                    writer.pad = Some(Box::new(pad));
+                    writer.run(rx);
+                });
+                (link, release)
+            };
+            let long = Duration::from_secs(60);
+            let on = Motors::levels(1.0, 1.0, [0.0; 2]);
+            let target = Target::new(0xfa4e, product, 0);
+            let soon = Duration::from_secs(5);
+
+            let open = already_open.then(|| link("next", target));
+            let (stuck, release) = link("stuck", target);
+            stuck.rumble(vec![(on, long)]);
+            entries.recv_timeout(soon).unwrap();
+            let dropped = Instant::now();
+            drop(stuck);
+            finish(Duration::from_millis(20));
+            assert!(dropped.elapsed() < soon, "the game waited for the pad");
+
+            let (next, go) = open.unwrap_or_else(|| link("next", target));
+            drop(go);
+            next.rumble(vec![(on, long)]);
+            let (other, go) = link("other", Target::new(0xfa4e, product + 100, 0));
+            drop(go);
+            other.rumble(vec![(on, long)]);
+            assert_eq!(writes.recv_timeout(soon), Ok(("other", on)));
+            assert!(
+                writes.recv_timeout(Duration::from_millis(100)).is_err(),
+                "written to a pad another worker still has"
+            );
+
+            drop(release);
+            let order: Vec<_> = (0..3).map(|_| writes.recv_timeout(soon).unwrap()).collect();
+            assert_eq!(
+                order,
+                [("stuck", on), ("stuck", Motors::STOP), ("next", on)]
+            );
+        }
     }
 
     #[test]
@@ -1042,8 +1223,8 @@ mod tests {
     fn a_vibration_waits_for_the_pad_to_open_but_not_forever() {
         let motors = Motors::levels(0.5, 0.25, [0.0; 2]);
         for (late, first) in [(false, motors), (true, Motors::STOP)] {
-            let mut writer = Writer::new(Arc::new(AtomicU8::new(0)), Target::ANY);
-            writer.queue(vec![(motors, Duration::from_millis(1))]);
+            let mut writer = Writer::new(Arc::new(AtomicU8::new(0)), Arc::default(), Target::ANY);
+            writer.queue(vec![(motors, Duration::from_millis(1))], Instant::now());
             writer.advance_rumble();
             std::thread::sleep(Duration::from_millis(5));
             writer.advance_rumble();

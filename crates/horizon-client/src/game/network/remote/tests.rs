@@ -7081,6 +7081,64 @@ fn flint_and_steel_use_on_ends_the_click() {
     assert!(done, "flint and steel useOn must end the click");
 }
 
+#[test]
+#[ignore = "daily"]
+fn own_damage_rumbles_before_health_and_only_once() {
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+    mod_platform::testing::with_mods(Vec::new().into(), || {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "hurt-feedback").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::new(3.0, 64.0, 4.0),
+                )
+                .unwrap(),
+            );
+            game.input_source = None;
+            game.settings.controller.enabled = true;
+            game.settings.controller.vibration = true;
+            game.pad.in_use = true;
+            let health = |health| {
+                C::SetHealth(play::SetHealth {
+                    health,
+                    food: 20,
+                    saturation: 5.0,
+                })
+            };
+            let hit = |id| {
+                C::DamageEvent(play::DamageEvent {
+                    id,
+                    source_type: 0,
+                    cause: None,
+                    direct: None,
+                    position: None,
+                })
+            };
+            let reason = |game: &mut super::Game<'_>| {
+                game.pad_command(&["pad", "status"]).unwrap()["last_rumble"]["reason"].clone()
+            };
+            game.handle_packet(health(20.0)).unwrap();
+            game.handle_packet(hit(8)).unwrap();
+            assert!(reason(game).is_null());
+            game.handle_packet(hit(7)).unwrap();
+            assert_eq!(reason(game), "hurt");
+            // A duplicate pulse would replace the intervening menu tick.
+            game.pad_rumble(horizon_client::gamepad::Rumble::RadialSlot);
+            let tick = reason(game);
+            assert_ne!(tick, "hurt");
+            game.handle_packet(health(16.0)).unwrap();
+            assert_eq!(reason(game), tick);
+            game.handle_packet(health(14.0)).unwrap();
+            assert_eq!(reason(game), "hurt");
+        });
+    });
+}
+
 /// `LivingEntity.handleDamageEvent`: the hurt player's own client plays its
 /// hurt sound at `(nextFloat() - nextFloat()) * 0.2F + 1.0F` from the player's
 /// own random, not at `getVoicePitch`, which is a constant 1.0 for a player.

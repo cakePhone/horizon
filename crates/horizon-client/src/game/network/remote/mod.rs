@@ -788,6 +788,8 @@ pub(super) struct Remote {
     /// `LocalPlayer.flashOnSetHealth`: set by the first health the server
     /// sends; from then on a drop starts the hurt animation.
     flash_on_set_health: bool,
+    /// Own damage already felt with the hurt sound, before SetHealth.
+    hurt_feedback_tick: Option<i32>,
     game_mode: i32,
     pub chat: Vec<(String, Instant)>,
     /// Lines received since joining, for the control socket's events.

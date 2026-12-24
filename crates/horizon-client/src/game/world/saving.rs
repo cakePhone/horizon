@@ -231,16 +231,11 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(sink) = host.hub.provenance() else {
-            return;
-        };
         for (place, held) in census {
-            sink.census(&horizon_core::provenance::Census {
-                tick: host.hub.ticks,
-                pass,
-                place: *place,
-                held,
-            });
+            let Some(ledger) = host.hub.provenance_host() else {
+                return;
+            };
+            ledger.census(host.hub.ticks, pass, *place, held);
         }
     }
 }

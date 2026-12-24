@@ -873,6 +873,81 @@ fn let_region_go_rescues_held_parcels_and_fence_blocks_abandoned_writes() {
     });
 }
 
+/// What a region hands over and writes at the end of a tick, first by one that is alive (`let_go` false: all of it
+/// arrives), then by one the watchdog let go before (true: none of it does): an entity in another region's ground, a
+/// player teleported there, the entities of a chunk it unloads, and the file of a player who leaves.
+fn hands_over_and_writes(let_go: bool) {
+    use super::region_tasks::Arrival;
+    use horizon_client::lan::playerdata;
+    use std::sync::{Arc, atomic::AtomicBool};
+    crate::game::region_teleport_tests::on_server_stack(move || {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let b = a.region_topology().born.into_iter().next().unwrap();
+            let conn = guest_conns(a)[0];
+            let uuid = a.lan.as_ref().unwrap().hub.guest(conn).unwrap().uuid;
+            // Saved before the hang: a cow in the chunk that is unloaded later, and the player's file.
+            let (old, new) = ([9, 4, 0, 1], [9, 4, 0, 2]);
+            let tag = horizon_core::nbt::Tag::compound([
+                ("id", horizon_core::nbt::Tag::String("minecraft:cow".into())),
+                ("UUID", horizon_core::nbt::Tag::IntArray(old.to_vec())),
+            ]);
+            a.save.save_entities(vec![((0, 0), vec![tag])]).unwrap();
+            a.world_root = a.save.root.clone();
+            let file = playerdata::path(&a.world_root, uuid);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"as the last save left it").unwrap();
+
+            a.regions.abandoned = Some(Arc::new(AtomicBool::new(let_go)));
+            a.player_autosaves.abandoned = a.regions.abandoned.clone();
+
+            let mut guest = a.lan.as_mut().unwrap().hub.guests.take_for_save(0);
+            a.save_guest(&mut guest);
+            a.lan.as_mut().unwrap().hub.guests.insert(0, guest);
+            let kept = std::fs::read(&file).unwrap() == b"as the last save left it";
+            assert_eq!(kept, let_go, "the leaving player's file");
+
+            let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+            a.mobs.clear();
+            a.mobs
+                .push(Mob::new(940, cow.clone(), Vec3::new(4.5, 64.0, 4.5), 0.0));
+            a.persist.uuids.insert(940, new);
+            let chunk = Arc::clone(&a.world.chunks[&(0, 0)]);
+            a.unload_entities(&[chunk]);
+            a.save.flush().unwrap();
+            assert_eq!(
+                [saved_copies(a, old), saved_copies(a, new)],
+                if let_go { [1, 0] } else { [0, 1] },
+                "the unloaded chunk's entities"
+            );
+
+            a.mobs
+                .push(Mob::new(941, cow, Vec3::new(4.5, 64.0, 4.5), 0.0));
+            shift(a, FAR, &[941]);
+            a.hand_off_strays(None);
+            assert_eq!(a.regions.tasks.has_parcels(b.id), !let_go, "the entity");
+
+            a.teleport_player_task(
+                uuid,
+                Arrival {
+                    dim: a.dim,
+                    position: [FAR + 3.5, 64.0, 5.5],
+                    rotation: None,
+                    keep_motion: false,
+                },
+            );
+            assert_eq!(a.regions.tasks.has_transfers(b.id), !let_go, "the player");
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_region_hands_over_and_writes_what_it_holds_until_it_is_let_go() {
+    hands_over_and_writes(false);
+    hands_over_and_writes(true);
+}
+
 /// Regression for terminal vs non-shutdown saves: a live `save-all flush` (`drain = true`,
 /// `terminal_shutdown = false`) must NOT write a live limbo entity to an unheld chunk on disk or
 /// force-adopt round-gated held parcels, while a real `stop_region` shutdown MUST do both.

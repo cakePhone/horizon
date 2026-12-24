@@ -2,14 +2,14 @@
 use super::{Dim, Game, GameLevel, lan::LanHost};
 use horizon_client::{
     items::{ItemStack, Items},
-    lan::provenance::{ProvenanceHost, dimension_id, player_actor},
+    lan::provenance::{SharedLedger, dimension_id, player_actor},
 };
 use horizon_core::provenance::{Actor, Location, MintSource, Minted, StackId};
 
 pub(super) struct MintHost<'a> {
     // The server's one host, shared with its regions: locked per mint, never held across
     // the caller's work (a loot roll mints slot by slot).
-    host: std::sync::Arc<std::sync::Mutex<ProvenanceHost>>,
+    host: SharedLedger,
     tick: u64,
     dim: u32,
     _borrow: std::marker::PhantomData<&'a ()>,
@@ -24,12 +24,6 @@ impl<'a> MintHost<'a> {
             dim: dimension_id(dim.id()),
             _borrow: std::marker::PhantomData,
         })
-    }
-
-    fn locked(&self) -> std::sync::MutexGuard<'_, ProvenanceHost> {
-        self.host
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(super) fn prepare(
@@ -50,7 +44,8 @@ impl<'a> MintHost<'a> {
             actor,
             at,
         };
-        self.locked()
+        self.host
+            .lock()?
             .prepare_mint(stack, stack.max_stack_size(items), event, count.is_none())
     }
 
@@ -63,8 +58,10 @@ impl<'a> MintHost<'a> {
         at: Location,
         count: Option<u32>,
     ) {
-        if let Some(event) = self.prepare(items, stack, source, actor, at, count) {
-            self.locked().report_mint(&event);
+        if let Some(event) = self.prepare(items, stack, source, actor, at, count)
+            && let Some(host) = self.host.lock()
+        {
+            host.report_mint(&event);
         }
     }
 

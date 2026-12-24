@@ -90,13 +90,15 @@ impl Game<'_> {
             && horizon_client::perf_net::is_horizon(&brand)
             && permission >= OPERATOR_LEVEL
         {
-            self.regions
-                .tasks
-                .region(super::region_tasks::SERVER, move |server| {
+            self.regions.tasks.region(
+                super::region_tasks::SERVER,
+                move |server| {
                     if server.perf_player_online(conn) {
                         server.queue_perf_request(conn, name, &brand, permission, request);
                     }
-                });
+                },
+                self.regions.abandoned.as_deref(),
+            );
         } else {
             self.queue_perf_request(conn, name, &brand, permission, request);
         }

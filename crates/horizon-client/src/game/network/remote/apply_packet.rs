@@ -220,6 +220,7 @@ impl Game<'_> {
                     r.sequence = 0;
                     // handleLogin: the new LocalPlayer starts at tickCount 0.
                     r.own_tick_count = 0;
+                    r.hurt_feedback_tick = None;
                     r.own_invisible = false;
                     r.own_glowing = false;
                     r.own_on_fire = false;
@@ -379,6 +380,7 @@ impl Game<'_> {
                     r.camera = None;
                     self.spectated_camera_last.set(None);
                     r.own_tick_count = 0;
+                    r.hurt_feedback_tick = None;
                 }
                 if let Some(player) = self.player.as_mut() {
                     player.health.food.exhaustion = 0.0;
@@ -1367,6 +1369,15 @@ impl Game<'_> {
                         let pitch = horizon_client::health::sound_pitch(&mut pl.random);
                         let sound = self.remote_hurt_sound(p.source_type);
                         self.play_client_player_sound(sound, 1.0, pitch);
+                        // DamageEvent has no amount. The pad starts at full strength
+                        // for any hit; use the short one-point duration. Custom input
+                        // sources still get the actual amount from SetHealth.
+                        if self.input_source.is_none()
+                            && let Some(r) = self.remote.as_mut()
+                        {
+                            r.hurt_feedback_tick = Some(r.own_tick_count);
+                            self.pad_rumble(horizon_client::gamepad::Rumble::Hurt(1.0));
+                        }
                     }
                 } else if let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32) {
                     m.limb_speed = 1.5;
@@ -1672,7 +1683,15 @@ impl Game<'_> {
                 if flash && let Some(pl) = self.player.as_mut() {
                     pl.health.flash_health_change(p.health);
                 }
+                // Consume at most one matching update. An absorbed hit can have
+                // no health change, so don't suppress a later health-only hit.
+                let felt = self.remote.as_mut().is_some_and(|r| {
+                    r.hurt_feedback_tick
+                        .take()
+                        .is_some_and(|tick| (0..=4).contains(&r.own_tick_count.wrapping_sub(tick)))
+                });
                 if flash
+                    && !felt
                     && self.player.is_some()
                     && let Some(damage) = previous
                         .map(|health| health - p.health)

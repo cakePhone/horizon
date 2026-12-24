@@ -60,6 +60,7 @@ impl Game<'_> {
                 owner.kick_uuid_here(uuid, reason);
             },
             None,
+            self.regions.abandoned.as_deref(),
         );
     }
 
@@ -123,7 +124,12 @@ impl Game<'_> {
             rotation: Some(rotation),
             keep_motion: false,
         };
-        self.regions.tasks.transfer_player(owner.id, kit, arrival);
+        self.regions.tasks.transfer_player(
+            owner.id,
+            kit,
+            arrival,
+            self.regions.abandoned.as_deref(),
+        );
         self.regions.prof.joined_into_region();
         log::info!(
             "regions: the player who joined on connection {conn} goes to region {} of {}",

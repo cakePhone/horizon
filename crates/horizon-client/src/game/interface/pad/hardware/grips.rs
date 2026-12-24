@@ -7,6 +7,8 @@ use std::time::Instant;
 /// How a pad vibrates, found at its first vibration.
 enum Path {
     Gilrs,
+    #[cfg(windows)]
+    Wgi(horizon_dualsense::xbox::Link),
     #[cfg(target_os = "linux")]
     Evdev(horizon_dualsense::evdev::Link),
     /// Nothing reaches it; the log has said why.
@@ -33,11 +35,30 @@ impl Grips {
                 let Some(pad) = gilrs.connected_gamepad(id) else {
                     return;
                 };
-                self.paths.push((id, find_path(&pad)));
+                #[cfg(windows)]
+                let path = match wgi_target(gilrs, id) {
+                    Some(target) if horizon_dualsense::output_allowed() => {
+                        log::info!("Controller vibration: {}: WGI grips", describe(&pad));
+                        Path::Wgi(horizon_dualsense::xbox::Link::start_grips(target))
+                    }
+                    _ => find_path(&pad),
+                };
+                #[cfg(not(windows))]
+                let path = find_path(&pad);
+                self.paths.push((id, path));
                 self.paths.len() - 1
             }
         };
         match &self.paths[index].1 {
+            #[cfg(windows)]
+            Path::Wgi(link) => {
+                let motors =
+                    horizon_dualsense::xbox::Motors::levels(pulse.strong, pulse.weak, [0.0; 2]);
+                link.rumble(vec![(
+                    motors,
+                    std::time::Duration::from_millis(u64::from(pulse.millis)),
+                )]);
+            }
             Path::Gilrs => match play_pulse(gilrs, id, pulse) {
                 Some((effect, end)) => self.playing.push((id, effect, end)),
                 // The log has said why.
@@ -58,9 +79,13 @@ impl Grips {
         self.playing.retain(|(_, _, end)| *end > now);
     }
 
-    /// Stop what plays on the pads `on` picks. They stay open for the next vibration.
+    /// Stop what plays on the pads `on` picks. A WGI one is let go
+    /// of: direct output's next pulse waits for its stop, so that can't cancel it.
     pub(super) fn stop(&mut self, on: impl Fn(PadId) -> bool) {
         self.playing.retain(|(pad, ..)| !on(*pad));
+        #[cfg(windows)]
+        self.paths
+            .retain(|(pad, path)| !matches!(path, Path::Wgi(_)) || !on(*pad));
         #[cfg(target_os = "linux")]
         for (pad, path) in &self.paths {
             if let Path::Evdev(link) = path
@@ -81,6 +106,25 @@ impl Grips {
         self.paths.clear();
         self.playing.clear();
     }
+}
+
+/// Pad `id` as `Link::start_grips` counts it: among the pads with its ids that can vibrate.
+/// Windows lists an Xbox pad a second time as a raw HID entry that can't.
+#[cfg(windows)]
+fn wgi_target(gilrs: &gilrs::Gilrs, id: PadId) -> Option<horizon_dualsense::xbox::Target> {
+    let pad = gilrs
+        .connected_gamepad(id)
+        .filter(|pad| pad.is_ff_supported())?;
+    let (vendor, product) = (pad.vendor_id()?, pad.product_id()?);
+    let index = gilrs
+        .gamepads()
+        .take_while(|(other, _)| *other != id)
+        .filter(|(_, other)| {
+            other.is_ff_supported()
+                && (other.vendor_id(), other.product_id()) == (Some(vendor), Some(product))
+        })
+        .count();
+    Some(horizon_dualsense::xbox::Target::new(vendor, product, index))
 }
 
 fn find_path(pad: &gilrs::Gamepad) -> Path {

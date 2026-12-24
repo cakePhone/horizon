@@ -1674,16 +1674,17 @@ impl Game<'_> {
                             g.tp_held = true;
                         });
                     }
-                    self.regions
-                        .tasks
-                        .note_gateway(super::region_tasks::GatewayHandoff {
+                    self.regions.tasks.note_gateway(
+                        super::region_tasks::GatewayHandoff {
                             conn,
                             dim: self.dim,
                             job,
                             destination: at,
                             origin,
                             since: self.regions.tasks.now(),
-                        });
+                        },
+                        self.regions.abandoned.as_deref(),
+                    );
                 }
                 self.teleport_player_task(
                     uuid,
@@ -1761,11 +1762,10 @@ impl Game<'_> {
             .filter(|g| host.hub.here(g))
             .map(|g| g.conn)
             .collect();
-        for note in self
-            .regions
-            .tasks
-            .take_gateways(|n| n.dim == dim && held.contains(&n.conn))
-        {
+        for note in self.regions.tasks.take_gateways(
+            |n| n.dim == dim && held.contains(&n.conn),
+            self.regions.abandoned.as_deref(),
+        ) {
             if let Some(c) = note.job.source_chunk()
                 && self.foreign_chunk_owner(dim, c).is_none()
                 && !self.end.areas.contains(&c)
@@ -2272,6 +2272,7 @@ impl Game<'_> {
                         uuid,
                         move |owner| owner.teleport_player_task(uuid, arrival),
                         None,
+                        self.regions.abandoned.as_deref(),
                     );
                     continue;
                 }

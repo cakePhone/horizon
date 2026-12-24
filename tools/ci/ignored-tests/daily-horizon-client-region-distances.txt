@@ -1,0 +1,2 @@
+# A running server's new view and simulation distance reach the players its regions hold.
+horizon-client game::region_teleport_tests::players_in_regions_follow_the_distances_a_running_server_is_given lib daily resources

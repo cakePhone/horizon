@@ -2983,10 +2983,11 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
-            self.save.save_entities_for_census(chunks, &keys, None)
+            self.save.save_entities_for_census(chunks, &keys, fence)
         } else {
-            self.save.save_entities_later(chunks)
+            self.save.save_entities_fenced(chunks, false, fence)
         };
         if let Err(e) = &saved
             && !e.is::<horizon_client::save::StorageFailed>()

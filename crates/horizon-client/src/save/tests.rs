@@ -757,7 +757,7 @@ fn a_failed_replacement_puts_the_saved_file_back() {
     let path = root.path().join("data.dat");
     let missing = root.path().join("data.dat_new");
     fs::write(&path, b"saved").unwrap();
-    assert!(put_in_place(&path, &missing).is_err());
+    assert!(put_in_place(&path, &missing, || true).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"saved");
     assert!(replace_unreadable(&path, "damaged", &path, &missing).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"saved");
@@ -7328,7 +7328,7 @@ fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
 
     // First check passes (staging runs), second check right before rename rejects.
     let calls = std::cell::Cell::new(0usize);
-    let committed = write_dat_fenced(&path, stale, || {
+    let committed = write_dat_fenced(&path, stale, false, || {
         let n = calls.get();
         calls.set(n + 1);
         n == 0
@@ -7337,10 +7337,106 @@ fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
     assert!(!committed);
     assert_eq!(calls.get(), 2);
     assert_eq!(read_saved_dat(&path), Some(newer));
-    assert!(
-        !tmp.path().join("ender_dragon_fight.dat_new").exists(),
+    assert_eq!(
+        std::fs::read_dir(tmp.path()).unwrap().count(),
+        1,
         "rejected fenced commit must remove its staged temporary file"
     );
+}
+
+/// A region hangs with its player's file staged, is let go, and wakes up while the one that took over writes the same
+/// file: neither touches the other's staged file, and the file stays the newer one's.
+#[test]
+fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let tmp = tempfile::tempdir().unwrap();
+    let names = |suffix: &str| {
+        let mut names: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains(suffix))
+            .collect();
+        names.sort();
+        names
+    };
+    std::fs::write(tmp.path().join("player.dat_new-1-7"), b"cut off").unwrap();
+    let (let_go, live) = (AtomicBool::new(false), AtomicBool::new(false));
+    let write = |ext: &str, n: i8, abandoned: Option<&AtomicBool>| {
+        let path = tmp.path().join(format!("player.{ext}"));
+        if ext == "dat" {
+            let ours = || !abandoned.is_some_and(|a| a.load(Ordering::Acquire));
+            write_dat_fenced(&path, Tag::compound([("n", Tag::Byte(n))]), false, ours).unwrap()
+        } else {
+            write_durable_fenced(&path, &[n as u8], abandoned).unwrap()
+        }
+    };
+    for ext in ["dat", "json"] {
+        let_go.store(false, Ordering::Release);
+        assert!(write(ext, 0, Some(&live)));
+        // All of them wait to put their staged file in place.
+        let turn = turn_at(&tmp.path().join(format!("player.{ext}")));
+        let stalled = turn.lock().unwrap();
+        std::thread::scope(|scope| {
+            let late = scope.spawn(|| write(ext, 1, Some(&let_go)));
+            let newer = scope.spawn(|| write(ext, 2, Some(&live)));
+            let start = std::time::Instant::now();
+            while names("_new-").len() < 2 {
+                assert!(start.elapsed().as_secs() < 30, "staged: {:?}", names(""));
+                std::thread::yield_now();
+            }
+            let_go.store(true, Ordering::Release);
+            drop(stalled);
+            assert!(!late.join().unwrap(), "the late write went through");
+            assert!(newer.join().unwrap());
+        });
+    }
+    assert_eq!(
+        read_saved_dat(&tmp.path().join("player.dat")),
+        Some(Tag::compound([("n", Tag::Byte(2))]))
+    );
+    assert_eq!(std::fs::read(tmp.path().join("player.json")).unwrap(), [2]);
+    assert_eq!(names("_new"), [""; 0], "left behind");
+}
+
+/// The commit of one player's file is stuck on the disk: the files of other players are written meanwhile, by a region
+/// and by the server's own game.
+#[test]
+fn a_commit_that_is_stuck_holds_up_no_other_file() {
+    use std::sync::{atomic::AtomicBool, mpsc};
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |name: &str| tmp.path().join(name);
+    let tag = || Tag::compound([("n", Tag::Byte(1))]);
+    let live = AtomicBool::new(false);
+    let (stuck, is_stuck) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (written, all_written) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let looks = std::cell::Cell::new(0);
+            // The last look is the commit's.
+            let hang = || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 2 {
+                    stuck.send(()).unwrap();
+                    let _ = released.recv();
+                }
+                true
+            };
+            write_dat_fenced(&file("stuck.dat"), tag(), false, hang).unwrap()
+        });
+        is_stuck.recv().unwrap();
+        scope.spawn(|| {
+            assert!(write_dat_fenced(&file("region.dat"), tag(), false, || true).unwrap());
+            assert!(write_durable_fenced(&file("region.json"), b"1", Some(&live)).unwrap());
+            write_dat(&file("server.dat"), tag()).unwrap();
+            write_durable(&file("server.json"), b"1").unwrap();
+            written.send(()).unwrap();
+        });
+        let others = all_written.recv_timeout(std::time::Duration::from_secs(20));
+        release.send(()).unwrap();
+        others.expect("the other files waited for the one that is stuck");
+    });
+    assert!(file("stuck.dat").exists());
 }
 
 #[test]

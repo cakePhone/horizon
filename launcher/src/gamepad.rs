@@ -273,7 +273,12 @@ pub(crate) fn start() -> Option<async_channel::Receiver<Press>> {
     std::thread::Builder::new()
         .name("controller".into())
         .spawn(move || {
-            let mut gilrs = match gilrs::Gilrs::new() {
+            // Input only: on Windows even an idle gilrs mixer writes zero
+            // vibration every 50 ms, cutting off the running game's motors.
+            let mut gilrs = match gilrs::GilrsBuilder::new()
+                .with_force_feedback(false)
+                .build()
+            {
                 Ok(gilrs) => gilrs,
                 Err(gilrs::Error::NotImplemented(_)) => return,
                 Err(e) => {

@@ -1,0 +1,2 @@
+# Remote player fixture with the local input device enabled.
+horizon-client game::remote::tests::own_damage_rumbles_before_health_and_only_once lib daily resources

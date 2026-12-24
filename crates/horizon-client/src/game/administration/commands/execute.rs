@@ -682,6 +682,7 @@ impl Game<'_> {
                     let _ = tx.send(o);
                 }
             }),
+            self.regions.abandoned.as_deref(),
         );
     }
     /// Whether the command `root` sent to other regions adds up their results for its `store` callbacks: one

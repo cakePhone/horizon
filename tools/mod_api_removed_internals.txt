@@ -822,6 +822,10 @@ horizon_client::game::native_panel_recipes::RECIPE_PANEL  #27239
 # Every portal arrival is in the server's one list (`region_arrivals::ArrivalList`), which knows when it changed.
 horizon_client::game::nether_portal::Portals::dirty  #25473
 horizon_client::game::nether_portal::arrival_tags  #25473
+# A region's queues are taken from one entry at a time, and the ledger is reached through a guard that checks the region.
+horizon_client::game::region_tasks::Tasks::take_entities  #27702
+horizon_client::game::region_arrivals::let_go  #27702
+horizon_client::game::provenance_mint::MintHost<'_>::locked  #27702
 horizon_client::game::fangs::fangs_allied  #27366
 # Relocated 1:1 from horizon-client-lib to horizon-client-perf; original paths stay re-exported via `pub use` (#27349).
 horizon_client_lib::client_perf::ClientPerf  #27349

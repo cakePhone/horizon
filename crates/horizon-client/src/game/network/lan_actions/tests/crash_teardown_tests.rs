@@ -401,6 +401,56 @@ fn a_crash_that_loses_the_hub_keeps_the_players_last_files() {
     });
 }
 
+/// The integrated server's tick panics outside of any player's turn: the owner and the other
+/// player are saved as they are then, with the world.
+#[test]
+#[ignore = "daily"]
+fn an_integrated_tick_crash_saves_the_players_as_they_are() {
+    with_guests(|game| {
+        world(game);
+        game.options.execution_role = ExecutionRole::IntegratedServer;
+        game.lan.as_mut().unwrap().owner = Some(crate::game::lan::Owner {
+            uuid: u128::from(GUEST),
+            saved: None,
+        });
+        let root = game.world_root.clone();
+        for (conn, points, diamonds) in [(GUEST, 37, 3), (13, 5, 4)] {
+            // Their file from before.
+            let guest = game.lan.as_ref().unwrap().hub.guest(conn).unwrap();
+            assert!(horizon_client::lan::playerdata::save(guest, &root));
+            assert!(game.run_command(&format!("xp set guest{conn} 0 points")));
+            assert!(game.run_command(&format!("xp add guest{conn} {points} points")));
+            let give = format!("item replace entity guest{conn} hotbar.0 with diamond {diamonds}");
+            assert!(game.run_command(&give));
+        }
+        let saved = |conn: u32| {
+            let file = horizon_client::lan::playerdata::path(&root, u128::from(conn));
+            let tag = horizon_client::save::read_dat(&file).unwrap();
+            let points = match (tag.get("XpLevel"), tag.get("XpP")) {
+                (Some(Tag::Int(level)), Some(Tag::Float(part))) => (*level, f32::from_bits(*part)),
+                other => panic!("no experience in guest {conn}'s file: {other:?}"),
+            };
+            (tag.get("XpTotal").cloned(), points, diamonds_in(&tag))
+        };
+        for conn in [GUEST, 13] {
+            assert_eq!((saved(conn).0, saved(conn).2), (Some(Tag::Int(0)), 0));
+        }
+        let error = crate::game::integrated::tests::run_a_failing_integrated_tick(game);
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "the server thread panicked: integrated tick fixture"
+        );
+        let level = horizon_client::save::Level::read(&root).unwrap();
+        assert_eq!(level.name, "saved after integrated tick panic");
+        // 37 points: levels 0 to 3 take 7, 9, 11 and 13, so level 3 with 10 of 13.
+        let (total, (level, part), diamonds) = saved(GUEST);
+        assert_eq!((total, level, diamonds), (Some(Tag::Int(37)), 3, 3));
+        assert!((part - 10.0 / 13.0).abs() < 1e-4, "{part}");
+        assert_eq!(saved(13).0, Some(Tag::Int(5)));
+        assert_eq!(saved(13).2, 4);
+    });
+}
+
 /// Where a row's stop fails.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fault {

@@ -59,7 +59,8 @@ Usage: horizon-server [--dir DIR] [--backups-path DIR] <command>
   config set KEY=VALUE... [--json]
               Change settings (for example world.difficulty=hard server.max_players=10), checked first;
               a running server takes the difficulty, default game mode, whitelist, message of the day,
-              player limit and the backup and update settings at once, the rest at its next start
+              player limit, view distance, simulation distance and the backup and update settings at
+              once, the rest at its next start
   import FILE Write server.toml from a vanilla server.properties
   import-resources DIR
               Copy game files prepared elsewhere (by the launcher or horizon-prepare) into place, after

@@ -75,6 +75,7 @@ impl Game<'_> {
             Some(Box::new(move |_| {
                 let _ = gone.send(json!({ "error": "the player is not here" }).to_string());
             })),
+            self.regions.abandoned.as_deref(),
         );
         true
     }

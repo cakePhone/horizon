@@ -1367,9 +1367,11 @@ impl Game<'_> {
         exact: bool,
     ) {
         let dim = self.dim;
-        self.regions.tasks.region(owner, move |w| {
-            w.apply_remote_gateway_exit(dim, gateway, exit, exact, 4);
-        });
+        self.regions.tasks.region(
+            owner,
+            move |w| w.apply_remote_gateway_exit(dim, gateway, exit, exact, 4),
+            self.regions.abandoned.as_deref(),
+        );
     }
 
     /// Applies a gateway exit discovered by another region/server to the local source gateway
@@ -1385,9 +1387,11 @@ impl Game<'_> {
         let chunk = (gateway[0] >> 4, gateway[2] >> 4);
         if let Some(owner) = self.foreign_chunk_owner(dim, chunk) {
             if hops > 0 {
-                self.regions.tasks.region(owner, move |w| {
-                    w.apply_remote_gateway_exit(dim, gateway, exit, exact, hops - 1);
-                });
+                self.regions.tasks.region(
+                    owner,
+                    move |w| w.apply_remote_gateway_exit(dim, gateway, exit, exact, hops - 1),
+                    self.regions.abandoned.as_deref(),
+                );
             }
             return;
         }

@@ -50,15 +50,24 @@ fn the_strengths_scale_the_grips_and_the_triggers_apart() {
 #[test]
 fn a_hit_drives_all_four_motors_hard() {
     let steps = xbox_steps(Rumble::Hurt(4.0), true, 1.0, 1.0);
-    assert_eq!(steps.len(), 2);
-    assert_eq!(steps[0].1, Duration::from_millis(220));
-    assert_eq!(steps[1].1, Duration::from_millis(210));
-    assert_eq!([steps[0].0.left_trigger, steps[0].0.right_trigger], [0, 0]);
-    assert_eq!([steps[1].0.strong, steps[1].0.weak], [255, 255]);
     assert_eq!(
-        [steps[1].0.left_trigger, steps[1].0.right_trigger],
+        steps.iter().map(|s| s.1).sum::<Duration>(),
+        Duration::from_millis(430)
+    );
+    assert_eq!([steps[0].0.strong, steps[0].0.weak], [255, 255]);
+    assert_eq!(
+        [steps[0].0.left_trigger, steps[0].0.right_trigger],
         [166, 166]
     );
+}
+
+#[test]
+fn repeated_trigger_only_block_breaks_do_not_restart_a_silent_lead() {
+    let steps = xbox_steps(Rumble::BlockBroken, true, 0.0, 1.0);
+    let (first, duration) = steps[0];
+    assert_eq!([first.strong, first.weak], [0, 0]);
+    assert_eq!([first.left_trigger, first.right_trigger], [115, 115]);
+    assert_eq!(duration, Duration::from_millis(250));
 }
 
 /// The log's line for a pad carries what `pad status` lists (the ids, where the layout came

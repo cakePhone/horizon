@@ -2501,7 +2501,7 @@ impl Launcher {
             .child(self.setting_row_key(
                 "Message in the server list",
                 format!(
-                    "{} {later}",
+                    "{} {live}",
                     tr("What players see under the server's name (the MOTD).")
                 ),
                 "server.motd",
@@ -2530,14 +2530,14 @@ impl Launcher {
             ))
             .child(self.setting_row_key(
                 "Most players at once",
-                format!("{} {later}", tr("Operators can always join.")),
+                format!("{} {live}", tr("Operators can always join.")),
                 "server.max_players",
                 self.stepper("server.max_players", 1..=100, cx),
             ))
             .child(self.setting_row_key(
                 "View distance",
                 format!(
-                    "{} {later}",
+                    "{} {live}",
                     tr("How far players see, in chunks (2 to 32). Lower is lighter.")
                 ),
                 "server.view_distance",
@@ -2546,7 +2546,7 @@ impl Launcher {
             .child(self.setting_row_key(
                 "Simulation distance",
                 format!(
-                    "{} {later}",
+                    "{} {live}",
                     tr("How far from players crops grow and mobs move, in chunks.")
                 ),
                 "server.simulation_distance",

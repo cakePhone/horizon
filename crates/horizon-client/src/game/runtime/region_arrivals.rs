@@ -20,6 +20,7 @@
 //! Nothing else is locked under it. A tick without arrivals takes neither.
 use super::nether_portal::ArrivalParcel;
 use super::region_map::RegionId;
+use super::region_tasks::let_go;
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::nbt::Tag;
 use std::collections::BTreeMap;
@@ -133,10 +134,6 @@ pub(super) struct ArrivalList {
     changed: AtomicBool,
     /// The last write of the file failed.
     failed: Arc<AtomicBool>,
-}
-
-fn let_go(abandoned: Option<&AtomicBool>) -> bool {
-    abandoned.is_some_and(|a| a.load(Ordering::Acquire))
 }
 
 impl ArrivalList {
@@ -319,7 +316,9 @@ impl ArrivalList {
 
     /// What is queued for `from` and what has landed in it is `to`'s now: the region merged into it, or is gone. What
     /// it had not landed stays its own, for [`Self::take_over`].
-    pub(super) fn merge(&self, from: RegionId, to: RegionId) {
+    ///
+    /// `note` says so to the senders ([`Self::send`]), under the lock.
+    pub(super) fn merge(&self, from: RegionId, to: RegionId, note: impl FnOnce()) {
         let mut state = self.lock();
         if let Some(mut parcels) = state.queues.remove(&from) {
             state.queues.entry(to).or_default().append(&mut parcels);
@@ -329,6 +328,7 @@ impl ArrivalList {
                 entry.holder = Some(to);
             }
         }
+        note();
     }
 
     /// The watchdog let the region `gone` go: what it had not landed, as saved, with new tickets for the game `to`.
@@ -418,7 +418,7 @@ mod tests {
         assert!(list.take(7, Some(&abandoned)).is_empty());
         assert!(!list.claim(old, Some(&abandoned)));
         let late = list.leave(7, Some(Tag::Int(2)), Some(&abandoned));
-        list.merge(7, 0);
+        list.merge(7, 0, || ());
         let queued: Vec<_> = list.take(0, None).iter().map(ArrivalParcel::len).collect();
         assert_eq!(queued, [1]);
         assert!(list.claim(unsaved, None));
@@ -487,7 +487,7 @@ mod tests {
         list.saved(list.begin_save());
         let save = list.begin_save();
         lands(&trip(7, &[]));
-        list.merge(7, 8);
+        list.merge(7, 8, || ());
         list.written(8);
         list.saved(save);
         assert!(on_list().is_empty());

@@ -79,8 +79,8 @@ flag wins); the server started by `horizon-server start` inherits it. For a serv
   it back into `server.toml` after the game stops, and keeps your comments and order.
 - **Changes apply at the next restart.** `horizon-server config set KEY=VALUE` edits the file without opening
   it; on a running server it applies the difficulty, the default game mode, the whitelist switch, `motd`,
-  `max_players` and the `[backups]` and `[updates]` settings at once, and says which settings wait for the next
-  start. There is no full live reload yet.
+  `max_players`, `view_distance`, `simulation_distance` and the `[backups]` and `[updates]` settings at once,
+  and says which settings wait for the next start. There is no full live reload yet.
 
 ## Planned: limiting a server to Horizon clients
 

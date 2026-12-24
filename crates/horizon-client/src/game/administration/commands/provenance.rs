@@ -108,9 +108,9 @@ impl Game<'_> {
 
     pub(super) fn report_command_mint(&self, minted: Option<Minted>) {
         if let Some(minted) = minted
-            && let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance())
+            && let Some(ledger) = (self.lan.as_ref()).and_then(|host| host.hub.provenance_host())
         {
-            sink.minted(&minted);
+            ledger.report_mint(&minted);
         }
     }
 

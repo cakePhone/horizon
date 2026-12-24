@@ -559,6 +559,8 @@ pub struct Hub {
     /// turns are booked in the server's ledger and its mints come from the server's counter,
     /// never an independent per-region one. Locked only for a booking, never across a tick.
     pub(super) provenance: Option<Arc<Mutex<super::provenance::ProvenanceHost>>>,
+    /// The watchdog's mark of the region this hub is of; None for the server's.
+    pub abandoned: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
     /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
     /// and every resident region's hold the same one ([`SharedChatGuard`]).
@@ -1180,6 +1182,15 @@ impl Hub {
             (Some(own), Some(ring)) if own.max != ring.max => self.far = Some(ring.sibling()),
             _ => {}
         }
+        // The distances a running server was given (`config set`, the management protocol, a mod): the
+        // region's players are told, as `PlayerList.setViewDistance` tells every player.
+        if self.config.view_distance != from.config.view_distance {
+            self.set_view_distance(from.config.view_distance);
+        }
+        if self.config.simulation_distance != from.config.simulation_distance {
+            self.set_simulation_distance(from.config.simulation_distance);
+        }
+        self.tell_missed_distances();
         // A proxy's hand-overs: the server's settings and stop, and the same table of expected players, so a
         // region exports and releases the players it holds (`player-export`, `player-release`).
         match (&mut self.transfers, &from.transfers) {
@@ -1397,6 +1408,7 @@ impl Hub {
             lids: Default::default(),
             anticheat: None,
             provenance: None,
+            abandoned: None,
             chat_filter: None,
             far: None,
             singleplayer_owner: None,
@@ -1734,7 +1746,41 @@ impl Hub {
                 .max(2)
                 .min(self.config.view_distance);
             g.center = None;
+            if let Some(told) = &mut g.distances_told {
+                (told.view, told.radius) = (self.config.view_distance, distance);
+            }
         });
+    }
+    /// The distances in force here, as a player is told them.
+    fn distances(&self) -> super::guest::Distances {
+        super::guest::Distances {
+            view: self.config.view_distance,
+            radius: self.chunk_radius(),
+            simulation: self.config.simulation_distance,
+        }
+    }
+    /// Tells the players that were in another hub, or on their way between two, while the distances changed:
+    /// neither hub's [`Self::set_view_distance`] reached them.
+    fn tell_missed_distances(&mut self) {
+        let now = self.distances();
+        self.guests.update_where(
+            |g| g.distances_told.is_some_and(|told| told != now),
+            |g| {
+                let Some(told) = g.distances_told.replace(now) else {
+                    return;
+                };
+                if told.radius != now.radius {
+                    let distance = now.radius;
+                    g.send(&C::SetChunkCacheRadius(play::Distance { distance }));
+                }
+                if told.simulation != now.simulation {
+                    let distance = now.simulation;
+                    g.send(&C::SetSimulationDistance(play::Distance { distance }));
+                }
+                g.view_distance = i32::from(g.info.view_distance).max(2).min(now.view);
+                g.center = None;
+            },
+        );
     }
     /// The radius the players are told (Login, SetChunkCacheRadius): with the far ring on, its
     /// `max_view_distance`, so that a client keeps and draws what it is sent past the view.
@@ -1830,6 +1876,14 @@ impl Hub {
     pub fn set_simulation_distance(&mut self, distance: i32) {
         self.config.simulation_distance = distance;
         self.broadcast(&C::SetSimulationDistance(play::Distance { distance }));
+        self.guests.update_where(
+            |g| g.distances_told.is_some(),
+            |g| {
+                if let Some(told) = &mut g.distances_told {
+                    told.simulation = distance;
+                }
+            },
+        );
     }
     /// Resolve a player attachment holder in the level in place.
     pub fn holder_guest(&self, uuid: u128, dimension: &str) -> Option<&Guest> {
@@ -2644,8 +2698,11 @@ impl Hub {
             });
         }
         let levels = self.level_keys();
-        self.guests
-            .update(i, |g| g.viewed.logged_in_with(levels.clone()));
+        let distances = self.distances();
+        self.guests.update(i, |g| {
+            g.viewed.logged_in_with(levels.clone());
+            g.distances_told = Some(distances);
+        });
         let held = self.guests[i].held;
         let g = &self.guests[i];
         g.send(&C::Login(play::Login {
@@ -3429,6 +3486,8 @@ impl Hub {
     /// packets queued for its own level's pass.
     pub fn poll(&mut self, ctx: &mut TickCtx) -> Vec<HostEvent> {
         self.ticks += 1;
+        // A player back from a region: a region's own hub is told in `copy_region_settings`.
+        self.tell_missed_distances();
         self.end_refreshes();
         if !self.pending_logouts.is_empty() {
             self.pending_logouts

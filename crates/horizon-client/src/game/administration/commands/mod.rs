@@ -2058,6 +2058,7 @@ impl Game<'_> {
                         );
                     },
                     None,
+                    self.regions.abandoned.as_deref(),
                 );
                 return Ok(true);
             }
@@ -2298,6 +2299,7 @@ impl Game<'_> {
                 );
             },
             None,
+            self.regions.abandoned.as_deref(),
         );
         self.feedback(Text::translate(
             "commands.teleport.success.entity.single",

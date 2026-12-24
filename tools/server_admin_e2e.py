@@ -8,8 +8,9 @@ players join. Through the control API, with the token from .horizon/api.json, th
 ops and deops, whitelists, bans and pardons by name and by address, kicks, and turns the whitelist on and off,
 checking each reply (`changed`, the console's lines), vanilla's files, the server's log and `GET players`.
 It also checks the Prometheus text, and that a call without the token is refused and a name with a space is
-not run; then reads the settings and changes the difficulty live, and backs up, downloads and deletes a backup,
-and runs the same moderation from the `horizon-server` CLI.
+not run; then reads the settings and changes the difficulty, the player limit and the view and simulation
+distance live, and backs up, downloads and deletes a backup, and runs the same moderation from the
+`horizon-server` CLI.
 The API listens on the address and with the token server.toml's [api] fixes, as a moderation bot's would.
 An event stream (server-sent events) opened before the bots join must see them join, Kim0's chat (sent as a raw
 chat packet), then Lou0's death, the kick and the leaves, typed, with the same events polled as JSON. Last,
@@ -212,9 +213,13 @@ def scenario(bins, folder, server, port):
         config = api('GET', '/api/v1/config')['config']
         check(config['api']['token'] == '(set)' and config['world']['difficulty'] == 'easy',
               'config: the token hidden, the difficulty easy')
-        outcome = api('PATCH', '/api/v1/config', {'changes': {'world.difficulty': 'hard', 'server.max_players': 30}})
-        check(outcome['applied'] == ['world.difficulty'] and outcome['restart'] == ['server.max_players'],
-              f'config: the difficulty applies now, max_players at the next start ({outcome})')
+        live = {'world.difficulty': 'hard', 'server.max_players': 30, 'server.view_distance': 5,
+                'server.simulation_distance': 4}
+        outcome = api('PATCH', '/api/v1/config', {'changes': {**live, 'server.max_view_distance': 8}})
+        check(set(outcome['applied']) == set(live) and outcome['restart'] == ['server.max_view_distance'],
+              f'config: the difficulty and the limits apply now, the far ring at the next start ({outcome})')
+        for what, old, new in ('view', 3, 5), ('simulation', 3, 4):
+            server.wait_for(f'Update {what} distance from {old} to {new}', 30)
         said = api('POST', '/api/v1/command', {'line': 'difficulty'})['output']
         check(any('The difficulty is Hard' in line for line in said), f'the game plays on Hard ({said})')
         check('difficulty = "hard"' in (folder / 'server.toml').read_text(), 'server.toml says hard')
@@ -281,7 +286,7 @@ def scenario(bins, folder, server, port):
         time.sleep(3)  # the lines come back through the event stream
         out, _ = console.communicate('', timeout=60)
         check(console.returncode == 0 and 'Attached' in out and 'Detached' in out, f'console attaches and detaches ({out!r})')
-        check('[Server] hello from the console' in out and 'There are 0 of a max of 20 players online' in out,
+        check('[Server] hello from the console' in out and 'There are 0 of a max of 30 players online' in out,
               f'console commands run and their lines show ({out[-600:]!r})')
 
         api('POST', '/api/v1/command', {'line': 'stop'})

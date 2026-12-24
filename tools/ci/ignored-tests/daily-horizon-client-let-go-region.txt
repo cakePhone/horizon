@@ -1,0 +1,7 @@
+# A region the watchdog let go that finishes its tick.
+horizon-client game::region_entities_tests::a_region_hands_over_and_writes_what_it_holds_until_it_is_let_go lib daily resources
+horizon-client game::region_teleport_tests::a_player_sent_to_a_region_that_ends_meanwhile_arrives lib daily resources
+horizon-client game::region_teleport_tests::a_region_that_was_let_go_no_longer_writes lib daily resources
+horizon-client game::region_teleport_tests::tasks_of_an_entity_outlast_the_hang_of_its_region lib daily resources
+horizon-client game::regions::tests::a_region_that_wakes_before_its_queues_are_moved_on_takes_in_nobody lib daily resources
+horizon-client game::regions::tests::tasks_after_the_one_a_region_hung_in_are_run_by_the_game_that_takes_its_place lib daily resources

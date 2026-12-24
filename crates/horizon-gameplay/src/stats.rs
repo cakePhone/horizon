@@ -6,6 +6,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
 };
 
 const TICK_KEYS: [&str; 5] = [
@@ -367,6 +368,12 @@ impl Stats {
             log::warn!("could not save the statistics file {}: {e}", path.display());
         }
     }
+    /// [`Self::write`], unless the game that writes is `abandoned` by the time the file would be replaced.
+    pub fn write_fenced(&self, path: &Path, abandoned: Option<&AtomicBool>) {
+        if let Err(e) = write_player_json_fenced(path, &self.to_json(), abandoned) {
+            log::warn!("{e}");
+        }
+    }
     /// [`Self::write`], reporting why it failed. The old file is left as it was then.
     pub fn try_write(&self, path: &Path) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(&self.to_json()).map_err(std::io::Error::other)?;
@@ -394,6 +401,17 @@ impl Stats {
 pub fn write_player_json(path: &Path, json: &serde_json::Value) -> Result<(), String> {
     let text = serde_json::to_string_pretty(json).map_err(|e| e.to_string())?;
     horizon_client::save::write_durable(path, text.as_bytes())
+        .map_err(|e| format!("{} is not saved: {e}", path.display()))
+}
+/// [`write_player_json`], unless the game that writes is `abandoned` by the time the file would be replaced.
+pub fn write_player_json_fenced(
+    path: &Path,
+    json: &serde_json::Value,
+    abandoned: Option<&AtomicBool>,
+) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(json).map_err(|e| e.to_string())?;
+    horizon_client::save::write_durable_fenced(path, text.as_bytes(), abandoned)
+        .map(|_| ())
         .map_err(|e| format!("{} is not saved: {e}", path.display()))
 }
 /// `ServerStatsCounter.parse`: a statistics file's JSON with `DataFixTypes.STATS` run on it when it

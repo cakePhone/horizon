@@ -1129,12 +1129,12 @@ impl Hub {
         world: &World,
         vehicle_uuid: impl Fn(u32) -> Option<u128>,
     ) -> ((Vec<ItemStack>, Vec<usize>), Option<ObservedClick>) {
-        let Some(shared) = self.provenance.clone() else {
+        let Some(shared) = self.provenance_shared() else {
             return (self.run_click(prepared, p, rules), None);
         };
-        let observer = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(observer) = shared.lock() else {
+            return (self.run_click(prepared, p, rules), None);
+        };
         if p.input == menu::input::QUICK_CRAFT && p.button & 3 != 2 {
             return (self.run_click(prepared, p, rules), None);
         }
@@ -1204,9 +1204,9 @@ impl Hub {
         drop(observer);
         // The same shared host as `observer` above (the server's, also a region's): hygiene mints
         // and rekeys here, under its lock, and the view borrows it until `finish` below.
-        let mut observer = shared
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(mut observer) = shared.lock() else {
+            return (outcome, None);
+        };
         let mut after = observer.hygiene_and_collect(&max);
         self.guests
             .update(prepared.i, |g| visit(&mut after, g, prepared));

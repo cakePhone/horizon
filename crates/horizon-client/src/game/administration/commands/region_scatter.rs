@@ -233,6 +233,7 @@ fn send_to_player(
     uuid: u128,
     part: &Arc<Part>,
     tx: &Sender<Outcome>,
+    abandoned: Option<&std::sync::atomic::AtomicBool>,
 ) {
     let (part, answer, gone) = (Arc::clone(part), tx.clone(), tx.clone());
     tasks.entity(
@@ -241,6 +242,7 @@ fn send_to_player(
         Some(Box::new(move |_| {
             let _ = gone.send(Outcome::default());
         })),
+        abandoned,
     );
 }
 
@@ -958,21 +960,26 @@ impl Game<'_> {
             },
         });
         let (tx, rx) = std::sync::mpsc::channel();
+        let abandoned = self.regions.abandoned.as_deref();
         let owed = match plan {
             Plan::Entity(uuid) => {
-                send_to_player(&tasks, uuid, &part, &tx);
+                send_to_player(&tasks, uuid, &part, &tx, abandoned);
                 1
             }
             Plan::Players(uuids) => {
                 for &uuid in &uuids {
-                    send_to_player(&tasks, uuid, &part, &tx);
+                    send_to_player(&tasks, uuid, &part, &tx, abandoned);
                 }
                 uuids.len()
             }
             Plan::All | Plan::Games(_) => {
                 for &id in &ids {
                     let (part, answer) = (Arc::clone(&part), tx.clone());
-                    tasks.region(id, move |region| region.run_scatter_part(&part, answer));
+                    tasks.region(
+                        id,
+                        move |region| region.run_scatter_part(&part, answer),
+                        abandoned,
+                    );
                 }
                 ids.len()
             }
@@ -1250,9 +1257,13 @@ impl Game<'_> {
         let (tx, rx) = std::sync::mpsc::channel();
         for &id in &ids {
             let (tx, picks, src) = (tx.clone(), picks.clone(), src.clone());
-            tasks.region(id, move |g| {
-                let _ = tx.send(g.candidates(&picks, &src));
-            });
+            tasks.region(
+                id,
+                move |g| {
+                    let _ = tx.send(g.candidates(&picks, &src));
+                },
+                self.regions.abandoned.as_deref(),
+            );
         }
         let (answer, told) = std::sync::mpsc::channel();
         self.regions.picks.push(PendingPick {

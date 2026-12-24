@@ -14,6 +14,7 @@ use horizon_protocol::crypto::uuid_string;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use {
     horizon_core::nbt::Tag,
@@ -486,14 +487,18 @@ pub fn save(guest: &Guest, world: &Path) -> bool {
 }
 
 pub fn save_disk(guest: &Guest, world: &Path, provenance: bool) -> bool {
+    save_disk_fenced(guest, world, provenance, None)
+}
+
+fn save_disk_fenced(
+    guest: &Guest,
+    world: &Path,
+    provenance: bool,
+    abandoned: Option<&AtomicBool>,
+) -> bool {
     let file = path(world, guest.uuid);
     let tag = maybe_disk_codec(provenance, || encode_player_tag(guest));
-    let write = if provenance {
-        crate::save::write_dat_durable
-    } else {
-        write_dat
-    };
-    match write(&file, tag) {
+    match write_fenced(&file, tag, provenance, abandoned) {
         Ok(()) => true,
         Err(e) => {
             log::warn!("Horizon: {} is not saved: {e}", file.display());
@@ -517,6 +522,29 @@ pub fn save_now_disk(guest: &Guest, world: &Path, provenance: bool) -> Result<()
     .map_err(|e| format!("{} is not saved: {e}", file.display()))
 }
 
+/// Writes a player's file unless the watchdog let the region go that held them (`abandoned`), looked at last just
+/// before the new file takes the old one's place: from then on the file is the one they join again with.
+pub fn write_fenced(
+    file: &Path,
+    tag: Tag,
+    durable: bool,
+    abandoned: Option<&AtomicBool>,
+) -> crate::Result<()> {
+    let Some(abandoned) = abandoned else {
+        return if durable {
+            crate::save::write_dat_durable(file, tag)
+        } else {
+            write_dat(file, tag)
+        };
+    };
+    let ours = || !abandoned.load(Ordering::Acquire);
+    if crate::save::write_dat_fenced(file, tag, durable, ours)? {
+        Ok(())
+    } else {
+        Err(crate::save::WriteFenced.into())
+    }
+}
+
 /// An immutable player snapshot. Compression and all filesystem work belong to
 /// the writer; native callbacks are delivered by the server after completion.
 struct Snapshot {
@@ -525,6 +553,7 @@ struct Snapshot {
     file: PathBuf,
     tag: Tag,
     durable: bool,
+    abandoned: Option<Arc<AtomicBool>>,
 }
 
 pub struct SavedPlayer {
@@ -533,12 +562,8 @@ pub struct SavedPlayer {
 }
 
 fn write_snapshot(snapshot: Snapshot) -> Result<SavedPlayer, String> {
-    let write = if snapshot.durable {
-        crate::save::write_dat_durable
-    } else {
-        write_dat
-    };
-    write(&snapshot.file, snapshot.tag)
+    let abandoned = snapshot.abandoned.as_deref();
+    write_fenced(&snapshot.file, snapshot.tag, snapshot.durable, abandoned)
         .map(|()| SavedPlayer {
             uuid: snapshot.uuid,
             name: snapshot.name,
@@ -564,6 +589,8 @@ pub struct Autosaves {
     /// stopped with writes queued, whose players aren't known.
     unsaved: std::collections::HashSet<u128>,
     lost: bool,
+    /// The watchdog's mark of the region game these are written for: once it is set nothing is written.
+    pub abandoned: Option<Arc<AtomicBool>>,
 }
 
 impl Autosaves {
@@ -579,6 +606,7 @@ impl Autosaves {
             file: path(world, guest.uuid),
             tag: maybe_disk_codec(provenance, || encode_player_tag(guest)),
             durable: provenance,
+            abandoned: self.abandoned.clone(),
         };
         if provenance {
             return self.write_inline(snapshot);
@@ -691,7 +719,7 @@ impl Autosaves {
         provenance: bool,
     ) -> (Vec<SavedPlayer>, bool) {
         let saved = self.completed(true);
-        let written = save_disk(guest, world, provenance);
+        let written = save_disk_fenced(guest, world, provenance, self.abandoned.as_deref());
         self.landed(guest.uuid, written);
         (saved, written)
     }

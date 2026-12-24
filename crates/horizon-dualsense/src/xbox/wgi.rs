@@ -21,6 +21,35 @@ pub struct Pad {
 }
 
 impl Pad {
+    /// The grip-only fallback replaces gilrs' Windows FF worker. Match only
+    /// the requested pad: another player's controller is never a fallback.
+    pub(super) fn grips(target: Target) -> windows::core::Result<Option<Pad>> {
+        let controllers = RawGameController::RawGameControllers()?;
+        let mut rank = target.index;
+        for index in 0..controllers.Size()? {
+            let Ok(controller) = controllers.GetAt(index) else {
+                continue;
+            };
+            if controller.HardwareVendorId().ok() != Some(target.vendor)
+                || controller.HardwareProductId().ok() != Some(target.product)
+            {
+                continue;
+            }
+            let Ok(gamepad) = Gamepad::FromGameController(&controller) else {
+                continue;
+            };
+            if rank == 0 {
+                return Ok(Some(Pad {
+                    gamepad: Some(gamepad),
+                    wireless: controller.IsWireless().unwrap_or(false),
+                    gameinput: None,
+                }));
+            }
+            rank -= 1;
+        }
+        Ok(None)
+    }
+
     /// The Windows gamepad for `target`: a wired one before a wireless one, because a pad on a
     /// cable can still be listed over Bluetooth for a moment. A target with no matching WGI
     /// gamepad (the ids gilrs reports can differ from WGI's) falls back to the first WGI gamepad,

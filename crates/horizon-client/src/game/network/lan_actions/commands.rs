@@ -192,6 +192,10 @@ impl Game<'_> {
         &mut self,
         c: GuestCommand,
     ) -> Option<(bool, Vec<horizon_client::text::Text>)> {
+        // Let go by the watchdog: its players are gone, and what they typed with them.
+        if self.region_abandoned() {
+            return None;
+        }
         let swap = self.enter_guest(c.conn)?;
         let (mut ok, mut lines, scattered, routed) = self.in_entered_turn(swap, |game| {
             game.chat_capture = Some(Vec::new());
@@ -316,6 +320,7 @@ impl Game<'_> {
                     );
                 }
             }),
+            self.regions.abandoned.as_deref(),
         );
     }
 

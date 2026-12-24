@@ -514,7 +514,7 @@
    "status": "next",
    "area": "servers",
    "plain": "Smoother hosting: a real Windows service, a backup before every update, backups that keep the world and each player's state, and a changed view distance or message without a restart.",
-   "dev": "A Windows service wrapper instead of the logon scheduled task; `backups.before_update`; hot reload of config for view distance and the message of the day (needs engine support); backups that keep world and player state (#1808, a contributor's draft, in review). docs/hosting.md, docs/server.md.",
+   "dev": "Left: a Windows service wrapper instead of the logon scheduled task; backups that keep world and player state (#1808, a contributor's draft, in review). Done: an update always backs up the world first, and `config set` changes the view distance, the simulation distance and the message of the day on a running server. docs/hosting.md, docs/server.md.",
    "links": [
     "#1808",
     "docs/hosting.md"

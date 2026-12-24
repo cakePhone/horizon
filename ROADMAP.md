@@ -214,7 +214,7 @@ Smoother hosting: a real Windows service, a backup before every update, backups 
 
 <details><summary>Technical</summary>
 
-A Windows service wrapper instead of the logon scheduled task; `backups.before_update`; hot reload of config for view distance and the message of the day (needs engine support); backups that keep world and player state ([#1808](https://github.com/horizon-rust/horizon/issues/1808), a contributor's draft, in review). [docs/hosting.md](docs/hosting.md), docs/server.md.
+Left: a Windows service wrapper instead of the logon scheduled task; backups that keep world and player state ([#1808](https://github.com/horizon-rust/horizon/issues/1808), a contributor's draft, in review). Done: an update always backs up the world first, and `config set` changes the view distance, the simulation distance and the message of the day on a running server. [docs/hosting.md](docs/hosting.md), docs/server.md.
 
 </details>
 

@@ -3773,6 +3773,7 @@ impl Game<'_> {
                     let _ = reply.send(serde_json::json!({ "output": output }).to_string());
                 }
             }),
+            self.regions.abandoned.as_deref(),
         );
         true
     }

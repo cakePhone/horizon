@@ -1352,8 +1352,8 @@ impl Game<'_> {
                 self.notice_menu_place_write(&mod_api::ItemPlace::Mod { provider, key });
             }
             After::ProvenanceMint(event) => {
-                if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
-                    sink.minted(&event);
+                if let Some(ledger) = (self.lan.as_ref()).and_then(|h| h.hub.provenance_host()) {
+                    ledger.report_mint(&event);
                 }
             }
             After::PlayerEquip(uuid, slot, stack) => {

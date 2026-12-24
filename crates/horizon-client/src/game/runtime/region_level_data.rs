@@ -122,9 +122,13 @@ impl FightWriter {
                         let guard = lock(&state);
                         guard.epochs.get(&job.dim).copied().unwrap_or(0) == job.expected_epoch
                     };
-                    let ok =
-                        horizon_client::save::write_dat_fenced(&job.path, job.tag, allow_commit)
-                            .unwrap_or(false);
+                    let ok = horizon_client::save::write_dat_fenced(
+                        &job.path,
+                        job.tag,
+                        false,
+                        allow_commit,
+                    )
+                    .unwrap_or(false);
                     let _ = job.reply.send(ok);
                 }
             })
@@ -410,6 +414,10 @@ impl Game<'_> {
         let global = std::sync::Arc::clone(&self.regions.global);
         {
             let mut home = lock(&global.data.home);
+            // The server's game has taken them over.
+            if self.region_abandoned() {
+                return;
+            }
             let h = home.entry(self.dim).or_default();
             if !raids.map.is_empty() {
                 h.raids.push(raids);
@@ -468,17 +476,21 @@ impl Game<'_> {
             let dim = self.dim;
             for (region, ids) in by_region {
                 let raids = self.raiding.raids.split_off(|id, _| ids.contains(&id));
-                self.regions.tasks.region(region, move |g| {
-                    // As with the fight below: the server's game, which may have another level in place.
-                    if g.dim != dim {
-                        let global = std::sync::Arc::clone(&g.regions.global);
-                        let mut home = lock(&global.data.home);
-                        home.entry(dim).or_default().raids.push(raids);
-                        return;
-                    }
-                    g.raiding.raids.absorb(raids);
-                    g.post_raids_copy();
-                });
+                self.regions.tasks.region(
+                    region,
+                    move |g| {
+                        // As with the fight below: the server's game, which may have another level in place.
+                        if g.dim != dim {
+                            let global = std::sync::Arc::clone(&g.regions.global);
+                            let mut home = lock(&global.data.home);
+                            home.entry(dim).or_default().raids.push(raids);
+                            return;
+                        }
+                        g.raiding.raids.absorb(raids);
+                        g.post_raids_copy();
+                    },
+                    self.regions.abandoned.as_deref(),
+                );
             }
             self.post_raids_copy();
         }
@@ -489,17 +501,21 @@ impl Game<'_> {
             self.load_fight();
             let moving = self.take_fight_out();
             let dim = self.dim;
-            self.regions.tasks.region(region, move |g| {
-                // A region that ended before it ran this leaves it to the server's game, which may have another
-                // level in place then.
-                if g.dim != dim || g.holds_fight() {
-                    // Two fights would be one too many: the one it has is kept, and this one goes back.
-                    let global = std::sync::Arc::clone(&g.regions.global);
-                    lock(&global.data.home).entry(dim).or_default().fight = Some(moving);
-                } else {
-                    g.put_fight_in(moving);
-                }
-            });
+            self.regions.tasks.region(
+                region,
+                move |g| {
+                    // A region that ended before it ran this leaves it to the server's game, which may have another
+                    // level in place then.
+                    if g.dim != dim || g.holds_fight() {
+                        // Two fights would be one too many: the one it has is kept, and this one goes back.
+                        let global = std::sync::Arc::clone(&g.regions.global);
+                        lock(&global.data.home).entry(dim).or_default().fight = Some(moving);
+                    } else {
+                        g.put_fight_in(moving);
+                    }
+                },
+                self.regions.abandoned.as_deref(),
+            );
         }
     }
 

@@ -13,26 +13,31 @@
 //! What crosses with its own kind of cargo has a queue of its own per region: entity parcels, players, portal
 //! arrivals (region_arrivals.rs). A region that merged into another, or is gone, is remembered for a while
 //! ([`Tasks::goes_to`]): what is sent to it goes to the one that took its place. The sender asks while it holds the
-//! queue's lock, and [`Tasks::merge_region`] notes the merge before it empties the queues, so nothing is left in the
-//! queue of a region that no longer takes from it. Lock order: a queue, then the note of merged regions; two queues
-//! are never locked at once.
+//! queue's lock, and [`Tasks::merge_region`] holds the locks of all of them while it moves what waits in them and notes
+//! the merge, so nothing is left in the queue of a region that no longer takes from it. Lock order: the queues as
+//! [`Tasks::merge_region`] takes them (everything else holds one at a time), then the note of merged regions.
 //!
 //! A task is a closure over the owner's [`Game`]. It may queue more tasks, send an answer back through a channel
 //! it captured, or hand a player to another region ([`HandOff`], delivered by `region_handoff.rs`).
+//!
+//! A region the watchdog let go may still finish the tick it hung in. Whoever queues or takes something names the
+//! mark of its game (`abandoned`), which is read under the queue's lock: the mark comes before the let-go region's
+//! queues are moved on, so nothing it does later reaches a live game, and what it holds is dropped with it.
 use super::region_map::RegionId;
 use super::{Dim, Game};
 use horizon_client::command::args::Selector;
 use horizon_core::fast_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The region queue of the server thread's own game: what no region owns.
 pub(super) const SERVER: RegionId = 0;
 
 /// Server ticks an entity's task waits for its owner before it is retired: a player who left, an entity that
-/// died or sits in a level nobody holds. Five seconds.
+/// died or sits in a level nobody holds. Five seconds, in which every region goes on: a region that hangs, or the one
+/// that takes its place, may still have the entity ([`Tasks::waited`]).
 const ENTITY_TASK_TICKS: u64 = 100;
 
 /// Server ticks a question to another region may take before it is taken as unanswered.
@@ -59,7 +64,7 @@ pub(super) type Work = Box<dyn for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'st
 pub(super) struct Task {
     run: Work,
     retired: Option<Work>,
-    /// The server tick it was queued in.
+    /// [`Tasks::waited`] when it was queued.
     since: u64,
 }
 
@@ -199,10 +204,10 @@ pub(super) struct Tasks {
     regions: Mutex<FxHashMap<RegionId, VecDeque<Task>>>,
     /// Crossing entity parcels queued for each region (oldest first), kept separate from opaque
     /// task closures so terminal stops, spent checks, and watchdog recovery can drain them safely.
-    parcels: Mutex<FxHashMap<RegionId, Vec<super::region_entities::Parcel>>>,
+    parcels: Mutex<FxHashMap<RegionId, VecDeque<super::region_entities::Parcel>>>,
     /// Direct same-level player transfers queued for each region (oldest first), kept separate
     /// from opaque task closures so shutdown and spent checks never strand a player's sole live kit.
-    transfers: Mutex<FxHashMap<RegionId, Vec<PlayerTransfer>>>,
+    transfers: Mutex<FxHashMap<RegionId, VecDeque<PlayerTransfer>>>,
     /// The entities on their way through a portal, with their queues.
     pub(super) arrivals: super::region_arrivals::ArrivalList,
     /// The regions that are gone, with the one that took their place and since when.
@@ -214,8 +219,10 @@ pub(super) struct Tasks {
     gateways: Mutex<Vec<GatewayHandoff>>,
     /// Entity tasks queued: a tick with none does not look at who its game holds.
     queued: AtomicUsize,
-    /// Server ticks so far (for the age of a task).
+    /// Server ticks so far.
     clock: AtomicU64,
+    /// Server ticks so far without those in which a region hung (for the age of a task).
+    waited: AtomicU64,
     /// The regions that tick on a thread of their own this tick (the server thread's game, [`SERVER`], besides),
     /// as the server thread last counted them: where a command that reaches every region sends its tasks.
     live: Mutex<Vec<RegionId>>,
@@ -231,10 +238,47 @@ pub(super) struct Tasks {
     /// Each level's map of who owns which section, while its regions tick on their own threads: where a command
     /// on a place runs (`owner`).
     maps: Mutex<FxHashMap<Dim, std::sync::Arc<super::regions::SetShared>>>,
+    /// What a test does between a teleport's look at who owns the place and the player's hand-over to it, once.
+    #[cfg(test)]
+    pub(super) before_hand_over: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether the watchdog let the asking game go. Read under the lock of what it is about to change.
+pub(super) fn let_go(abandoned: Option<&AtomicBool>) -> bool {
+    abandoned.is_some_and(|a| a.load(Ordering::Acquire))
+}
+
+/// What waits in `queues` for `region` now, oldest first. Each is taken only as it is asked for, so what is still queued
+/// when the watchdog lets the asking game go (`abandoned`), or its tick fails, is left to the game that goes on with it.
+/// What is queued meanwhile waits for the next call.
+fn take<'a, T>(
+    queues: &'a Mutex<FxHashMap<RegionId, VecDeque<T>>>,
+    region: RegionId,
+    abandoned: Option<&'a AtomicBool>,
+) -> impl Iterator<Item = T> + 'a {
+    let waiting = lock(queues).get(&region).map_or(0, VecDeque::len);
+    (0..waiting).map_while(move |_| take_first(&mut lock(queues), region, abandoned))
+}
+
+/// The oldest of what `queues` holds for `key`, with their lock held. None once the watchdog let the asking game go.
+fn take_first<K: Copy + Eq + std::hash::Hash, T>(
+    queues: &mut FxHashMap<K, VecDeque<T>>,
+    key: K,
+    abandoned: Option<&AtomicBool>,
+) -> Option<T> {
+    if let_go(abandoned) {
+        return None;
+    }
+    let queue = queues.get_mut(&key)?;
+    let first = queue.pop_front();
+    if queue.is_empty() {
+        queues.remove(&key);
+    }
+    first
 }
 
 impl Tasks {
@@ -243,16 +287,19 @@ impl Tasks {
         &self,
         region: RegionId,
         run: impl for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static,
+        abandoned: Option<&AtomicBool>,
     ) {
-        let since = self.now();
+        let task = Task {
+            run: Box::new(run),
+            retired: None,
+            since: self.waited.load(Ordering::Relaxed),
+        };
         let mut regions = lock(&self.regions);
-        (regions.entry(self.goes_to(region)))
-            .or_default()
-            .push_back(Task {
-                run: Box::new(run),
-                retired: None,
-                since,
-            });
+        if !let_go(abandoned) {
+            (regions.entry(self.goes_to(region)))
+                .or_default()
+                .push_back(task);
+        }
     }
 
     /// A task for the entity with `uuid`: it runs at the next tick of the game that holds it, whichever that is
@@ -262,24 +309,30 @@ impl Tasks {
         uuid: u128,
         run: impl for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'static,
         retired: Option<Work>,
+        abandoned: Option<&AtomicBool>,
     ) {
-        let since = self.now();
-        lock(&self.entities)
-            .entry(uuid)
-            .or_default()
-            .push_back(Task {
-                run: Box::new(run),
-                retired,
-                since,
-            });
-        self.queued.fetch_add(1, Ordering::Relaxed);
+        let task = Task {
+            run: Box::new(run),
+            retired,
+            since: self.waited.load(Ordering::Relaxed),
+        };
+        let mut entities = lock(&self.entities);
+        if !let_go(abandoned) {
+            entities.entry(uuid).or_default().push_back(task);
+            self.queued.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// The region's queued tasks, oldest first.
-    pub(super) fn take_region(&self, region: RegionId) -> Vec<Task> {
-        lock(&self.regions)
-            .remove(&region)
-            .map_or_else(Vec::new, Vec::from)
+    ///
+    /// This and the takes below leave a region's queue to the one that goes on with it once the region was let go
+    /// (`abandoned`).
+    pub(super) fn take_region<'a>(
+        &'a self,
+        region: RegionId,
+        abandoned: Option<&'a AtomicBool>,
+    ) -> impl Iterator<Item = Task> + 'a {
+        take(&self.regions, region, abandoned)
     }
 
     /// The next sidebar's number, from 1.
@@ -292,32 +345,43 @@ impl Tasks {
         self.queued.load(Ordering::Relaxed) > 0
     }
 
-    /// The queued tasks of the entities `holds` says the asking game holds, oldest first.
-    pub(super) fn take_entities(&self, holds: impl Fn(u128) -> bool) -> Vec<Task> {
-        let mut out = Vec::new();
-        let mut entities = lock(&self.entities);
-        entities.retain(|&uuid, queue| {
-            if !holds(uuid) {
-                return true;
-            }
-            out.extend(queue.drain(..));
-            false
-        });
-        self.queued.fetch_sub(out.len(), Ordering::Relaxed);
-        out
+    /// The entities with tasks queued that `holds` says the asking game holds, and how many each has.
+    pub(super) fn held_with_tasks(&self, holds: impl Fn(u128) -> bool) -> Vec<(u128, usize)> {
+        (lock(&self.entities).iter())
+            .filter(|&(&uuid, _)| holds(uuid))
+            .map(|(&uuid, queue)| (uuid, queue.len()))
+            .collect()
+    }
+
+    /// The oldest task of the entity `uuid`, for the game that holds it.
+    pub(super) fn take_entity(&self, uuid: u128, abandoned: Option<&AtomicBool>) -> Option<Task> {
+        let task = take_first(&mut lock(&self.entities), uuid, abandoned)?;
+        self.queued.fetch_sub(1, Ordering::Relaxed);
+        Some(task)
     }
 
     /// Queues an entity crossing parcel for `region`.
-    pub(super) fn parcel(&self, region: RegionId, parcel: super::region_entities::Parcel) {
+    pub(super) fn parcel(
+        &self,
+        region: RegionId,
+        parcel: super::region_entities::Parcel,
+        abandoned: Option<&AtomicBool>,
+    ) {
         let mut parcels = lock(&self.parcels);
-        (parcels.entry(self.goes_to(region)))
-            .or_default()
-            .push(parcel);
+        if !let_go(abandoned) {
+            (parcels.entry(self.goes_to(region)))
+                .or_default()
+                .push_back(parcel);
+        }
     }
 
     /// Takes every crossing parcel queued for `region`, oldest first.
-    pub(super) fn take_parcels(&self, region: RegionId) -> Vec<super::region_entities::Parcel> {
-        lock(&self.parcels).remove(&region).unwrap_or_default()
+    pub(super) fn take_parcels<'a>(
+        &'a self,
+        region: RegionId,
+        abandoned: Option<&'a AtomicBool>,
+    ) -> impl Iterator<Item = super::region_entities::Parcel> + 'a {
+        take(&self.parcels, region, abandoned)
     }
 
     /// Whether `region` has any crossing parcel waiting in its queue.
@@ -333,16 +397,23 @@ impl Tasks {
         region: RegionId,
         kit: super::lan::PlayerKit,
         arrival: Arrival,
+        abandoned: Option<&AtomicBool>,
     ) {
         let mut transfers = lock(&self.transfers);
-        (transfers.entry(self.goes_to(region)))
-            .or_default()
-            .push(PlayerTransfer { kit, arrival });
+        if !let_go(abandoned) {
+            (transfers.entry(self.goes_to(region)))
+                .or_default()
+                .push_back(PlayerTransfer { kit, arrival });
+        }
     }
 
     /// Takes every player transfer queued for `region`, oldest first.
-    pub(super) fn take_transfers(&self, region: RegionId) -> Vec<PlayerTransfer> {
-        lock(&self.transfers).remove(&region).unwrap_or_default()
+    pub(super) fn take_transfers<'a>(
+        &'a self,
+        region: RegionId,
+        abandoned: Option<&'a AtomicBool>,
+    ) -> impl Iterator<Item = PlayerTransfer> + 'a {
+        take(&self.transfers, region, abandoned)
     }
 
     /// Queues portal arrivals for `region`.
@@ -393,29 +464,28 @@ impl Tasks {
     }
 
     /// The queues of `from` are `to`'s: the region merged into it, or is gone. What is sent to `from` after this
-    /// goes to `to` as well.
+    /// goes to `to` as well. All of it happens under the locks of the queues, so nothing gets in front of what waited
+    /// longer, and nothing is left in a queue nobody takes from.
     pub(super) fn merge_region(&self, from: RegionId, to: RegionId) {
-        self.note_merged(from, to, Instant::now());
-        self.arrivals.merge(from, to);
         let mut regions = lock(&self.regions);
+        let mut parcels = lock(&self.parcels);
+        let mut transfers = lock(&self.transfers);
         if let Some(mut queue) = regions.remove(&from) {
             regions.entry(to).or_default().append(&mut queue);
         }
-        drop(regions);
-        let mut parcels = lock(&self.parcels);
         if let Some(mut queue) = parcels.remove(&from) {
             parcels.entry(to).or_default().append(&mut queue);
         }
-        drop(parcels);
-        let mut transfers = lock(&self.transfers);
         if let Some(mut queue) = transfers.remove(&from) {
             transfers.entry(to).or_default().append(&mut queue);
         }
+        let note = || self.note_merged(from, to, Instant::now());
+        self.arrivals.merge(from, to, note);
     }
 
     /// The entity tasks nobody has run in [`ENTITY_TASK_TICKS`]: their owner is gone.
     pub(super) fn expired(&self) -> Vec<Task> {
-        let now = self.now();
+        let now = self.waited.load(Ordering::Relaxed);
         let mut out = Vec::new();
         let mut entities = lock(&self.entities);
         entities.retain(|_, queue| {
@@ -536,15 +606,19 @@ impl Tasks {
         parts: Vec<(std::sync::mpsc::Receiver<Outcome>, usize)>,
         local: Outcome,
         finish: Finish,
+        abandoned: Option<&AtomicBool>,
     ) {
         let since = self.now();
-        lock(&self.gathers).push(Gather {
-            parts,
-            got: Vec::new(),
-            since,
-            local,
-            finish,
-        });
+        let mut gathers = lock(&self.gathers);
+        if !let_go(abandoned) {
+            gathers.push(Gather {
+                parts,
+                got: Vec::new(),
+                since,
+                local,
+                finish,
+            });
+        }
     }
 
     pub(in crate::game) fn pending_gathers_len(&self) -> usize {
@@ -582,9 +656,12 @@ impl Tasks {
         done
     }
 
-    /// One more server tick has begun.
-    pub(super) fn tick(&self) {
+    /// One more server tick has begun. `hung`: a region has been in one tick for a while.
+    pub(super) fn tick(&self, hung: bool) {
         self.clock.fetch_add(1, Ordering::Relaxed);
+        if !hung {
+            self.waited.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn now(&self) -> u64 {
@@ -592,13 +669,19 @@ impl Tasks {
     }
 
     /// A player a region's task handed off.
-    pub(super) fn hand_off(&self, hand_off: HandOff) {
-        lock(&self.handoffs).push(hand_off);
+    pub(super) fn hand_off(&self, hand_off: HandOff, abandoned: Option<&AtomicBool>) {
+        let mut handoffs = lock(&self.handoffs);
+        if !let_go(abandoned) {
+            handoffs.push(hand_off);
+        }
     }
 
     /// A gateway jump handed off with its player.
-    pub(super) fn note_gateway(&self, note: GatewayHandoff) {
+    pub(super) fn note_gateway(&self, note: GatewayHandoff, abandoned: Option<&AtomicBool>) {
         let mut all = lock(&self.gateways);
+        if let_go(abandoned) {
+            return;
+        }
         all.retain(|n| n.conn != note.conn);
         all.push(note);
     }
@@ -607,9 +690,10 @@ impl Tasks {
     pub(super) fn take_gateways(
         &self,
         wanted: impl Fn(&GatewayHandoff) -> bool,
+        abandoned: Option<&AtomicBool>,
     ) -> Vec<GatewayHandoff> {
         let mut all = lock(&self.gateways);
-        if all.is_empty() {
+        if all.is_empty() || let_go(abandoned) {
             return Vec::new();
         }
         let now = self.now();
@@ -676,22 +760,36 @@ impl Game<'_> {
         // A command that ran in several regions has been held by its tick's end or never will be.
         self.regions.scatter_rx.clear();
         self.regions.routed_away = false;
-        for task in tasks.take_region(id) {
+        let abandoned = self.regions.abandoned.clone();
+        let mark = abandoned.as_deref();
+        for task in tasks.take_region(id, mark) {
             (task.run)(self);
         }
-        for parcel in tasks.arrivals.take(id, self.regions.abandoned.as_deref()) {
+        for parcel in tasks.arrivals.take(id, mark) {
             self.add_arrivals(parcel);
         }
-        for transfer in tasks.take_transfers(id) {
+        for transfer in tasks.take_transfers(id, mark) {
             self.adopt_player(transfer.kit, transfer.arrival);
         }
-        for parcel in tasks.take_parcels(id) {
+        for parcel in tasks.take_parcels(id, mark) {
             self.adopt_parcel(parcel);
         }
         if tasks.has_entity_tasks() {
-            for task in tasks.take_entities(|uuid| self.holds_entity(uuid)) {
-                (task.run)(self);
+            for (uuid, waiting) in tasks.held_with_tasks(|uuid| self.holds_entity(uuid)) {
+                for _ in 0..waiting {
+                    // Once it has gone to another game, or died, the rest of its queue is no longer this game's.
+                    if !self.holds_entity(uuid) {
+                        break;
+                    }
+                    let Some(task) = tasks.take_entity(uuid, mark) else {
+                        break;
+                    };
+                    (task.run)(self);
+                }
             }
+        }
+        if self.region_abandoned() {
+            return;
         }
         // The commands whose picks every game has answered (region_scatter.rs).
         self.run_answered_picks();
@@ -704,9 +802,11 @@ impl Game<'_> {
     /// from being saved. Whether there were any.
     pub(super) fn run_queued_tasks(&mut self) -> bool {
         let id = self.queue_id();
-        let tasks = self.regions.tasks.take_region(id);
-        let any = !tasks.is_empty();
-        for task in tasks {
+        let tasks = std::sync::Arc::clone(&self.regions.tasks);
+        let abandoned = self.regions.abandoned.clone();
+        let mut any = false;
+        for task in tasks.take_region(id, abandoned.as_deref()) {
+            any = true;
             let run = std::panic::AssertUnwindSafe(|| (task.run)(self));
             if std::panic::catch_unwind(run).is_err() {
                 log::error!("regions: a task queued for region {id} failed at the stop");
@@ -717,7 +817,7 @@ impl Game<'_> {
 
     /// The server thread's tick: counts it, and retires the entity tasks whose entity nobody holds any more.
     pub(super) fn run_server_tasks(&mut self) {
-        self.regions.tasks.tick();
+        self.regions.tasks.tick(self.a_region_hangs());
         self.regions.tasks.set_live(self.live_region_ids());
         for task in self.regions.tasks.expired() {
             if let Some(retired) = task.retired {
@@ -808,6 +908,7 @@ impl Game<'_> {
                 Some(Box::new(move |_| {
                     let _ = gone.send(None);
                 })),
+                self.regions.abandoned.as_deref(),
             );
             self.regions.questions.insert(uuid, (rx, now));
             return Answer::Asked;
@@ -934,17 +1035,27 @@ impl Game<'_> {
         };
         self.bind_lan_residents();
         self.regions.conns_dirty = true;
+        #[cfg(test)]
+        {
+            let wait = lock(&self.regions.tasks.before_hand_over).take();
+            wait.into_iter().for_each(|wait| wait());
+        }
+        // The owner may be gone by now: `transfer_player` asks for the one in its place.
+        let abandoned = self.regions.abandoned.as_deref();
         match owner {
             Some(o) if o.id != link.id => {
-                self.regions.tasks.transfer_player(o.id, kit, arrival);
+                (self.regions.tasks).transfer_player(o.id, kit, arrival, abandoned);
             }
-            _ => self.regions.tasks.hand_off(HandOff {
-                kit,
-                from: dim,
-                arrival,
-                trip: None,
-                respawn: false,
-            }),
+            _ => self.regions.tasks.hand_off(
+                HandOff {
+                    kit,
+                    from: dim,
+                    arrival,
+                    trip: None,
+                    respawn: false,
+                },
+                abandoned,
+            ),
         }
     }
 
@@ -1036,16 +1147,46 @@ mod tests {
         }
     }
 
+    /// Between the watchdog's mark and the merge that moves its queues on, a region that wakes up takes nothing: all
+    /// that waited for it is there for the one that goes on with it.
+    #[test]
+    fn a_region_that_wakes_before_its_queues_are_moved_on_leaves_them_whole() {
+        let tasks = Tasks::default();
+        let (n, _read) = counter();
+        let mark = AtomicBool::new(false);
+        let waiting = |region, mark: Option<&AtomicBool>| {
+            [
+                tasks.take_region(region, mark).count(),
+                tasks.take_parcels(region, mark).count(),
+                tasks.take_transfers(region, mark).count(),
+            ]
+        };
+        let send = || {
+            tasks.region(7, hit(&n), None);
+            tasks.parcel(7, Default::default(), None);
+        };
+        send();
+        assert_eq!(waiting(7, Some(&mark)), [1, 1, 0], "its own until then");
+        send();
+        mark.store(true, Ordering::Release);
+        assert_eq!(waiting(7, Some(&mark)), [0; 3]);
+        tasks.merge_region(7, SERVER);
+        assert_eq!(waiting(SERVER, None), [1, 1, 0]);
+    }
+
     #[test]
     fn a_region_queue_hands_its_tasks_over_once_in_order() {
         let tasks = Tasks::default();
         let (n, _read) = counter();
-        tasks.region(4, hit(&n));
-        tasks.region(4, hit(&n));
-        tasks.region(5, hit(&n));
+        tasks.region(4, hit(&n), None);
+        tasks.region(4, hit(&n), None);
+        tasks.region(5, hit(&n), None);
         assert_eq!(tasks.region_len(4), 2);
-        assert_eq!(tasks.take_region(4).len(), 2);
-        assert!(tasks.take_region(4).is_empty(), "a task is taken once");
+        assert_eq!(tasks.take_region(4, None).count(), 2);
+        assert!(
+            tasks.take_region(4, None).next().is_none(),
+            "a task is taken once"
+        );
         assert_eq!(
             tasks.region_len(5),
             1,
@@ -1054,11 +1195,53 @@ mod tests {
     }
 
     #[test]
+    fn a_region_the_watchdog_let_go_queues_and_takes_nothing() {
+        let tasks = Tasks::default();
+        let (n, _read) = counter();
+        let mark = AtomicBool::new(false);
+        let note = |conn| GatewayHandoff {
+            conn,
+            dim: Dim::End,
+            job: crate::game::end::GatewayJob::Known {
+                exit: [0, 64, 0],
+                exact: false,
+            },
+            destination: [0.5, 64.0, 0.5],
+            origin: [0.5, 64.0, 0.5],
+            since: 0,
+        };
+        let queue = |conn| {
+            let abandoned = Some(&mark);
+            tasks.region(4, hit(&n), abandoned);
+            tasks.entity(0xA, hit(&n), None, abandoned);
+            tasks.note_gateway(note(conn), abandoned);
+            let finish: Finish = Box::new(|_, _, _| {});
+            tasks.gather(Vec::new(), Outcome::default(), finish, abandoned);
+        };
+        let queued = || {
+            let gateways = lock(&tasks.gateways).len();
+            let (region, entity) = (tasks.region_len(4), tasks.entity_len(0xA));
+            [region, entity, gateways, tasks.pending_gathers_len()]
+        };
+        queue(1);
+        assert_eq!(queued(), [1; 4]);
+        mark.store(true, Ordering::Release);
+        queue(2);
+        assert!(tasks.take_entity(0xA, Some(&mark)).is_none());
+        assert!(tasks.take_gateways(|_| true, Some(&mark)).is_empty());
+        assert_eq!(
+            queued(),
+            [1; 4],
+            "what live games have queued is left to them"
+        );
+    }
+
+    #[test]
     fn merged_regions_keep_the_tasks_queued_for_the_one_that_went() {
         let tasks = Tasks::default();
         let (n, _read) = counter();
-        tasks.region(4, hit(&n));
-        tasks.region(7, hit(&n));
+        tasks.region(4, hit(&n), None);
+        tasks.region(7, hit(&n), None);
         tasks.merge_region(7, 4);
         assert_eq!(tasks.region_len(7), 0);
         assert_eq!(tasks.region_len(4), 2);
@@ -1073,13 +1256,13 @@ mod tests {
         tasks.merge_region(7, 4);
         tasks.merge_region(4, SERVER);
         for (sent, gone) in [7, 4].into_iter().enumerate() {
-            tasks.region(gone, hit(&n));
-            tasks.parcel(gone, Default::default());
+            tasks.region(gone, hit(&n), None);
+            tasks.parcel(gone, Default::default(), None);
             let ticket = tasks.arrivals.leave(9, None, None);
             tasks.send_arrivals(gone, ArrivalParcel::of(ticket));
             assert_eq!(tasks.region_len(SERVER), sent + 1);
         }
-        assert_eq!(tasks.take_parcels(SERVER).len(), 2);
+        assert_eq!(tasks.take_parcels(SERVER, None).count(), 2);
         assert_eq!(tasks.arrivals.take(SERVER, None).len(), 2);
     }
 
@@ -1101,18 +1284,20 @@ mod tests {
     fn an_entity_queue_follows_the_entity_to_whichever_game_holds_it() {
         let tasks = Tasks::default();
         let (n, _read) = counter();
-        tasks.entity(0xA, hit(&n), None);
-        tasks.entity(0xA, hit(&n), None);
-        tasks.entity(0xB, hit(&n), None);
+        tasks.entity(0xA, hit(&n), None, None);
+        tasks.entity(0xA, hit(&n), None, None);
+        tasks.entity(0xB, hit(&n), None, None);
         assert!(tasks.has_entity_tasks());
         // A game that holds neither takes nothing and leaves everything queued.
-        assert!(tasks.take_entities(|_| false).is_empty());
+        assert!(tasks.held_with_tasks(|_| false).is_empty());
         assert_eq!(tasks.entity_len(0xA), 2);
         // The entity is handed to another game: that one holds it now, and takes its tasks.
-        assert_eq!(tasks.take_entities(|uuid| uuid == 0xA).len(), 2);
+        assert_eq!(tasks.held_with_tasks(|uuid| uuid == 0xA), [(0xA, 2)]);
+        while tasks.take_entity(0xA, None).is_some() {}
         assert_eq!(tasks.entity_len(0xA), 0);
         assert_eq!(tasks.entity_len(0xB), 1);
-        assert_eq!(tasks.take_entities(|_| true).len(), 1);
+        assert!(tasks.take_entity(0xB, None).is_some());
+        assert!(tasks.held_with_tasks(|_| true).is_empty());
         assert!(!tasks.has_entity_tasks(), "nothing is left queued");
     }
 
@@ -1199,6 +1384,7 @@ mod tests {
             vec![(rx_a, 1), (rx_b, 2)],
             said(true, "here"),
             Box::new(|_, _, _| {}),
+            None,
         );
         assert!(tasks.finished_gathers().is_empty(), "nobody answered yet");
         tx_a.send(said(true, "a")).unwrap();
@@ -1215,12 +1401,17 @@ mod tests {
 
         // A region that never answers is not waited for beyond GATHER_TICKS.
         let (_keep, rx) = std::sync::mpsc::channel::<Outcome>();
-        tasks.gather(vec![(rx, 4)], said(false, "x"), Box::new(|_, _, _| {}));
+        tasks.gather(
+            vec![(rx, 4)],
+            said(false, "x"),
+            Box::new(|_, _, _| {}),
+            None,
+        );
         for _ in 0..GATHER_TICKS - 1 {
-            tasks.tick();
+            tasks.tick(false);
         }
         assert!(tasks.finished_gathers().is_empty());
-        tasks.tick();
+        tasks.tick(false);
         let done = tasks.finished_gathers();
         assert_eq!(done.len(), 1);
         assert!(done[0].2.is_empty());
@@ -1230,12 +1421,12 @@ mod tests {
     fn an_entity_task_nobody_runs_is_retired_after_its_time() {
         let tasks = Tasks::default();
         let (n, _read) = counter();
-        tasks.entity(0xA, hit(&n), Some(Box::new(hit(&n))));
+        tasks.entity(0xA, hit(&n), Some(Box::new(hit(&n))), None);
         for _ in 0..ENTITY_TASK_TICKS - 1 {
-            tasks.tick();
+            tasks.tick(false);
         }
         assert!(tasks.expired().is_empty(), "not yet");
-        tasks.tick();
+        tasks.tick(false);
         let gone = tasks.expired();
         assert_eq!(gone.len(), 1);
         assert!(gone[0].retired.is_some());

@@ -21,11 +21,13 @@
 //! with regions off; reads see the snapshot plus the region's own changes.
 use super::Game;
 use super::region_map::RegionId;
+use super::region_tasks::let_go;
 use horizon_client::bossbar::{BarOp, BossBars};
 use horizon_client::command_storage::{CommandStorage, StorageOp};
 use horizon_client::scoreboard::Scoreboard;
 use horizon_client::scoreboard::sync::{self as board_sync, BoardOp};
 use horizon_core::fast_hash::FxHashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -93,8 +95,12 @@ impl GlobalScores {
     }
 
     /// A region's changes of one tick. Never blocks on the global tick: the inbox is a list the sender appends to.
-    fn send(&self, region: RegionId, seq: u64, ops: ScoreOps) {
-        lock(&self.inbox).push((region, seq, ops));
+    /// A region the watchdog let go (`abandoned`) sends nothing.
+    fn send(&self, region: RegionId, seq: u64, ops: ScoreOps, abandoned: Option<&AtomicBool>) {
+        let mut inbox = lock(&self.inbox);
+        if !let_go(abandoned) {
+            inbox.push((region, seq, ops));
+        }
     }
 
     fn drain(&self) -> Vec<(RegionId, u64, ScoreOps)> {
@@ -244,7 +250,8 @@ impl Game<'_> {
         let seq = rs.seq;
         let ops = Arc::new(ops);
         rs.unacked.push((seq, Arc::clone(&ops)));
-        self.regions.global.scores.send(id, seq, (*ops).clone());
+        let abandoned = self.regions.abandoned.as_deref();
+        (self.regions.global.scores).send(id, seq, (*ops).clone(), abandoned);
     }
 
     /// The global tick takes in what the regions changed, oldest first. Runs on the server thread's game.
