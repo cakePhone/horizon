@@ -1229,7 +1229,7 @@ fn restore_at_with_hook_in(
         } else {
             list_world_entries(&current)?
         };
-        let aside = aside_name(dir, &backups, now)?;
+        let aside = aside_name(dir, &backups, now, !current.is_empty())?;
         let swap = Swap {
             world: world.clone(),
             live: world.into(),
@@ -1253,8 +1253,12 @@ fn require_no_swap(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `replaced-<time>`, free in the backup folder and in `.horizon/`.
-fn aside_name(dir: &Path, backups: &Path, now: SystemTime) -> Result<String, String> {
+/// `replaced-<time>`, free in the backup folder and in `.horizon/`. A name no folder ever has when nothing
+/// is replaced, so that an undo finds nothing there.
+fn aside_name(dir: &Path, backups: &Path, now: SystemTime, needed: bool) -> Result<String, String> {
+    if !needed {
+        return Ok("replaced-none".into());
+    }
     let name = format!("replaced-{}", stamp(now));
     for folder in [backups, &dir.join(".horizon")] {
         let taken = folder.join(&name);
@@ -1403,13 +1407,14 @@ pub(crate) fn restore_dimension_in(
         folder.parent().expect("the folder has a parent"),
         folder.file_name().expect("the folder has a name"),
     );
-    let swapped = aside_name(dir, &backups, SystemTime::now()).and_then(|aside| {
-        let live = Path::new(world).join(parent);
-        let current = if exists(&dir.join(&live).join(last)) {
-            vec![last.to_owned()]
-        } else {
-            Vec::new()
-        };
+    let live = Path::new(world).join(parent);
+    let current = if exists(&dir.join(&live).join(last)) {
+        vec![last.to_owned()]
+    } else {
+        Vec::new()
+    };
+    let now = SystemTime::now();
+    let swapped = aside_name(dir, &backups, now, !current.is_empty()).and_then(|aside| {
         let swap = Swap {
             world: world.clone(),
             new: Path::new(SCRATCH).join(&live),

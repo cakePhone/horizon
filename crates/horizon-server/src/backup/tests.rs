@@ -445,7 +445,7 @@ fn backup_path_override_prefers_the_flag_then_the_environment() {
 /// Every file under `dir` with its text, for comparing whole worlds.
 fn tree(dir: &Path) -> std::collections::BTreeMap<String, String> {
     let mut files = Vec::new();
-    list_files(dir, "", &mut files).unwrap();
+    list_files(dir, "world", &mut files).unwrap();
     files
         .into_iter()
         .map(|(path, name)| (name, std::fs::read_to_string(path).unwrap()))
@@ -506,7 +506,7 @@ fn a_restore_killed_at_any_point_leaves_the_old_world_whole() {
     }
     // Three entries of the old world and three of the backup's.
     assert_eq!(killed, 6);
-    assert_eq!(tree(&world).get("only-in-backup/a.dat").unwrap(), "backup");
+    assert_eq!(tree(&world)["world/only-in-backup/a.dat"], "backup");
     assert!(!world.join("only-now").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
