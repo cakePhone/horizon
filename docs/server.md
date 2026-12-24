@@ -851,8 +851,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   to a temporary name and renamed when complete, so a crash never leaves a half-written backup that looks
   finished. A stopped server is backed up straight from its files. The backups folder is `backups/` by
   default; `[backups] path` sets it to another folder, relative to the server folder or absolute (a second
-  drive). It must be outside the world and `.horizon`. Each server needs its own: a folder outside the default
-  remembers its server (`horizon-server.txt`), and another server that still exists is refused. Changing the path leaves existing backups in the old
+  drive). It must be outside the world and `.horizon`. Each server needs its own, and a
+  subfolder for each server works: a folder other than the plain `backups/` (also a link there or another
+  drive) remembers its server (`horizon-server.txt`), and another server is refused while that one exists. Changing the path leaves existing backups in the old
   folder. `--backups-path DIR` on the command (or `HORIZON_BACKUPS_PATH`) overrides the configured path for
   that run; the flag wins, and `horizon-server start` passes it to the server it starts.
 - **Restore.** `restore NAME` takes a file name, a unique prefix, or the name given to `backup` (the newest
@@ -861,8 +862,9 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   there), then moved in, and the server starts again if it was running. One command, or one click with
   confirmation in the panel. The worlds are swapped by renames inside the server folder, written down in
   `.horizon/restore-swap.json` first: a restore that a crash or a power cut ends halfway is undone at the next
-  start (or the next `backup`, `restore`, `update` or `convert`). Only then does the replaced world go to the
-  backups folder. If that is on another drive, it is copied and deleted here once the copy is whole; if the
+  start (or the next `backup`, `restore`, `update` or `convert`). Every step is on the disk before the next
+  begins. Only then does the replaced world go to the
+  backups folder. If that is on another drive, it is copied and deleted here once the copy is whole and on that disk; if the
   drive is full or gone, the replaced world stays in `.horizon/replaced-<time>/` and the server says so. The
   world and the server folder must be on the same drive. `restore NAME
   --dimension minecraft:the_nether` (API: `dimension` in the body; MCP: `dimension`) brings back only that

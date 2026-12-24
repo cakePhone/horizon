@@ -96,9 +96,10 @@ pub fn display_path(config: &Config, file_name: &str) -> String {
 /// The world swap in progress (a [`Swap`]): written before the first rename of a restore and removed
 /// after the last, so one that a crash or a power cut ended halfway is undone, never started.
 const SWAP: &str = ".horizon/restore-swap.json";
-/// Where a restore unpacks the backup before the swap.
+/// Where a restore unpacks the backup before the swap; `restore-2` and so on while something in it can't be
+/// deleted ([`new_scratch`]).
 const SCRATCH: &str = ".horizon/restore";
-/// In a backup folder outside the server folder: the server whose backups these are.
+/// In a backup folder that isn't plainly the server's own `backups/`: the server whose backups these are.
 const OWNER: &str = "horizon-server.txt";
 
 /// The settings and lists a backup holds beside the world.
@@ -360,9 +361,8 @@ fn create_archive(
 ) -> Result<PathBuf, String> {
     let backups = directory(dir, config);
     std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
-    check_backup_location(dir, config, &backups)?;
+    claim(dir, &check_backup_location(dir, config, &backups)?)?;
     require_no_swap(dir)?;
-    claim(dir, config, &backups)?;
     let world = dir.join(&config.world.name);
     world_storage::require_no_conversion_journal(&world).map_err(|e| e.to_string())?;
     let path = backups.join(file_name);
@@ -409,7 +409,9 @@ fn create_archive(
     })();
     match result {
         Ok(()) => {
-            std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+            std::fs::rename(&part, &path)
+                .and_then(|()| sync_dir(&backups))
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             Ok(path)
         }
         Err(e) => {
@@ -462,50 +464,105 @@ fn check_backup_location(dir: &Path, config: &Config, backups: &Path) -> Result<
         .canonicalize()
         .map_err(|e| format!("{}: {e}", backups.display()))?;
     check_destination(dir, config, backups, &destination)?;
-    if let Some(other) = owner(dir, config, &destination) {
-        let other = other?;
-        return Err(format!(
-            "{} holds the backups of the server in {other}: give each server its own backup folder",
-            backups.display()
-        ));
+    if let Some(other) = owner(dir, &destination)? {
+        return Err(belongs_to(backups, &other));
     }
     Ok(destination)
 }
 
-/// The other server that uses this backup folder, or an unreadable claim. Two servers in one folder would
-/// delete each other's automatic backups and restore each other's worlds. A claim of a server that is gone
-/// doesn't count, so a new installation can restore the backups of a lost one. The default folder belongs
-/// to the server folder and needs no claim.
-fn owner(dir: &Path, config: &Config, backups: &Path) -> Option<Result<String, String>> {
-    if effective_path(config) == DIR {
-        return None;
-    }
-    let claim = backups.join(OWNER);
-    let other = match std::fs::read_to_string(&claim) {
-        Ok(text) => text.trim().to_owned(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-        Err(e) => return Some(Err(format!("{}: {e}", claim.display()))),
-    };
-    let here = Path::new(&other)
-        .canonicalize()
-        .is_ok_and(|other| dir.canonicalize().is_ok_and(|dir| dir == other));
-    let runs = horizon_server_launch::config::FILE;
-    (!here && Path::new(&other).join(runs).is_file()).then_some(Ok(other))
+fn belongs_to(backups: &Path, other: &str) -> String {
+    format!(
+        "{} holds the backups of the server in {other}: give each server its own backup folder (a subfolder \
+         for each server works)",
+        backups.display()
+    )
 }
 
-/// Marks the backup folder as this server's ([`owner`]).
-fn claim(dir: &Path, config: &Config, backups: &Path) -> Result<(), String> {
-    if effective_path(config) == DIR {
+/// Whether the folder in `text` is another server than the one in `dir`, and still there.
+fn another_server(dir: &Path, other: &Path) -> bool {
+    let same = other
+        .canonicalize()
+        .is_ok_and(|other| dir.canonicalize().is_ok_and(|dir| dir == other));
+    !same && other.join(horizon_server_launch::config::FILE).is_file()
+}
+
+/// The other server that uses the canonical folder `backups`. Two servers in one folder would delete each
+/// other's automatic backups and restore each other's worlds. A claim of a server that is gone doesn't
+/// count, so a new installation can restore the backups of a lost one.
+fn owner(dir: &Path, backups: &Path) -> Result<Option<String>, String> {
+    // Another server's own `backups/`, which holds no claim.
+    if let Some(other) = backups.parent()
+        && backups.file_name() == Some(std::ffi::OsStr::new(DIR))
+        && another_server(dir, other)
+    {
+        return Ok(Some(other.display().to_string()));
+    }
+    let claim = backups.join(OWNER);
+    match std::fs::read_to_string(&claim) {
+        Ok(text) => {
+            let other = text.trim().to_owned();
+            Ok(another_server(dir, Path::new(&other)).then_some(other))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", claim.display())),
+    }
+}
+
+/// Whether the canonical folder `backups` is plainly the server's own `backups/`, by no link and on no other
+/// drive: it needs no claim, and a copied server folder keeps its copied backups.
+fn is_default_folder(dir: &Path, backups: &Path) -> bool {
+    #[cfg(unix)]
+    let one_drive = {
+        use std::os::unix::fs::MetadataExt;
+        let drive = |path: &Path| std::fs::metadata(path).map(|m| m.dev()).ok();
+        drive(dir) == drive(backups)
+    };
+    #[cfg(not(unix))]
+    let one_drive = true;
+    one_drive && dir.canonicalize().is_ok_and(|dir| dir.join(DIR) == backups)
+}
+
+/// Marks the canonical folder `backups` as this server's ([`owner`]) before anything in it is written or
+/// deleted. Of two servers that claim a folder at the same moment, the claim file's lock lets one through.
+fn claim(dir: &Path, backups: &Path) -> Result<(), String> {
+    if is_default_folder(dir, backups) {
         return Ok(());
+    }
+    let claim = backups.join(OWNER);
+    let error = |e: io::Error| format!("{}: {e}", claim.display());
+    if std::fs::symlink_metadata(&claim).is_ok_and(|m| !m.is_file()) {
+        return Err(format!("{} is not a regular file", claim.display()));
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&claim)
+        .map_err(error)?;
+    match file.lock() {
+        // A network drive without locks: the check below still finds every claim but one made right now.
+        Err(e) if e.kind() != io::ErrorKind::Unsupported => return Err(error(e)),
+        _ => {}
+    }
+    let mut old = String::new();
+    file.read_to_string(&mut old).map_err(error)?;
+    if another_server(dir, Path::new(old.trim())) {
+        return Err(belongs_to(backups, old.trim()));
     }
     let dir = dir
         .canonicalize()
         .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (claim, text) = (backups.join(OWNER), format!("{}\n", dir.display()));
-    if std::fs::read_to_string(&claim).is_ok_and(|old| old == text) {
-        return Ok(());
+    let text = format!("{}\n", dir.display());
+    if old != text {
+        file.set_len(0)
+            .and_then(|()| file.rewind())
+            .and_then(|()| file.write_all(text.as_bytes()))
+            .and_then(|()| file.sync_all())
+            .and_then(|()| sync_dir(backups))
+            .map_err(error)?;
     }
-    std::fs::write(&claim, text).map_err(|e| format!("{}: {e}", claim.display()))
+    Ok(())
 }
 
 /// The effective backup folder when it exists, canonical and checked against the world and `.horizon`.
@@ -583,6 +640,10 @@ pub fn prune(dir: &Path, config: &Config, keep: usize) -> Vec<String> {
     let Ok(Some(backups)) = checked_directory(dir, config) else {
         return Vec::new();
     };
+    if let Err(e) = claim(dir, &backups) {
+        eprintln!("horizon-server: old backups stay: {e}");
+        return Vec::new();
+    }
     let auto_suffix = format!("-{AUTO}.zip");
     list_in(&backups)
         .into_iter()
@@ -821,72 +882,146 @@ fn list_world_entries(dir: &Path) -> Result<Vec<std::ffi::OsString>, String> {
     Ok(entries)
 }
 
-/// Copies a file, folder or link without following links, each file on the disk before it counts.
-fn copy_entry(from: &Path, to: &Path) -> io::Result<()> {
-    let context =
-        |path: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
-    let meta = std::fs::symlink_metadata(from).map_err(|e| context(from, e))?;
-    let kind = meta.file_type();
-    if kind.is_symlink() {
-        let target = std::fs::read_link(from).map_err(|e| context(from, e))?;
-        #[cfg(unix)]
-        let copied = std::os::unix::fs::symlink(&target, to);
-        #[cfg(windows)]
-        let copied = if std::fs::metadata(from).is_ok_and(|m| m.is_dir()) {
-            std::os::windows::fs::symlink_dir(&target, to)
-        } else {
-            std::os::windows::fs::symlink_file(&target, to)
-        };
-        return copied.map_err(|e| context(to, e));
-    }
-    if kind.is_dir() {
-        std::fs::create_dir(to).map_err(|e| context(to, e))?;
-        for entry in std::fs::read_dir(from).map_err(|e| context(from, e))? {
-            let entry = entry.map_err(|e| context(from, e))?;
-            copy_entry(&entry.path(), &to.join(entry.file_name()))?;
+/// Puts the names in `dir` on the disk: a file or a rename survives a power cut only once its folder is
+/// written too. Windows has no such call, but NTFS logs names in order: none is kept without those before it.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    match File::open(dir)?.sync_all() {
+        // Some network drives have no sync for folders.
+        Err(e)
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            return Err(e);
         }
-    } else if kind.is_file() {
-        let mut out = File::create_new(to).map_err(|e| context(to, e))?;
-        let mut file = File::open(from).map_err(|e| context(from, e))?;
-        io::copy(&mut file, &mut out).map_err(|e| context(to, e))?;
-        out.sync_all().map_err(|e| context(to, e))?;
-    } else {
-        return Err(context(
-            from,
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file, folder or link",
-            ),
-        ));
+        _ => {}
     }
-    std::fs::set_permissions(to, meta.permissions()).map_err(|e| context(to, e))
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
-/// Puts a replaced world (`.horizon/<name>`) into the backup folder. On another drive it is copied under a
-/// temporary name first and deleted here only when the copy is whole; if that fails (a full drive), it
-/// stays where it is. Where it is now.
+/// [`sync_dir`] of `dir/path` and every folder above it up to `dir`.
+fn sync_up(dir: &Path, path: &Path) -> Result<(), String> {
+    for folder in path.ancestors() {
+        let folder = dir.join(folder);
+        sync_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    Ok(())
+}
+
+/// Puts the unpacked files and folders under `dir` on the disk.
+fn sync_tree(dir: &Path) -> Result<(), String> {
+    let error = |path: &Path, e: io::Error| format!("{}: {e}", path.display());
+    for entry in std::fs::read_dir(dir).map_err(|e| error(dir, e))? {
+        let entry = entry.map_err(|e| error(dir, e))?;
+        let (path, kind) = (entry.path(), entry.file_type().map_err(|e| error(dir, e))?);
+        if kind.is_dir() {
+            sync_tree(&path)?;
+        } else if kind.is_file() {
+            // Windows syncs only a file open for writing; elsewhere a read-only file is fine.
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(cfg!(windows))
+                .open(&path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| error(&path, e))?;
+        }
+    }
+    sync_dir(dir).map_err(|e| error(dir, e))
+}
+
+/// Copies what is in the folder `from` into the folder `to` without following links. All of it is on the
+/// disk when this returns, but for the name of `to` itself.
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    let context =
+        |path: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", path.display()));
+    for entry in std::fs::read_dir(from).map_err(|e| context(from, e))? {
+        let entry = entry.map_err(|e| context(from, e))?;
+        let (from, to) = (&entry.path(), &to.join(entry.file_name()));
+        let meta = std::fs::symlink_metadata(from).map_err(|e| context(from, e))?;
+        let kind = meta.file_type();
+        if kind.is_symlink() {
+            let target = std::fs::read_link(from).map_err(|e| context(from, e))?;
+            #[cfg(unix)]
+            let copied = std::os::unix::fs::symlink(&target, to);
+            #[cfg(windows)]
+            let copied = if std::fs::metadata(from).is_ok_and(|m| m.is_dir()) {
+                std::os::windows::fs::symlink_dir(&target, to)
+            } else {
+                std::os::windows::fs::symlink_file(&target, to)
+            };
+            copied.map_err(|e| context(to, e))?;
+        } else if kind.is_dir() {
+            std::fs::create_dir(to).map_err(|e| context(to, e))?;
+            copy_folder(from, to)?;
+        } else if kind.is_file() {
+            let mut out = File::create_new(to).map_err(|e| context(to, e))?;
+            let mut file = File::open(from).map_err(|e| context(from, e))?;
+            io::copy(&mut file, &mut out)
+                .and_then(|_| out.set_permissions(meta.permissions()))
+                .and_then(|()| out.sync_all())
+                .map_err(|e| context(to, e))?;
+        } else {
+            return Err(context(
+                from,
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not a regular file, folder or link",
+                ),
+            ));
+        }
+    }
+    std::fs::metadata(from)
+        .and_then(|meta| std::fs::set_permissions(to, meta.permissions()))
+        .and_then(|()| sync_dir(to))
+        .map_err(|e| context(to, e))
+}
+
+/// Copies the folder `from` to `to` on another drive, under `<to>.part` until it is whole. Its name is on
+/// the disk when this returns. A `.part` that is there already is somebody else's and stays.
+fn copy_to_drive(from: &Path, to: &Path) -> io::Result<()> {
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    std::fs::create_dir(&part)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", part.display())))?;
+    copy_folder(from, &part)
+        .and_then(|()| std::fs::rename(&part, to))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&part);
+        })?;
+    sync_dir(to.parent().expect("the backup folder"))
+}
+
+/// Puts a replaced world (`.horizon/<name>`) into the backup folder. On another drive it is copied first and
+/// deleted here only when the copy is whole and on that disk; if that fails (a full drive), it stays where
+/// it is. Where it is now.
 fn stow(dir: &Path, backups: &Path, name: &str) -> PathBuf {
     let from = dir.join(".horizon").join(name);
     let to = backups.join(name);
-    let part = backups.join(format!("{name}.part"));
-    let stowed = match std::fs::rename(&from, &to) {
-        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => copy_entry(&from, &part)
-            .and_then(|()| std::fs::rename(&part, &to))
-            .map(|()| {
-                if let Err(e) = std::fs::remove_dir_all(&from) {
-                    eprintln!(
-                        "horizon-server: {} is copied to {} but could not be deleted: {e}",
-                        from.display(),
-                        to.display()
-                    );
-                }
-            }),
-        renamed => renamed,
-    };
+    let stowed = claim(dir, backups).and_then(|()| {
+        match std::fs::rename(&from, &to) {
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                copy_to_drive(&from, &to).map(|()| {
+                    if let Err(e) = std::fs::remove_dir_all(&from) {
+                        eprintln!(
+                            "horizon-server: {} is copied to {} but could not be deleted: {e}",
+                            from.display(),
+                            to.display()
+                        );
+                    }
+                })
+            }
+            renamed => renamed,
+        }
+        .map_err(|e| e.to_string())
+    });
     match stowed {
         Ok(()) => to,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&part);
             eprintln!(
                 "horizon-server: the replaced world stays in {}: it could not go to {}: {e}",
                 from.display(),
@@ -912,12 +1047,54 @@ fn exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
+/// [`exists`], where a disk that can't tell must not count as "no".
+fn found(path: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// An empty folder of `.horizon/` for this restore, relative to the server folder. What an earlier restore
+/// left is deleted if it can be (on Windows, not a file that is open somewhere) and never used again.
+fn new_scratch(dir: &Path) -> Result<PathBuf, String> {
+    let internal = dir.join(".horizon");
+    std::fs::create_dir_all(&internal).map_err(|e| format!("{}: {e}", internal.display()))?;
+    // The journal of the last restore must be gone for good before the files it names go.
+    sync_dir(&internal).map_err(|e| format!("{}: {e}", internal.display()))?;
+    let numbered = |n: u32| match n {
+        1 => PathBuf::from(SCRATCH),
+        n => PathBuf::from(format!("{SCRATCH}-{n}")),
+    };
+    for n in 1..100 {
+        let scratch = dir.join(numbered(n));
+        if exists(&scratch) {
+            let _ = std::fs::remove_dir_all(&scratch);
+        }
+    }
+    for n in 1..100 {
+        let scratch = dir.join(numbered(n));
+        match std::fs::create_dir(&scratch) {
+            Ok(()) => return Ok(numbered(n)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", scratch.display())),
+        }
+    }
+    Err(format!(
+        "{} and 98 more folders like it can't be deleted: close what uses them, or delete them by hand",
+        dir.join(SCRATCH).display()
+    ))
+}
+
 /// A restore's change of the world: `live`'s entries go to `old`, and the entries `names` come from `new`.
 /// Only renames within the server folder, so a full or slow backup drive has no part in it. The folders
 /// are relative to the server folder.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Swap {
     world: String,
+    /// Where the backup was unpacked ([`new_scratch`]); `new` is in it.
+    scratch: PathBuf,
     live: PathBuf,
     new: PathBuf,
     old: PathBuf,
@@ -926,7 +1103,8 @@ struct Swap {
 
 impl Swap {
     /// Replaces `current` (entries of `live`) with `names`. After an error the world is as it was, or, if
-    /// even that failed, [`SWAP`] stays and keeps the server from starting ([`recover`]).
+    /// even that failed, [`SWAP`] stays and keeps the server from starting ([`recover`]). Each step is on
+    /// the disk before the next begins, so a power cut leaves the same states as a crash.
     fn run(
         &self,
         dir: &Path,
@@ -939,7 +1117,7 @@ impl Swap {
             dir.join(&self.new),
             dir.join(&self.old),
         );
-        std::fs::create_dir_all(&live).map_err(|e| format!("{}: {e}", live.display()))?;
+        let internal = dir.join(".horizon");
         let written = serde_json::to_vec(self)
             .map_err(io::Error::from)
             .and_then(|text| {
@@ -947,10 +1125,11 @@ impl Swap {
                 let mut file = File::create(&part)?;
                 file.write_all(&text)?;
                 file.sync_all()?;
-                std::fs::rename(&part, &journal)
+                std::fs::rename(&part, &journal)?;
+                sync_dir(&internal)
             });
-        written.map_err(|e| format!("{}: {e}", journal.display()))?;
-        let swapped = (|| {
+        let swapped = written.map_err(|e| format!("{}: {e}", journal.display()));
+        let swapped = swapped.and_then(|()| {
             on_phase(RestorePhase::BeforeMoveAside);
             if !current.is_empty() {
                 std::fs::create_dir_all(&old)
@@ -967,12 +1146,39 @@ impl Swap {
                     .map_err(|e| format!("putting the backup in place: {e}"))?;
                 on_phase(RestorePhase::Renamed);
             }
+            self.sync(dir)?;
             std::fs::remove_file(&journal).map_err(|e| format!("{}: {e}", journal.display()))
-        })();
+        });
         swapped.map_err(|e| match self.undo(dir) {
             Ok(()) => e,
             Err(undo) => format!("{e}; {undo}"),
+        })?;
+        // Until the journal is gone for good, a power cut may still undo this: both worlds stay as they are.
+        sync_dir(&internal).map_err(|e| {
+            format!(
+                "the backup is in place, but the disk could not confirm it: {}: {e}. The replaced world is in {}",
+                internal.display(),
+                old.display()
+            )
         })
+    }
+
+    /// Before [`Self::run`]: the folder to fill is there, and the unpacked backup is on the disk.
+    fn prepare(&self, dir: &Path) -> Result<(), String> {
+        let live = dir.join(&self.live);
+        std::fs::create_dir_all(&live).map_err(|e| format!("{}: {e}", live.display()))?;
+        sync_tree(&dir.join(&self.scratch))?;
+        sync_up(dir, &self.live)
+    }
+
+    /// Puts the renames on the disk.
+    fn sync(&self, dir: &Path) -> Result<(), String> {
+        for folder in [&self.live, &self.old, &self.new] {
+            if found(&dir.join(folder))? {
+                sync_up(dir, folder)?;
+            }
+        }
+        Ok(())
     }
 
     /// Puts the world back as it was before [`Self::run`], however far that or an earlier undo came: an
@@ -985,19 +1191,20 @@ impl Swap {
         );
         let back = (|| {
             for name in &self.names {
-                if exists(&live.join(name)) && !exists(&new.join(name)) {
+                if found(&live.join(name))? && !found(&new.join(name))? {
                     std::fs::rename(live.join(name), new.join(name)).map_err(|e| e.to_string())?;
                 }
             }
-            if exists(&old) {
+            if found(&old)? {
                 for name in list_world_entries(&old)? {
-                    if exists(&live.join(&name)) {
+                    if found(&live.join(&name))? {
                         return Err(format!("{} is in the way", live.join(&name).display()));
                     }
                     std::fs::rename(old.join(&name), live.join(&name))
                         .map_err(|e| e.to_string())?;
                 }
             }
+            self.sync(dir)?;
             match std::fs::remove_file(dir.join(SWAP)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.to_string()),
                 _ => Ok(()),
@@ -1018,7 +1225,10 @@ impl Swap {
         }) {
             let _ = std::fs::remove_dir(dir.join(parent));
         }
-        let _ = std::fs::remove_dir_all(dir.join(SCRATCH));
+        // The journal may come back after a power cut until this works, and then needs these files.
+        if sync_dir(&dir.join(".horizon")).is_ok() {
+            let _ = std::fs::remove_dir_all(dir.join(&self.scratch));
+        }
         Ok(())
     }
 }
@@ -1197,11 +1407,10 @@ fn restore_at_with_hook_in(
     let backups = check_backup_location(dir, config, backups)?;
     require_no_swap(dir)?;
     let zip_path = backups.join(name);
-    let scratch = dir.join(SCRATCH);
-    let _ = std::fs::remove_dir_all(&scratch);
+    let unpacked_in = new_scratch(dir)?;
+    let scratch = dir.join(&unpacked_in);
     let restored = scratch.join(world);
     let unpacked = (|| {
-        std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
         let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
         let mut zip = ZipArchive::new(file).map_err(|e| format!("{name}: {e}"))?;
         inspect_zip_world_markers(&mut zip, world, name)?;
@@ -1223,7 +1432,7 @@ fn restore_at_with_hook_in(
             }
         },
     };
-    let swapped = list_world_entries(&restored).and_then(|names| {
+    let prepared = list_world_entries(&restored).and_then(|names| {
         let current = if lock.created_world {
             Vec::new()
         } else {
@@ -1233,14 +1442,15 @@ fn restore_at_with_hook_in(
         let swap = Swap {
             world: world.clone(),
             live: world.into(),
-            new: Path::new(SCRATCH).join(world),
+            new: unpacked_in.join(world),
+            scratch: unpacked_in,
             old: Path::new(".horizon").join(&aside).join(world),
             names,
         };
-        swap.run(dir, &current, on_phase)?;
-        Ok((!current.is_empty()).then_some(aside))
+        Ok((swap, current, aside))
     });
-    finish_restore(dir, config, &backups, swapped).map(|aside| aside.map(|a| a.join(world)))
+    finish_restore(dir, config, &backups, &scratch, prepared, on_phase)
+        .map(|aside| aside.map(|a| a.join(world)))
 }
 
 /// Refuses to touch a world that a restore left halfway ([`recover`] comes first).
@@ -1272,19 +1482,25 @@ fn aside_name(dir: &Path, backups: &Path, now: SystemTime, needed: bool) -> Resu
     Ok(name)
 }
 
-/// After a [`Swap`]: the scratch goes, and what was replaced goes to the backup folder. Where it is now.
+/// Runs a [`Swap`] with the entries it replaces and the name they go by. Then the scratch folder goes, and
+/// what was replaced goes to the backup folder. Where it is now.
 fn finish_restore(
     dir: &Path,
     config: &Config,
     backups: &Path,
-    swapped: Result<Option<String>, String>,
+    scratch: &Path,
+    prepared: Result<(Swap, Vec<std::ffi::OsString>, String), String>,
+    on_phase: impl FnMut(RestorePhase),
 ) -> Result<Option<PathBuf>, String> {
-    if !exists(&dir.join(SWAP)) {
-        let _ = std::fs::remove_dir_all(dir.join(SCRATCH));
-    }
-    let Some(aside) = swapped? else {
+    let prepared = prepared.and_then(|made| made.0.prepare(dir).map(|()| made));
+    let (swap, current, aside) = prepared.inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(scratch);
+    })?;
+    swap.run(dir, &current, on_phase)?;
+    let _ = std::fs::remove_dir_all(scratch);
+    if current.is_empty() {
         return Ok(None);
-    };
+    }
     let kept = stow(dir, backups, &aside);
     if kept.starts_with(backups) {
         let keep = config.backups.replaced_keep as usize;
@@ -1355,9 +1571,8 @@ pub(crate) fn restore_dimension_in(
     let backups = check_backup_location(dir, config, backups)?;
     require_no_swap(dir)?;
     let zip_path = backups.join(name);
-    let scratch = dir.join(SCRATCH);
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
+    let unpacked_in = new_scratch(dir)?;
+    let scratch = dir.join(&unpacked_in);
     let result = (|| {
         let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
         let mut zip = ZipArchive::new(file).map_err(|e| format!("{name}: {e}"))?;
@@ -1414,18 +1629,18 @@ pub(crate) fn restore_dimension_in(
         Vec::new()
     };
     let now = SystemTime::now();
-    let swapped = aside_name(dir, &backups, now, !current.is_empty()).and_then(|aside| {
+    let prepared = aside_name(dir, &backups, now, !current.is_empty()).map(|aside| {
         let swap = Swap {
             world: world.clone(),
-            new: Path::new(SCRATCH).join(&live),
+            new: unpacked_in.join(&live),
+            scratch: unpacked_in,
             old: Path::new(".horizon").join(&aside).join(&live),
             live,
             names: vec![last.to_owned()],
         };
-        swap.run(dir, &current, |_| {})?;
-        Ok((!current.is_empty()).then_some(aside))
+        (swap, current, aside)
     });
-    finish_restore(dir, config, &backups, swapped)
+    finish_restore(dir, config, &backups, &scratch, prepared, |_| {})
         .map(|aside| aside.map(|a| a.join(world).join(folder)))
 }
 

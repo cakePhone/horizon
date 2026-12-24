@@ -545,6 +545,133 @@ fn a_backup_folder_belongs_to_one_server() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A server's plain `backups/` and folders that only look like it.
+#[cfg(unix)]
+#[test]
+fn a_linked_default_folder_and_another_servers_own_belong_to_one_server_too() {
+    let root = std::env::temp_dir().join(format!("horizon-server-linked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let server = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("world")).unwrap();
+        std::fs::write(dir.join("world/level.dat"), name).unwrap();
+        std::fs::write(dir.join(horizon_server_launch::config::FILE), "").unwrap();
+        dir
+    };
+    let (first, second, third) = (server("first"), server("second"), server("third"));
+    let drive = root.join("drive");
+    std::fs::create_dir(&drive).unwrap();
+    for dir in [&first, &second] {
+        std::os::unix::fs::symlink(&drive, dir.join(DIR)).unwrap();
+    }
+    let config = Config::default();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_001_000);
+    create(&first, &config, &auto_name(t)).unwrap();
+    assert!(create(&second, &config, "2.zip").is_err());
+    assert!(restore(&second, &config, &auto_name(t)).is_err());
+    assert!(prune(&second, &config, 0).is_empty());
+    assert!(drive.join(auto_name(t)).exists());
+    assert_eq!(prune(&first, &config, 0), [auto_name(t)]);
+
+    // The third server's own folder holds no claim, and the first can't be sent there.
+    create(&third, &config, &auto_name(t)).unwrap();
+    assert!(!third.join(DIR).join(OWNER).exists());
+    let mut astray = Config::default();
+    astray.backups.path = third.join(DIR).to_string_lossy().into_owned();
+    let error = create(&first, &astray, "3.zip").unwrap_err();
+    assert!(
+        error.contains("a subfolder for each server works"),
+        "{error}"
+    );
+    astray.backups.path = third.join(DIR).join("first").to_string_lossy().into_owned();
+    create(&first, &astray, "3.zip").unwrap();
+
+    // A claim that is a link is not written through.
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(root.join("precious"), "text").unwrap();
+    std::os::unix::fs::symlink(root.join("precious"), other.join(OWNER)).unwrap();
+    astray.backups.path = other.to_string_lossy().into_owned();
+    assert!(create(&first, &astray, "4.zip").is_err());
+    assert_eq!(std::fs::read(root.join("precious")).unwrap(), b"text");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn one_of_two_servers_gets_a_folder_both_claim_at_once() {
+    let root = std::env::temp_dir().join(format!("horizon-server-race-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let servers: Vec<PathBuf> = (0..4).map(|n| root.join(format!("server-{n}"))).collect();
+    for dir in &servers {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join(horizon_server_launch::config::FILE), "").unwrap();
+    }
+    for round in 0..200 {
+        let folder = root.join(format!("drive-{round}"));
+        std::fs::create_dir(&folder).unwrap();
+        // Every other folder was a server's that is gone.
+        if round % 2 == 1 {
+            std::fs::write(folder.join(OWNER), "/gone/server\n").unwrap();
+        }
+        let start = std::sync::Barrier::new(servers.len());
+        let won = std::thread::scope(|scope| {
+            let claims: Vec<_> = (servers.iter())
+                .map(|dir| {
+                    scope.spawn(|| {
+                        start.wait();
+                        claim(dir, &folder).is_ok()
+                    })
+                })
+                .collect();
+            (claims.into_iter())
+                .map(|claim| claim.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(won.iter().filter(|won| **won).count(), 1, "round {round}");
+        let owner = std::fs::read_to_string(folder.join(OWNER)).unwrap();
+        let winner = &servers[won.iter().position(|won| *won).unwrap()];
+        assert_eq!(Path::new(owner.trim()), winner.canonicalize().unwrap());
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A file of an earlier restore that can't be deleted (open on Windows; here in a read-only folder).
+#[cfg(unix)]
+#[test]
+fn a_leftover_of_an_earlier_restore_never_reaches_the_world() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("horizon-server-stuck-{}", std::process::id()));
+    let config = Config::default();
+    let world = dir.join("world");
+    let nether = world.join("dimensions/minecraft/the_nether/region");
+    std::fs::create_dir_all(&nether).unwrap();
+    std::fs::write(world.join("level.dat"), "backup").unwrap();
+    std::fs::write(nether.join("r.0.0.mca"), "backup").unwrap();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_001_100);
+    let name = file_name(t, None).unwrap();
+    create(&dir, &config, &name).unwrap();
+    let good = tree(&world);
+
+    let stuck = dir
+        .join(SCRATCH)
+        .join("world/dimensions/minecraft/the_nether/region");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("r.9.9.mca"), "stale").unwrap();
+    let mode = |mode| std::fs::set_permissions(&stuck, PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o555);
+    if std::fs::remove_file(stuck.join("r.9.9.mca")).is_ok() {
+        return; // root deletes it anyway
+    }
+    restore_at(&dir, &config, &name, t).unwrap();
+    assert_eq!(tree(&world), good);
+    restore_dimension(&dir, &config, &name, "the_nether").unwrap();
+    assert_eq!(tree(&world), good);
+    mode(0o755);
+    restore_at(&dir, &config, &name, t + std::time::Duration::from_secs(1)).unwrap();
+    assert!(!dir.join(SCRATCH).exists() && !dir.join(format!("{SCRATCH}-2")).exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_copied_entry_keeps_its_tree() {
     let root =
@@ -557,7 +684,8 @@ fn a_copied_entry_keeps_its_tree() {
     std::fs::write(from.join("region/r.0.0.mca"), b"region").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("../level.dat", from.join("region/link")).unwrap();
-    copy_entry(&from, &to).unwrap();
+    std::fs::create_dir(&to).unwrap();
+    copy_folder(&from, &to).unwrap();
     assert_eq!(std::fs::read(to.join("level.dat")).unwrap(), b"level");
     assert_eq!(
         std::fs::read(to.join("region/r.0.0.mca")).unwrap(),
@@ -652,6 +780,20 @@ fn restore_and_rollback_work_when_backups_are_on_another_filesystem() {
         b"backup-level"
     );
     assert!(!archive.join(&aside).exists() && !archive.join(format!("{aside}.part")).exists());
+
+    // A partial copy under the same name that is somebody else's stays, and so does the old world.
+    let later = t + std::time::Duration::from_secs(6);
+    let aside = format!("replaced-{}", stamp(later));
+    let theirs = archive.join(format!("{aside}.part")).join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(world.join("level.dat"), b"kept-here-too").unwrap();
+    let moved = restore_at(&server, &config, &name, later).unwrap().unwrap();
+    assert!(moved.starts_with(server.join(".horizon").join(&aside)));
+    assert_eq!(
+        std::fs::read(moved.join("level.dat")).unwrap(),
+        b"kept-here-too"
+    );
+    assert!(theirs.exists() && !archive.join(&aside).exists());
 
     // A failed install puts the displaced world back.
     let _ = std::fs::remove_file(world.join("extra.txt"));
