@@ -733,10 +733,24 @@ fn find_under(folder: &Path, stops: &dyn Fn(&Path, std::fs::FileType) -> bool) -
     None
 }
 
+/// Deletes a folder of a restore. [`MADE`] goes last, so that what can't be deleted now can be another time.
+fn remove_made(folder: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else if entry.file_name() != MADE {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    std::fs::remove_file(folder.join(MADE))?;
+    std::fs::remove_dir(folder)
+}
+
 /// Deletes a scratch folder of a restore ([`new_scratch`]) if it is surely one and holds no link.
 fn remove_scratch(scratch: &Path) {
     if made_for(scratch).is_some() && find_under(scratch, &|_, kind| kind.is_symlink()).is_none() {
-        let _ = std::fs::remove_dir_all(scratch);
+        let _ = remove_made(scratch);
     }
 }
 
@@ -757,7 +771,7 @@ fn remove_replaced(folder: &Path, world: &str) {
         );
         return;
     }
-    let _ = std::fs::remove_dir_all(folder);
+    let _ = remove_made(folder);
 }
 
 /// Deletes the oldest `replaced-<time>/` folders beyond `keep` in one checked backup folder, only those with
@@ -1549,7 +1563,7 @@ fn restore_at_with_hook_in(
         Ok(())
     })();
     if let Err(e) = unpacked {
-        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = remove_made(&scratch);
         return Err(e);
     }
     let lock = match lock.take() {
@@ -1557,7 +1571,7 @@ fn restore_at_with_hook_in(
         None => match RestoreLock::acquire(&current) {
             Ok(lock) => lock,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&scratch);
+                let _ = remove_made(&scratch);
                 return Err(e);
             }
         },
@@ -1624,10 +1638,10 @@ fn finish_restore(
 ) -> Result<Option<PathBuf>, String> {
     let prepared = prepared.and_then(|made| made.0.prepare(dir).map(|()| made));
     let (swap, current, aside) = prepared.inspect_err(|_| {
-        let _ = std::fs::remove_dir_all(scratch);
+        let _ = remove_made(scratch);
     })?;
     swap.run(dir, &current, on_phase)?;
-    let _ = std::fs::remove_dir_all(scratch);
+    let _ = remove_made(scratch);
     if current.is_empty() {
         return Ok(None);
     }
@@ -1745,7 +1759,7 @@ pub(crate) fn restore_dimension_in(
         Ok(())
     })();
     if let Err(e) = result {
-        let _ = std::fs::remove_dir_all(&scratch);
+        let _ = remove_made(&scratch);
         return Err(e);
     }
     let folder = Path::new(&folder);

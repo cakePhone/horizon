@@ -768,6 +768,7 @@ fn a_leftover_of_an_earlier_restore_never_reaches_the_world() {
         .join("world/dimensions/minecraft/the_nether/region");
     std::fs::create_dir_all(&stuck).unwrap();
     std::fs::write(stuck.join("r.9.9.mca"), "stale").unwrap();
+    mark_made(&dir.join(SCRATCH), "world").unwrap();
     let mode = |mode| std::fs::set_permissions(&stuck, PermissionsExt::from_mode(mode)).unwrap();
     mode(0o555);
     if std::fs::remove_file(stuck.join("r.9.9.mca")).is_ok() {
