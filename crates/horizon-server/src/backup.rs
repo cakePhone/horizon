@@ -1150,6 +1150,7 @@ impl Swap {
                     .map_err(|e| format!("moving the current world aside: {e}"))?;
                 on_phase(RestorePhase::Renamed);
             }
+            self.sync(dir)?;
             on_phase(RestorePhase::AfterMoveAside);
             for name in &self.names {
                 std::fs::rename(new.join(name), live.join(name))
@@ -1205,6 +1206,7 @@ impl Swap {
                     std::fs::rename(live.join(name), new.join(name)).map_err(|e| e.to_string())?;
                 }
             }
+            self.sync(dir)?;
             if found(&old)? {
                 // All of it: a world's own `session.lock` never goes there, a dimension may be named so.
                 for entry in std::fs::read_dir(&old).map_err(|e| e.to_string())? {
