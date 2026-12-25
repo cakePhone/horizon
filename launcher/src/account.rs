@@ -1085,6 +1085,15 @@ pub trait SecretStore: Send + Sync {
     fn get_many(&self, keys: &[&str]) -> Vec<Result<Option<String>, String>> {
         keys.iter().map(|key| self.get(key)).collect()
     }
+    /// Whether any of `keys` holds a secret `matches` accepts, reading in order and asking for no
+    /// later key once it does: a keychain read can wait on an unlock prompt. Stores that batch
+    /// reads override this to read one snapshot without making later keychain reads eager.
+    fn any_matching(&self, keys: &[&str], matches: &mut dyn FnMut(&str) -> bool) -> bool {
+        keys.iter().any(|key| match self.get(key) {
+            Ok(Some(secret)) => matches(&secret),
+            _ => false,
+        })
+    }
     fn set(&self, key: &str, secret: &str) -> Result<(), String>;
     fn delete(&self, key: &str) -> Result<(), String>;
     /// False for memory: secrets are gone when the launcher closes.
@@ -1672,6 +1681,17 @@ impl SecretStore for FileStore {
                 .map(|key| Ok(entries.get(*key).cloned()))
                 .collect(),
             Err(e) => (0..keys.len()).map(|_| Err(e.clone())).collect(),
+        }
+    }
+    fn any_matching(&self, keys: &[&str], matches: &mut dyn FnMut(&str) -> bool) -> bool {
+        if keys.is_empty() {
+            return false;
+        }
+        match self.snapshot() {
+            Ok(entries) => keys
+                .iter()
+                .any(|key| entries.get(*key).is_some_and(|secret| matches(secret))),
+            Err(_) => false,
         }
     }
     fn set(&self, key: &str, secret: &str) -> Result<(), String> {
@@ -2387,7 +2407,9 @@ impl Layered {
         }
         let mut handed = Vec::new();
         // One keychain lock and one file snapshot for the batch: another launcher's renewal or
-        // sign-out waits for it, and no key is handed over from a stale read.
+        // sign-out waits for it, and no key is handed over from a stale read. Settlement happens
+        // under the same lock, so no process can write a new sign-out marker with the handed
+        // value between the keychain taking the secret and the file settling it.
         let _ = layered.keychain_writes(|| {
             let entries = layered.file.snapshot()?;
             for key in &keys {
@@ -2403,13 +2425,14 @@ impl Layered {
                     Err(_) => break,
                 }
             }
+            // One full-file read and at most one rewrite for every secret handed over, instead of
+            // one per key; a key another process renewed or signed out meanwhile is kept by
+            // `settle_many`.
+            if !handed.is_empty() {
+                let _ = layered.settle_handed(&handed);
+            }
             Ok(())
         });
-        // One full-file read and at most one rewrite for every secret handed over, instead of one
-        // per key; a key another process renewed or signed out meanwhile is kept by `settle_many`.
-        if !handed.is_empty() {
-            let _ = layered.settle_handed(&handed);
-        }
         layered
     }
 
@@ -2529,6 +2552,32 @@ impl SecretStore for Layered {
                 None => self.get_from_keychain(key),
             })
             .collect()
+    }
+    fn any_matching(&self, keys: &[&str], matches: &mut dyn FnMut(&str) -> bool) -> bool {
+        let entries = match self.file.snapshot() {
+            Ok(entries) => entries,
+            Err(_) => return false,
+        };
+        for key in keys {
+            let secret = match entries.get(*key) {
+                Some(secret) if secret == SIGNED_OUT => continue,
+                Some(secret) => {
+                    self.parked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert((*key).into());
+                    secret.clone()
+                }
+                None => match self.get_from_keychain(key) {
+                    Ok(Some(secret)) => secret,
+                    _ => continue,
+                },
+            };
+            if matches(&secret) {
+                return true;
+            }
+        }
+        false
     }
     fn set(&self, key: &str, secret: &str) -> Result<(), String> {
         if self.is_away() {
@@ -2825,14 +2874,10 @@ impl Accounts {
             return false;
         }
         // The rest from one snapshot where the store can (one file decrypt/parse, no per-account
-        // lock): only reached when the selected account doesn't own it.
-        store.get_many(&rest).into_iter().any(|result| {
-            result
-                .ok()
-                .flatten()
-                .and_then(|text| serde_json::from_str::<Secrets>(&text).ok())
-                .is_some_and(|s| s.owns)
-        })
+        // lock), stopping at the first owner and keeping keychain reads lazy: only reached when
+        // the selected account doesn't own it.
+        let mut owns = |text: &str| serde_json::from_str::<Secrets>(text).is_ok_and(|s| s.owns);
+        store.any_matching(&rest, &mut owns)
     }
 
     /// Plays as the signed-in account `uuid`.

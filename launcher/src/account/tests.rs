@@ -1476,6 +1476,32 @@ fn has_owner_asks_the_selected_account_first() {
 }
 
 #[test]
+fn has_owner_asks_later_accounts_lazily() {
+    let store = MemoryStore::default();
+    // The selected account doesn't own it; the first of the rest does, and the last (whose
+    // read could ask a keychain) is never read.
+    let mut accounts = Accounts::default();
+    for (uuid, owns) in [("a", false), ("b", true), ("c", false)] {
+        store
+            .set(
+                uuid,
+                &serde_json::to_string(&secrets("token", owns)).unwrap(),
+            )
+            .unwrap();
+        accounts.accounts.push(Account {
+            uuid: uuid.into(),
+            name: uuid.into(),
+            skin: None,
+            cape: None,
+        });
+    }
+    accounts.selected = Some("a".into());
+    let reading = Reading(&store, Mutex::default());
+    assert!(accounts.has_owner(&reading));
+    assert_eq!(*reading.1.lock().unwrap(), vec!["a", "b"]);
+}
+
+#[test]
 fn credential_manager_error_8_says_the_store_is_full() {
     let said = credential_manager_says(8).unwrap();
     assert!(said.contains("Credential Manager is full"));

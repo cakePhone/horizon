@@ -1069,23 +1069,34 @@ impl Launcher {
             let now = account::session::now_secs();
             for ((account, generation), status) in jobs.into_iter().zip(statuses) {
                 if renew_due && account::session::renew_ahead(&status, now) {
-                    let tx = tx.clone();
-                    std::thread::spawn(move || {
-                        let progress = |phase| {
-                            let _ = tx.send(Msg::AccountProgress(
-                                account.uuid.clone(),
-                                generation,
-                                phase,
-                            ));
-                        };
-                        let status =
-                            match account::session::refresh_with_progress(&account.uuid, &progress)
-                            {
-                                Ok(renewed) => renewed,
-                                Err(_) => status,
+                    let renewal_tx = tx.clone();
+                    let uuid = account.uuid.clone();
+                    let progress_uuid = account.uuid.clone();
+                    let fallback_uuid = account.uuid.clone();
+                    let fallback = status.clone();
+                    let spawned = std::thread::Builder::new()
+                        .name("account-renewal".into())
+                        .spawn(move || {
+                            let progress = |phase| {
+                                let _ = renewal_tx.send(Msg::AccountProgress(
+                                    progress_uuid.clone(),
+                                    generation,
+                                    phase,
+                                ));
                             };
-                        let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
-                    });
+                            let status =
+                                match account::session::refresh_with_progress(&uuid, &progress) {
+                                    Ok(renewed) => renewed,
+                                    Err(_) => status,
+                                };
+                            let _ = renewal_tx.send(Msg::AccountStatus(uuid, generation, status));
+                        });
+                    // A failed spawn still completes the reservation for the accounts
+                    // after it, as the old per-account threads did: without this send the
+                    // account and every later one stay `auth_busy` for the run.
+                    if spawned.is_err() {
+                        let _ = tx.send(Msg::AccountStatus(fallback_uuid, generation, fallback));
+                    }
                 } else {
                     let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
                 }

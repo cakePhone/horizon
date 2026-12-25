@@ -2210,9 +2210,11 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     };
     match action {
         AccountCmd::List => {
-            let store = account::store();
             let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
-            let statuses = account::session::statuses(store, &uuids);
+            let store = (!uuids.is_empty()).then(account::store);
+            let statuses = store
+                .map(|store| account::session::statuses(store, &uuids))
+                .unwrap_or_default();
             if as_json {
                 json(serde_json::json!({
                     "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| serde_json::json!({
@@ -2221,7 +2223,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                         "authentication": status,
                     })).collect::<Vec<_>>(),
                     "sign_in_configured": account::client_id().is_some(),
-                    "owner": accounts.has_owner(store),
+                    "owner": store.is_some_and(|store| accounts.has_owner(store)),
                 }));
             } else if accounts.accounts.is_empty() {
                 println!(
@@ -2242,7 +2244,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     };
                     println!("{mark} {}  {}  {}{why}", a.name, a.uuid, status.label());
                 }
-                if !accounts.has_owner(store) {
+                if !accounts.has_owner(store.expect("accounts were listed")) {
                     println!(
                         "{} {}",
                         account::NoOwner::default(),
