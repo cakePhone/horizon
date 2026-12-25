@@ -411,20 +411,21 @@ impl Store {
             }
         }
         let tx = self.db.transaction()?;
-        tx.execute(
-            "INSERT OR IGNORE INTO dirty (day) SELECT DISTINCT day FROM perf WHERE install = ?1",
-            [install],
-        )?;
+        // Only the days this install's raw rows touch are rebuilt in its transaction: a pending
+        // rebuild on an unrelated day must not block the erasure or the others waiting on it.
+        let days: Vec<u32> = {
+            let mut q = tx.prepare("SELECT DISTINCT day FROM perf WHERE install = ?1")?;
+            q.query_map([install], |r| r.get(0))?
+                .collect::<Result<_, _>>()?
+        };
+        for day in &days {
+            tx.execute("INSERT OR IGNORE INTO dirty (day) VALUES (?1)", [day])?;
+        }
         let mut deleted = tx.execute("DELETE FROM perf WHERE install = ?1", [install])?;
         deleted += tx.execute("DELETE FROM reports WHERE install = ?1", [install])?;
         tx.execute("DELETE FROM install_secrets WHERE install = ?1", [install])?;
         // The summaries are rebuilt before the delete commits, so a successful response cannot
         // leave the install's ID in a summary and a failure leaves the rows and proof to retry.
-        let days: Vec<u32> = {
-            let mut q =
-                tx.prepare("SELECT day FROM dirty UNION SELECT day FROM perf_summary_dirty")?;
-            q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
-        };
         for day in days {
             Self::rebuild_day(&tx, day)?;
         }
@@ -1822,6 +1823,80 @@ mod tests {
             unpack_installs_into(&blob, &mut out);
         }
         out
+    }
+
+    /// Deleting an install rebuilds only the days its raw rows touch; a failing pending rebuild
+    /// on an unrelated day must not block the erasure, and that day stays queued for its retry.
+    #[test]
+    fn delete_install_does_not_wait_on_unrelated_dirty_days() {
+        let base = 20_820;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        store.rebuild_dirty().unwrap();
+        let unrelated_day = base + 10;
+        let other_key = install_key(&install_id(99)).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO perf (install, day, version, system, render_distance,
+                 simulation_distance, max_fps, vsync, fullscreen, graphics, seconds, frames, ticks,
+                 peak_ram_mb, to_title_ms, to_world_ms, slow_frames)
+                 SELECT ?1, ?2, version, system, render_distance, simulation_distance, max_fps,
+                        vsync, fullscreen, graphics, seconds, frames, ticks, peak_ram_mb,
+                        to_title_ms, to_world_ms, slow_frames
+                 FROM perf WHERE day = ?3 LIMIT 1",
+                params![other_key, unrelated_day, base],
+            )
+            .unwrap();
+        let pending: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM perf_summary_dirty WHERE day = ?1",
+                [unrelated_day],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 1, "the unrelated raw insert queued its day");
+        store
+            .db
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_unrelated_day BEFORE INSERT ON perf_breakdown_daily
+                 WHEN NEW.day = {unrelated_day}
+                 BEGIN SELECT RAISE(ABORT, 'unrelated day fault'); END;"
+            ))
+            .unwrap();
+
+        let key = install_key(&install_id(0)).unwrap();
+        let digest = horizon_telemetry::consent::delete_digest("secret-0");
+        assert!(matches!(
+            store.delete_install(&key, Some(&digest)).unwrap(),
+            Deleted::Gone(n) if n > 0
+        ));
+        assert_eq!(store.newest_day(&key).unwrap(), None);
+        assert!(!summary_installs(&store).contains(&key));
+        let pending: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM perf_summary_dirty WHERE day = ?1",
+                [unrelated_day],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 1, "the unrelated pending day stays queued");
+
+        store
+            .db
+            .execute_batch("DROP TRIGGER fail_unrelated_day;")
+            .unwrap();
+        store.rebuild_dirty().unwrap();
+        check_matches_raw(&mut store, base, base + 3, 1, "after scoped delete");
+        check_matches_raw(
+            &mut store,
+            unrelated_day,
+            unrelated_day,
+            1,
+            "after unrelated retry",
+        );
     }
 
     /// A failed summary rebuild during deletion rolls back the raw delete and proof too, so the
