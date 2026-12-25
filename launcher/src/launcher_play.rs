@@ -1248,8 +1248,6 @@ impl Launcher {
 /// How often the window looks whether a token is due for its renewal ahead of Play.
 const RENEW_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 
-/// Whether the message loop, which runs every 80 ms, found the wall clock this far ahead of its
-/// last run: the computer slept (the monotonic clock stands still meanwhile on Linux and macOS).
 /// The message for a finished account job: routine status jobs reload accounts.json only when
 /// the job saved a changed profile, while an explicit Refresh also reconciles a profile another
 /// process saved since the window loaded.
@@ -1266,6 +1264,8 @@ fn account_status_message(
     }
 }
 
+/// Whether the message loop, which runs every 80 ms, found the wall clock this far ahead of its
+/// last run: the computer slept (the monotonic clock stands still meanwhile on Linux and macOS).
 fn woke_from_sleep(last: std::time::SystemTime, now: std::time::SystemTime) -> bool {
     now.duration_since(last)
         .is_ok_and(|gap| gap > Duration::from_secs(60))
