@@ -196,6 +196,8 @@ impl super::Adapter {
         context: super::AdapterContext,
         backend_options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
+        // Before the lock: WGL keeps it behind the same one.
+        let multi_draw_elements_indirect = context.multi_draw_elements_indirect();
         let gl = context.lock();
         let extensions = gl.supported_extensions();
 
@@ -985,6 +987,12 @@ impl super::Adapter {
         let downlevel_defaults = wgt::DownlevelLimits {};
         let max_samples = unsafe { gl.get_parameter_i32(glow::MAX_SAMPLES) };
 
+        // Loaders may return a pointer for a function the context lacks.
+        let multi_draw_elements_indirect = multi_draw_elements_indirect.filter(|_| {
+            full_ver.is_some_and(|version| version >= (4, 3))
+                || full_ver.is_some() && extensions.contains("GL_ARB_multi_draw_indirect")
+        });
+
         // Drop the GL guard so we can move the context into AdapterShared
         // ( on Wasm the gl handle is just a ref so we tell clippy to allow
         // dropping the ref )
@@ -1016,6 +1024,7 @@ impl super::Adapter {
                     program_cache: Default::default(),
                     es: es_ver.is_some(),
                     max_msaa_samples: max_samples,
+                    multi_draw_elements_indirect,
                 }),
             },
             info: Self::make_info(vendor, renderer, version),

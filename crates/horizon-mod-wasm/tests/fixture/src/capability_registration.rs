@@ -179,6 +179,23 @@ pub fn started(host: &mut dyn ServerHost) {
             1
         );
     }
+    // The game seeds its five built-in transfer capabilities proxyable.
+    for name in [
+        "horizon:items",
+        "horizon:fluids",
+        "horizon:energy",
+        "horizon:energy_long",
+        "horizon:storage",
+    ] {
+        assert!(proxyable.iter().any(|entry| entry == name), "{proxyable:?}");
+        assert!(mod_api::block_capability_proxyable(host, name));
+    }
+    assert!(mod_api::ITEMS.is_proxyable(host));
+    assert!(mod_api::FLUIDS.is_proxyable(host));
+    assert!(mod_api::ENERGY.is_proxyable(host));
+    assert!(mod_api::ENERGY_LONG.is_proxyable(host));
+    assert!(mod_api::STORAGE.is_proxyable(host));
+    assert!(!mod_api::KINETIC.is_proxyable(host));
     assert!(!mod_api::block_capability_proxyable(host, BLOCK.name));
     assert!(mod_api::block_capability_proxyable(host, PROXY.name));
     assert!(!mod_api::block_capability_proxyable(host, NON_PROXY.name));

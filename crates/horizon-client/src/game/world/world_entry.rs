@@ -1367,6 +1367,7 @@ impl Game<'_> {
         if let Some(loot) = &loot {
             loot.warn_faulty_tables();
             self.sync_loot_enchantment_answers(loot);
+            self.items().set_loot_data(loot);
         }
         // The items roll block drops with their own copy of the modifiers, so they need the
         // bound conditions without a code mod too.

@@ -92,11 +92,23 @@ provider through `owner()`.
 
 ## Proxy metadata
 
-Block capabilities are non-proxyable by default. The defining mod can call
-`r.set_capability_proxyable(&KEY, true)` to declare that requests can safely be forwarded to other
-blocks, or explicitly mark `false` when forwarding is unsafe. Repeating the same explicit value,
-including from another mod, is allowed; an opposite explicit value refuses registration rather than
-letting the last writer win. Merely reading the default `false` does not explicitly mark it.
+Block capabilities are non-proxyable by default, except the game's built-in transfer
+capabilities. `horizon:items`, `horizon:fluids`, `horizon:energy`, `horizon:energy_long` and
+`horizon:storage` arrive marked proxyable, matching NeoForge's default for its standard transfer
+capabilities. The game's default `horizon:storage` handler is the by-kind adapter over
+`horizon:items`, and `horizon:energy_long` adapts `horizon:energy` as a fallback when its own
+providers do not answer, so both pairs are marked together. A mod can still provide `horizon:storage`
+directly, including where no `horizon:items` provider exists, and each energy key can answer through
+its own provider, so neither pair is guaranteed to reach the same access. `horizon:kinetic` stays unmarked: forwarding a kinetic query joins a
+rotation network whose speed, stress and direction belong to the component the query lands on, so
+that mark is left to the mod that defines the network. The defining mod of any other capability
+can call `r.set_capability_proxyable(&KEY, true)` to declare that requests can safely be forwarded
+to other blocks, or explicitly mark `false` when forwarding is unsafe. Repeating the same explicit
+value, including from another mod, is allowed; an opposite explicit value refuses registration
+rather than letting the last writer win. That includes a mod marking a built-in transfer
+capability `false` after the game has seeded `true`: a mod that loaded before the seeding with a
+single `set_capability_proxyable(&ITEMS, false)` now fails registration, and removing that explicit
+`false` mark is the migration. Merely reading the default `false` does not explicitly mark it.
 
 During registration, `r.block_capability_names()` and `r.block_capability_proxyable(name)` expose
 the capabilities discovered so far. After publication, use `block_capability_names(host)`,

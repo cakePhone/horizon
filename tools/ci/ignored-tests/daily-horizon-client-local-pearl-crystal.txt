@@ -1,0 +1,2 @@
+horizon-client game::creatures::mob_pearl_hook_tests::a_local_pearl_reports_the_crystal_it_destroyed lib daily resources
+horizon-client game::creatures::mob_pearl_hook_tests::two_pearls_on_one_crystal_in_a_tick_destroy_only_that_one lib daily resources

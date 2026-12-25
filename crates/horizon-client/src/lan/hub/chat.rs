@@ -763,8 +763,9 @@ impl Hub {
         message: Option<ChatMessage>,
         text: &Text,
         parts: bool,
+        hidden: &[u128],
     ) {
-        self.whisper_inner(i, targets, message, text, parts, None);
+        self.whisper_inner(i, targets, message, text, parts, None, hidden);
     }
 
     /// A guest's command whisper whose own lines are captured with its command
@@ -777,8 +778,17 @@ impl Hub {
         text: &Text,
         parts: bool,
         captured_conn: u32,
+        hidden: &[u128],
     ) {
-        self.whisper_inner(i, targets, message, text, parts, Some(captured_conn));
+        self.whisper_inner(
+            i,
+            targets,
+            message,
+            text,
+            parts,
+            Some(captured_conn),
+            hidden,
+        );
     }
 
     fn whisper_inner(
@@ -789,6 +799,7 @@ impl Hub {
         text: &Text,
         parts: bool,
         captured_conn: Option<u32>,
+        hidden: &[u128],
     ) {
         if targets.is_empty() {
             return;
@@ -813,12 +824,14 @@ impl Hub {
             if !capture_sender {
                 self.send_command_chat(i, message.as_ref(), &outgoing, || msg.clone());
             }
-            // A player who asked not to be sent private messages (`player_hide_messages`) is not
-            // sent it; the sender's own line stays.
+            // A player who asked not to be sent private messages (`player_hide_messages`), or
+            // whom `whisper_recipient` kept this sender's line from, is not sent the incoming
+            // line; the sender's own line stays.
             if !self
                 .lan
                 .shared
                 .hides_line(self.guests[t].uuid, crate::lan::SystemLine::Whisper)
+                && !hidden.contains(&self.guests[t].uuid)
                 && !(capture_sender && t == i)
             {
                 self.send_command_chat(t, message.as_ref(), &incoming, || msg.clone());
@@ -844,6 +857,7 @@ impl Hub {
         targets: &[super::super::RosterEntry],
         text: &Text,
         parts: bool,
+        hidden: &[u128],
     ) {
         let (uuid, name) = (self.guests[i].uuid, self.guests[i].name.clone());
         let msg = shown(text, parts);
@@ -868,6 +882,7 @@ impl Hub {
                 .lan
                 .shared
                 .hides_line(e.uuid, crate::lan::SystemLine::Whisper)
+                || hidden.contains(&e.uuid)
             {
                 continue;
             }

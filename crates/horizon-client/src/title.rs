@@ -2082,6 +2082,16 @@ impl Title {
         self.scroll.set(scroll);
         false
     }
+    /// A world that began to open and could not: the reason on the error screen, whose button
+    /// leads to the title.
+    pub fn world_failed_to_open(&mut self, reason: String) {
+        self.set_mode(Mode::Error {
+            message: reason,
+            return_to: Box::new(Mode::Main),
+            alert: None,
+        });
+    }
+
     pub fn failed(&mut self, error: impl std::fmt::Display) {
         let return_to = Box::new(self.mode.clone());
         self.set_mode(Mode::Error {

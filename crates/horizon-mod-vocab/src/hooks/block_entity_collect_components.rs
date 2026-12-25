@@ -8,7 +8,7 @@ pub trait Hooks {
     /// the item it becomes (`BlockEntity.collectImplicitComponents`): set `components`
     /// to a compound of component id to value. Asked on the server when a loot table
     /// copies components from the block entity (`copy_components` with `source` of
-    /// `block_entity`, as a block broken by a player or an explosion rolls), and when a
+    /// `block_entity`, as a block broken by a player, an explosion or the level rolls), and when a
     /// creative player picks the block with Ctrl. The values join the components the entity
     /// collects (`BlockEntity.collectComponents`), over any it stores: what `copy_components`
     /// and a block predicate's `components` read. The saved data that `copy_custom_data` and
@@ -20,15 +20,14 @@ pub trait Hooks {
 `BlockEntityPart::block_entity_collect_components` is the server-side
 `BlockEntity.collectImplicitComponents` (hook version 1). It runs for a mod block entity
 whose type your Part owns, when its block's loot table copies components from the block
-entity (`minecraft:copy_components` with `source: block_entity`, rolled for a block a player
-breaks or an explosion destroys) and when a creative player Ctrl + picks the block. Return a
+entity (`minecraft:copy_components` with `source: block_entity`, rolled for a block a player,
+an explosion or the level itself breaks, and for `Block.getDrops`) and when a creative player Ctrl + picks the block. Return a
 compound of component id to value, such as `mymod:energy`; it joins the components the entity
 collects (`BlockEntity.collectComponents`) over the ones it stores, as vanilla's implicit
 components do: `copy_components`, filtered by its `include` and `exclude` lists, and a block
 predicate's `components` read it, while `copy_custom_data` and `copy_name` read the saved data
 as before. Returning `None` adds nothing, and an entity whose type has no subscribed Part costs one
-`has_part_hook` check. A block destroyed without a loot roll that names the block entity
-(`/setblock ... destroy`, a piston, `/loot ... mine`) does not ask yet.
+`has_part_hook` check. `/loot ... mine` does not ask yet.
 "##]
     #[hook(
         side = "server",

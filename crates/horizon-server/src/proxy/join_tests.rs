@@ -15,8 +15,12 @@ use std::{
 #[derive(Default)]
 pub struct Seen {
     pub hosts: Vec<String>,
+    /// The protocol each handshake stated.
+    pub protocols: Vec<i32>,
     /// (name, UUID, address) of every forwarded login, after its signature checked out.
     pub logins: Vec<(String, u128, String)>,
+    /// The (name, value) properties forwarded with each login.
+    pub properties: Vec<Vec<(String, String)>>,
     /// The play packets it received, as (id, payload).
     pub play: Vec<(i32, Vec<u8>)>,
     /// The configuration packets it received.
@@ -112,7 +116,11 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
     let mut c = Connection::from_stream(stream)?;
     let (id, payload) = c.recv()?;
     let hello = handshake::decode_intention(id, &payload, 32767)?;
-    seen.lock().unwrap().hosts.push(hello.host);
+    {
+        let mut seen = seen.lock().unwrap();
+        seen.hosts.push(hello.host);
+        seen.protocols.push(hello.protocol);
+    }
     if hello.intent == handshake::STATUS {
         c.recv()?;
         c.send(
@@ -152,10 +160,18 @@ fn serve(stream: TcpStream, seen: &Mutex<Seen>, secret: &[u8]) -> Result<(), wir
     let address = r.string(64)?;
     let uuid = r.uuid()?;
     assert_eq!(r.string(16)?, hello.name);
-    seen.lock()
-        .unwrap()
-        .logins
-        .push((hello.name.clone(), uuid, address));
+    let mut properties = Vec::new();
+    for _ in 0..r.varint()? {
+        properties.push((r.string(64)?, r.string(32767)?));
+        if r.bool()? {
+            r.string(1024)?;
+        }
+    }
+    {
+        let mut seen = seen.lock().unwrap();
+        seen.logins.push((hello.name.clone(), uuid, address));
+        seen.properties.push(properties);
+    }
     c.send(
         &login::Clientbound::LoginFinished(login::LoginFinished {
             profile: login::GameProfile {
@@ -393,11 +409,11 @@ fn the_server_list_is_the_games_and_says_restarting_while_it_is_down() {
     let secret = super::secret(&dir).unwrap();
     let game = FakeGame::start(&secret);
     let (proxy, port) = proxy_for(&game, &dir);
-    let ask = || {
+    let ask = |protocol| {
         let mut c = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
         c.send(
             &handshake::Serverbound::Intention(handshake::Intention {
-                protocol: wire::PROTOCOL_VERSION,
+                protocol,
                 host: "localhost?_id=panel&other=1".into(),
                 port,
                 intent: handshake::STATUS,
@@ -421,10 +437,14 @@ fn the_server_list_is_the_games_and_says_restarting_while_it_is_down() {
         );
         r.json
     };
-    assert!(ask().contains("restarting"), "down");
+    assert!(ask(772).contains("restarting"), "down");
     proxy.game_up();
-    assert!(ask().contains("fake game"));
-    assert_eq!(game.seen.lock().unwrap().hosts, ["127.0.0.1?_id=panel"]);
+    assert!(ask(772).contains("fake game"));
+    let seen = game.seen.lock().unwrap();
+    assert_eq!(seen.hosts, ["127.0.0.1?_id=panel"]);
+    // This proxy lets no older client in, so the game, whatever its own setting, isn't told of one.
+    assert_eq!(seen.protocols, [wire::PROTOCOL_VERSION]);
+    drop(seen);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1035,5 +1055,29 @@ fn older_login_through_proxy_uses_the_clients_compression_boundary_and_profile()
         expected.varint(0);
         expected.uuid(wire::offline_uuid("Older"));
         assert_eq!(profile, expected.data);
+        // The game is told the client's release, but spoken to in its own protocol.
+        let seen = game.seen.lock().unwrap();
+        assert_eq!(seen.protocols, [wire::PROTOCOL_VERSION]);
+        assert_eq!(
+            seen.properties,
+            [[("horizon:client_protocol".to_owned(), "777".to_owned())]]
+        );
+        drop(seen);
+        // The game answers a client the proxy lets in by that client's protocol.
+        let mut ping = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        ping.send(
+            &handshake::Serverbound::Intention(handshake::Intention {
+                protocol: 772,
+                host: "localhost".into(),
+                port,
+                intent: handshake::STATUS,
+            })
+            .encode(),
+        )
+        .unwrap();
+        ping.send(&status::Serverbound::StatusRequest(wire::Empty).encode())
+            .unwrap();
+        ping.recv().unwrap();
+        assert_eq!(game.seen.lock().unwrap().protocols.last(), Some(&772));
     }
 }

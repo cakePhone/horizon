@@ -26,6 +26,8 @@ pub mod item_nbt;
 pub mod items;
 pub mod kinetic_weapon;
 #[cfg(test)]
+mod loot_functions_tests;
+#[cfg(test)]
 mod loot_predicate_tests;
 mod loot_tags;
 pub mod mining;

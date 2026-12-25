@@ -57,10 +57,10 @@ pub trait LivingBackend {
     #[access(WorldOnly)]
     fn living_is_gliding(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.
-    /// Whether the entity sleeps in a bed (`LivingEntity.isSleeping`): the
-    /// player in place, a guest, or a villager or wandering trader asleep in
-    /// its bed. Other mobs never sleep. None for an armor stand or the
-    /// dragon.
+    /// Whether the entity sleeps (`LivingEntity.isSleeping`): the player in
+    /// place, a guest, or a villager or wandering trader asleep in its bed,
+    /// and a fox asleep, which has none. Other mobs never sleep. None for an
+    /// armor stand or the dragon.
     #[access(WorldOnly)]
     fn living_is_sleeping(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.
@@ -83,14 +83,18 @@ pub trait LivingBackend {
     /// (`LivingEntity.onClimbable`; Paper's `LivingEntity#isClimbing`), by
     /// the block at its feet: a ladder, a vine, a scaffold or an open
     /// trapdoor above a ladder. A spectator never climbs; a gliding entity
-    /// ignores blocks tagged to glide through, such as vines. None for an
-    /// armor stand or the dragon.
+    /// ignores blocks tagged to glide through, such as vines. A spider answers
+    /// whether it climbs a wall, whatever the block; a horse and its kin, a
+    /// ghast, a happy ghast and a phantom never climb. None for an armor stand
+    /// or the dragon.
     #[access(WorldOnly)]
     fn living_is_climbing(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.
     /// Whether the entity is a baby (`LivingEntity.isBaby`): a mob answers
-    /// from its age, negative until it grows up. A player, an armor stand
-    /// and the dragon are never babies.
+    /// from its type and its age, negative until it grows up. A content type
+    /// with `"baby": true` always is one, and a type with no baby form, such
+    /// as a frog, never is. A small armor stand is one (`ArmorStand.isBaby`).
+    /// A player and the dragon are never babies.
     #[access(WorldOnly)]
     fn living_baby(&self, living: LivingRef) -> Option<bool>;
     /// Side: both.
@@ -155,9 +159,9 @@ pub trait LivingBackend {
     /// `LivingEntity.hasLineOfSight(Entity)`: whether nothing that collides
     /// (`ClipContext.Block.COLLIDER`, fluids ignored) lies between the
     /// living entity's eyes and `target`'s eye height, within 128 blocks.
-    /// False for a target in another level. None for a stale or unavailable
-    /// living entity or target, one outside the level in place, or on a
-    /// client.
+    /// False for a target in another level, and for a stunned or roaring
+    /// ravager. None for a stale or unavailable living entity or target, one
+    /// outside the level in place, or on a client.
     #[access(WorldOnly)]
     fn living_has_line_of_sight(&self, living: LivingRef, target: EntityRef) -> Option<bool>;
     /// Side: both.
@@ -317,7 +321,8 @@ pub trait LivingBackend {
     /// `LivingEntity.canBreatheUnderwater`: `is(#can_breathe_under_water)`,
     /// the world's loaded tag with its data packs' changes (by default a
     /// squid's true, a dolphin's false, a player's false: vanilla's tag
-    /// doesn't list the player). This is the tag read only, not the whole drown
+    /// doesn't list the player). A baby happy ghast and a sulfur cube with a
+    /// block in its body breathe under water too. This is not the whole drown
     /// decision: the air tick itself also keeps the air up behind Water
     /// Breathing, the conduit's power and a player's invulnerability,
     /// which this read does not carry. None for a stale handle, an armor

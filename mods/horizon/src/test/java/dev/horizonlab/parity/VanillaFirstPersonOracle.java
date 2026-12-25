@@ -98,6 +98,10 @@ public final class VanillaFirstPersonOracle {
         return h == InteractionHand.MAIN_HAND ? "main" : "off";
     }
 
+    static String described(SwingAnimation animation) {
+        return animation.type().ordinal() + " " + animation.duration();
+    }
+
     static InteractionResult result(String name) {
         return switch (name) {
             case "success" -> InteractionResult.SUCCESS;
@@ -170,7 +174,7 @@ public final class VanillaFirstPersonOracle {
         @Override public void attack(Entity entity) { events.add("attack"); }
         @Override public boolean swing(InteractionHand hand, SwingAnimation animation, boolean send) {
             boolean started = super.swing(hand, animation, send);
-            events.add("swing " + hand(hand) + " " + animation.duration() + " " + started);
+            events.add("swing " + hand(hand) + " " + described(animation) + " " + started);
             return started;
         }
         @Override public void itemUsed(InteractionHand hand) {
@@ -195,7 +199,7 @@ public final class VanillaFirstPersonOracle {
         // reset and the swing); its STAB packet, sound and lunge are
         // absorbed like the other packets and level effects here.
         @Override public void piercingAttack(SwingAnimation animation, PiercingWeapon weapon) {
-            events.add("piercing " + animation.duration());
+            events.add("piercing " + described(animation));
             try {
                 var mc = field(MultiPlayerGameMode.class, "minecraft").get(this);
                 var player = (LocalPlayer) field(Minecraft.class, "player").get(mc);

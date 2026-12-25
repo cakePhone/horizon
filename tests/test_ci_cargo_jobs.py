@@ -75,6 +75,220 @@ class CargoJobsTests(unittest.TestCase):
                 self.assertIn(f"runner cpus={expected[0]} ", result.stderr)
                 self.assertEqual(int(result.stdout), cargo_jobs.jobs(*expected, 3072))
 
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_default_cgroup_limits_use_membership_and_visible_ancestors(self):
+        for mount_root, member in (("/", "/slice/job"), ("/container", "/container/slice/job"),
+                                   ("/container", "/slice/job")):
+            with self.subTest(mount_root=mount_root, member=member), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                mount = root / "cgroup mount"
+                leaf = mount / "slice/job"
+                leaf.mkdir(parents=True)
+                (mount / "cpu.max").write_text("800000 100000")
+                (mount / "memory.max").write_text(str(8 * GIB))
+                (leaf.parent / "cpu.max").write_text("200000 100000")
+                (leaf.parent / "memory.max").write_text(str(4 * GIB))
+                (leaf / "cpu.max").write_text("400000 100000")
+                (leaf / "memory.max").write_text(str(2 * GIB))
+                proc = root / "cgroup"
+                proc.write_text(f"0::{member}\n")
+                info = root / "mountinfo"
+                escaped = str(mount).replace(" ", r"\040")
+                info.write_text(f"11 1 0:42 {mount_root} {escaped} rw - cgroup2 cgroup rw\n")
+                with mock.patch.object(cargo_jobs, "CGROUP_ROOT", mount, create=True), \
+                        mock.patch.object(cargo_jobs, "PROC_CGROUP", proc, create=True), \
+                        mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info, create=True), \
+                        mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                        mock.patch.object(cargo_jobs, "machine_memory", return_value=32 * GIB):
+                    self.assertEqual(cargo_jobs.limits(), (2, 2 * GIB))
+                    # An explicitly provided cgroup means precisely that directory.
+                    self.assertEqual(cargo_jobs.limits(leaf), (4, 2 * GIB))
+                    (leaf / "cpu.max").write_text("100000 100000")
+                    (leaf / "memory.max").write_text("max")
+                    self.assertEqual(cargo_jobs.limits(), (1, 4 * GIB))
+
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_default_cgroup_root_and_unbounded_namespace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mount = root / "cgroup2"
+            mount.mkdir()
+            (mount / "cpu.max").write_text("100000 100000")
+            (mount / "memory.max").write_text(str(GIB))
+            proc = root / "cgroup"
+            proc.write_text("0::/\n")
+            info = root / "mountinfo"
+            info.write_text(f"11 1 0:42 /container {mount} rw - cgroup2 cgroup rw\n")
+            with mock.patch.object(cargo_jobs, "CGROUP_ROOT", mount, create=True), \
+                    mock.patch.object(cargo_jobs, "PROC_CGROUP", proc, create=True), \
+                    mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info, create=True), \
+                    mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                    mock.patch.object(cargo_jobs, "machine_memory", return_value=32 * GIB):
+                self.assertEqual(cargo_jobs.limits(), (1, GIB))
+                (mount / "cpu.max").write_text("max 100000")
+                (mount / "memory.max").write_text("max")
+                self.assertEqual(cargo_jobs.limits(), (12, 32 * GIB))
+
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_default_cgroup_ignores_unrelated_mount_and_preserves_name_spaces(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mount = root / "cgroup2"
+            leaf = mount / "slice/job "
+            leaf.mkdir(parents=True)
+            (leaf / "cpu.max").write_text("200000 100000")
+            (leaf / "memory.max").write_text(str(2 * GIB))
+            unrelated = root / "other"
+            (unrelated / "slice/job ").mkdir(parents=True)
+            (unrelated / "slice/job " / "cpu.max").write_text("100000 100000")
+            (unrelated / "slice/job " / "memory.max").write_text(str(GIB))
+            proc = root / "cgroup"
+            proc.write_text("0::/slice/job \n")
+            info = root / "mountinfo"
+            info.write_text(f"11 1 0:42 / {mount} rw - cgroup2 cgroup rw\n"
+                            f"12 1 0:42 /unrelated {unrelated} rw - cgroup2 cgroup rw\n")
+            with mock.patch.object(cargo_jobs, "CGROUP_ROOT", mount, create=True), \
+                    mock.patch.object(cargo_jobs, "PROC_CGROUP", proc, create=True), \
+                    mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info, create=True), \
+                    mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                    mock.patch.object(cargo_jobs, "machine_memory", return_value=32 * GIB):
+                self.assertEqual(cargo_jobs.limits(), (2, 2 * GIB))
+
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_malformed_membership_or_mountinfo_uses_safe_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fallback = root / "default"
+            fallback.mkdir()
+            (fallback / "cpu.max").write_text("300000 100000")
+            (fallback / "memory.max").write_text(str(3 * GIB))
+            # Escaping the mount would incorrectly select these tighter files.
+            (root / "cpu.max").write_text("100000 100000")
+            (root / "memory.max").write_text(str(GIB))
+            proc = root / "cgroup"
+            info = root / "mountinfo"
+            with mock.patch.object(cargo_jobs, "CGROUP_ROOT", fallback, create=True), \
+                    mock.patch.object(cargo_jobs, "PROC_CGROUP", proc, create=True), \
+                    mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info, create=True), \
+                    mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                    mock.patch.object(cargo_jobs, "machine_memory", return_value=32 * GIB):
+                for member, mount_line in (
+                    ("0::/../\n", f"11 1 0:42 / {fallback} rw - cgroup2 cgroup rw"),
+                    ("0::relative\n", f"11 1 0:42 / {fallback} rw - cgroup2 cgroup rw"),
+                    ("0::/\n", f"11 1 0:42 / {fallback}/.. rw - cgroup2 cgroup rw"),
+                    ("0::/\n", "malformed mountinfo"),
+                    ("2:cpu:/old\n", "no cgroup2"),
+                ):
+                    with self.subTest(member=member, mount_line=mount_line):
+                        proc.write_text(member)
+                        info.write_text(mount_line)
+                        self.assertEqual(cargo_jobs.limits(), (3, 3 * GIB))
+                proc.unlink()
+                info.unlink()
+                self.assertEqual(cargo_jobs.limits(), (3, 3 * GIB))
+
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_hybrid_cgroup_falls_back_to_v1_for_absent_controllers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mount = root / "cgroup"
+            unified = mount / "unified"
+            unified.mkdir(parents=True)
+            (mount / "cpu").mkdir()
+            (mount / "memory").mkdir()
+            (mount / "cpu/cpu.cfs_quota_us").write_text("200000")
+            (mount / "cpu/cpu.cfs_period_us").write_text("100000")
+            (mount / "memory/memory.limit_in_bytes").write_text(str(2 * GIB))
+            proc = root / "cgroup-membership"
+            proc.write_text("0::/\n2:cpu:/\n3:memory:/\n")
+            info = root / "mountinfo"
+            info.write_text(f"11 1 0:42 / {unified} rw - cgroup2 cgroup rw\n")
+            with mock.patch.object(cargo_jobs, "CGROUP_ROOT", mount), \
+                    mock.patch.object(cargo_jobs, "PROC_CGROUP", proc), \
+                    mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info), \
+                    mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                    mock.patch.object(cargo_jobs, "machine_memory", return_value=32 * GIB):
+                for cpu, memory, expected in (
+                    (False, False, (2, 2 * GIB)),
+                    (True, False, (3, 2 * GIB)),
+                    (False, True, (2, 4 * GIB)),
+                    (True, True, (3, 4 * GIB)),
+                ):
+                    with self.subTest(cpu=cpu, memory=memory):
+                        for name, present, value in (("cpu.max", cpu, "300000 100000"),
+                                                     ("memory.max", memory, str(4 * GIB))):
+                            path = unified / name
+                            if present:
+                                path.write_text(value)
+                            else:
+                                path.unlink(missing_ok=True)
+                        self.assertEqual(cargo_jobs.limits(), expected)
+                (unified / "cpu.max").write_text("max 100000")
+                (unified / "memory.max").write_text("max")
+                self.assertEqual(cargo_jobs.limits(), (12, 32 * GIB))
+                self.assertEqual(cargo_jobs.limits(mount), (2, 2 * GIB))
+                self.assertEqual(cargo_jobs.limits(unified), (12, 32 * GIB))
+
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_inaccessible_cgroup_directory_uses_root_fallback(self):
+        for mount_root, member in (("/", "/slice/job"), ("/container", "/slice/job")):
+            with self.subTest(mount_root=mount_root), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                mount = root / "cgroup"
+                leaf = mount / "slice/job"
+                leaf.mkdir(parents=True)
+                (mount / "cpu.max").write_text("300000 100000")
+                (mount / "memory.max").write_text(str(3 * GIB))
+                proc = root / "cgroup-membership"
+                proc.write_text(f"0::{member}\n")
+                info = root / "mountinfo"
+                info.write_text(f"11 1 0:42 {mount_root} {mount} rw - cgroup2 cgroup rw\n")
+                is_dir = Path.is_dir
+
+                def checked_is_dir(path):
+                    if path == leaf:
+                        raise PermissionError("cgroup ancestor denies search")
+                    return is_dir(path)
+
+                with mock.patch.object(cargo_jobs, "CGROUP_ROOT", mount), \
+                        mock.patch.object(cargo_jobs, "PROC_CGROUP", proc), \
+                        mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info), \
+                        mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                        mock.patch.object(cargo_jobs, "machine_memory", return_value=32 * GIB), \
+                        mock.patch.object(Path, "is_dir", checked_is_dir):
+                    self.assertEqual(cargo_jobs.limits(), (3, 3 * GIB))
+
+    @unittest.skipUnless(sys.platform == "linux", "cgroup v2 is Linux-only")
+    def test_zero_memory_limit_is_not_unknown_host_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mount = root / "cgroup"
+            leaf = mount / "slice/job"
+            leaf.mkdir(parents=True)
+            (mount / "memory.max").write_text(str(4 * GIB))
+            (leaf.parent / "memory.max").write_text(str(2 * GIB))
+            proc = root / "cgroup-membership"
+            proc.write_text("0::/slice/job\n")
+            info = root / "mountinfo"
+            info.write_text(f"11 1 0:42 / {mount} rw - cgroup2 cgroup rw\n")
+            with mock.patch.object(cargo_jobs, "CGROUP_ROOT", mount), \
+                    mock.patch.object(cargo_jobs, "PROC_CGROUP", proc), \
+                    mock.patch.object(cargo_jobs, "PROC_MOUNTINFO", info), \
+                    mock.patch.object(cargo_jobs, "machine_cpus", return_value=12), \
+                    mock.patch.object(cargo_jobs, "machine_memory") as memory:
+                for host in (32 * GIB, 0):
+                    with self.subTest(host=host):
+                        memory.return_value = host
+                        (leaf / "memory.max").write_text("0")
+                        self.assertEqual(cargo_jobs.limits(), (12, 0))
+                        self.assertEqual(cargo_jobs.limits(leaf), (12, 0))
+                        (leaf / "memory.max").write_text("max")
+                        self.assertEqual(cargo_jobs.limits(), (12, 2 * GIB))
+                (mount / "memory.max").write_text("max")
+                (leaf.parent / "memory.max").write_text("max")
+                memory.return_value = 0
+                self.assertEqual(cargo_jobs.limits(), (12, 0))
+
     def test_machine_limits_without_affinity_or_sysconf(self):
         # A host with neither (Windows): cpu_count and the Windows RAM readout stand in,
         # so limits() answers off Linux runners too instead of raising AttributeError.

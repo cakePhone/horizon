@@ -311,3 +311,42 @@ fn a_summoned_portal_cooldown_is_saved_for_an_orb_and_an_arrow() {
         assert_eq!(saved.get("PortalCooldown"), Some(&Tag::Int(120)));
     });
 }
+
+/// `new ExperienceOrb(level, pos, roughly, value)` gives the orb a random yaw
+/// (`setYRot(random.nextFloat() * 360)`) and leaves its pitch at 0.
+#[test]
+#[ignore = "daily"]
+fn a_dropped_orb_faces_a_random_way() {
+    game(|game| {
+        // Enough that all of them landing in one half circle is out of the question.
+        for _ in 0..64 {
+            game.add_orb([4.5, 100.0, 4.5], 1);
+        }
+        let turns: Vec<[f32; 2]> = game.orbs.iter().map(|o| o.rotation).collect();
+        assert_eq!(turns.len(), 64);
+        assert!(
+            turns
+                .iter()
+                .all(|&[y, x]| (0.0..360.0).contains(&y) && x == 0.0),
+            "{turns:?}"
+        );
+        assert!(turns.iter().any(|t| t[0] < 180.0), "{turns:?}");
+        assert!(turns.iter().any(|t| t[0] > 180.0), "{turns:?}");
+    });
+}
+
+/// A guest's copy of the orb faces the way the spawn packet says.
+#[test]
+#[ignore = "daily"]
+fn a_remote_orb_keeps_the_spawn_rotation() {
+    game(|game| {
+        game.spawn_entity(
+            40,
+            40,
+            "minecraft:experience_orb",
+            [4.5, 100.0, 4.5],
+            [90.0, 0.0, 0.0],
+        );
+        assert_eq!(game.orbs.last().expect("an orb").rotation, [90.0, 0.0]);
+    });
+}

@@ -366,6 +366,42 @@ impl Game<'_> {
         });
         (!canceled).then_some(alpha)
     }
+    /// `nausea_distortion_pre` for one part of Nausea's distortion: the strength to use, or `None`
+    /// when a mod left it out.
+    pub(super) fn ask_nausea_distortion(
+        &self,
+        part: mod_api::NauseaDistortion,
+        strength: f32,
+    ) -> Option<f32> {
+        if !mod_api::__private::listened(mod_api::HookId::NauseaDistortionPre) {
+            return Some(strength);
+        }
+        let mut answer = strength;
+        let mut canceled = false;
+        self.native_nausea_distortion_pre(mod_api::__private::NauseaDistortionPreCall {
+            part,
+            strength: &mut answer,
+            canceled: &mut canceled,
+        });
+        let answer = if answer.is_nan() {
+            strength
+        } else {
+            answer.clamp(0.0, 1.0)
+        };
+        (!canceled).then_some(answer)
+    }
+    /// `nausea_distortion_pre` for the swirl `overlays` would draw, applied to them.
+    pub(in crate::game) fn ask_nausea_overlay(&self, overlays: &mut hud_overlays::CameraOverlays) {
+        if let Some(strength) = hud_overlays::confusion_strength(overlays) {
+            let answer = self
+                .ask_nausea_distortion(mod_api::NauseaDistortion::Overlay, strength)
+                .unwrap_or(0.0);
+            // Only a changed answer is written back, so an unchanged one draws bit for bit.
+            if answer != strength {
+                overlays.nausea = answer / (1.0 - overlays.screen_effect_scale);
+            }
+        }
+    }
     /// `ScreenEffectRenderer` + `Hud` camera overlays for this frame.
     /// `scale` is the player's `LivingEntity.getScale`.
     /// `hand_projection` is the frame's `camera::hand_projection`, which mods draw under.
@@ -396,7 +432,7 @@ impl Game<'_> {
         // Hud.extractCameraOverlays; the spyglass scope (and its easing) is
         // drawn on the HUD by draw_spyglass.
         let fx = &self.screen_fx;
-        let overlays = hud_overlays::CameraOverlays {
+        let mut overlays = hud_overlays::CameraOverlays {
             vignette: self.vignette_shown().then_some((
                 fx.vignette_brightness,
                 self.border.warning_strength(p.position.x, p.position.z),
@@ -413,6 +449,7 @@ impl Game<'_> {
             nausea: self.nausea_blend(partial),
             screen_effect_scale: self.screen_effect_scale(),
         };
+        self.ask_nausea_overlay(&mut overlays);
         let mut scope = self.scope_scale;
         let gui_overlays = hud_overlays::camera_overlays_asked(
             size[0] as i32,

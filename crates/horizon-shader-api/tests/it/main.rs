@@ -6,6 +6,7 @@ mod check;
 mod compute;
 mod entity_sky_reads;
 mod kept;
+mod manifest_cache;
 mod material_reads;
 mod motion;
 mod names;

@@ -1078,7 +1078,7 @@ impl Game<'_> {
         };
         let at = self.unstuck_orb([0, 1, 2].map(|a| at[a] + unit[a] * 0.25));
         let mut r = random_source::entity();
-        let _yaw = r.next_float();
+        let yaw = r.next_float() * 360.0;
         let p = Vec3::new(at[0], at[1], at[2]);
         let mut velocity = Vec3::new(
             (r.next_double() * 0.2 - 0.1) * 2.0,
@@ -1093,7 +1093,7 @@ impl Game<'_> {
         self.orbs.push(ExperienceOrb {
             attachment_lifetime: Default::default(),
             fall_distance: 0.0,
-            rotation: [0.0, 0.0],
+            rotation: [yaw, 0.0],
             join: Default::default(),
             section_order: 0,
             no_gravity: false,

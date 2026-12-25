@@ -1099,6 +1099,7 @@
   "Check {count} release files from {source} and install the first native mod.": "检查 {source} 中的 {count} 个发布文件，并安装第一个原生模组。",
   "Release files to check for a native mod: {files} ({source}).": "要检查是否包含原生模组的发布文件：{files}（{source}）。",
   "Relative to the server folder, or an absolute path on another drive.": "相对于服务器文件夹，或另一块硬盘上的绝对路径。",
+  "The program must match this computer's executable format and carry the exact `horizon-game-executable;`\nidentity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,\nand is not a signature of authenticity. Unmarked programs are refused.\nLinux imports must be 64-bit little-endian ELF builds for the launcher's architecture (x86_64 or aarch64);\noptional emulation of a different architecture is not detected.": "程序必须符合本机的可执行文件格式，并带有确切的 `horizon-game-executable;` 身份标记。\n该标记由普通游戏构建和启动器生成的游戏构建嵌入，不包含模组 API 级别或构建 ID，\n也不是真实性签名。没有标记的程序将被拒绝。\nLinux 导入要求 64 位小端 ELF 游戏构建与启动器架构（x86_64 或 aarch64）一致；\n不会检测其他架构的可选模拟支持。",
   "The release file {file} ({source}).": "发布文件 {file}（{source}）。",
   "The renewed sign-in could not be saved in the keychain. Unlock it and retry.": "无法将续期后的登录信息保存到钥匙串。请解锁后重试。",
   "The results of benchmarks you run, for the community results on playhorizon.dev.": "您运行的基准测试结果，将用于 playhorizon.dev 上的社区排行榜。",

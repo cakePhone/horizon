@@ -173,6 +173,24 @@ fn compiled_guest_capability_registration_order_and_proxy_metadata() {
         // These host-side reads and the guest's imported reads must see the same publication.
         let names = mod_api::block_capability_names(&host);
         assert!(names.iter().any(|name| name == fixture::BLOCK.name));
+        for name in [
+            "horizon:items",
+            "horizon:fluids",
+            "horizon:energy",
+            "horizon:energy_long",
+            "horizon:storage",
+        ] {
+            assert!(
+                mod_api::block_capability_proxyable_names(&host)
+                    .iter()
+                    .any(|entry| entry == name)
+            );
+            assert!(mod_api::block_capability_proxyable(&host, name));
+        }
+        assert!(!mod_api::block_capability_proxyable(
+            &host,
+            "horizon:kinetic"
+        ));
         assert!(!mod_api::block_capability_proxyable(
             &host,
             fixture::BLOCK.name

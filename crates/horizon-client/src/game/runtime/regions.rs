@@ -3343,12 +3343,12 @@ impl Game<'_> {
         self.tick_item_frames();
         self.tick_explicit_knots();
         self.tick_summoned_eyes();
+        // Each vehicle, stand, rocket, TNT and orb handles its portal as its own tick opens, as in `tick_world`.
+        self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::ArmorStands)?;
         let late_stands = self.late_armor_stand_joins();
         self.tick_armor_stands_if(|a| !late_stands.contains(&a.join))?;
         self.tick_cushions();
-        // Each vehicle handles its portal as its own tick opens, as in `tick_world`.
-        self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
         self.tick_boats();
         self.ordered_before(super::ordered_tick::Batch::Carts)?;

@@ -485,15 +485,18 @@ impl super::GameLevel<'_> {
     /// facts at `ORIGIN` for its `location_check`s, so capture them here as
     /// `Game::loot_place_at` does for a player's open. Structures and the
     /// smokey fact stay uncaptured: this level carries neither.
-    fn unpack_place(
+    /// `at_state` is the state of a block whose own loot rolls, as it may be
+    /// gone from the level by then.
+    pub(super) fn unpack_place(
         &self,
         origin: [f64; 3],
         at: (i32, i32, i32),
+        at_state: Option<horizon_world::registry::BlockStateId>,
         biome: Option<String>,
         block_entity: Option<Tag>,
     ) -> horizon_world::loot::LootPlace {
         let loaded = self.world.is_loaded_at(at.0, at.1, at.2);
-        let state = loaded.then(|| self.world.block(at.0, at.1, at.2));
+        let state = at_state.or_else(|| loaded.then(|| self.world.block(at.0, at.1, at.2)));
         let fluid = state.map(|state| match self.facts.get(state).fluid {
             crate::blocks::Fluid::Water => "minecraft:water".to_owned(),
             crate::blocks::Fluid::Lava => "minecraft:lava".to_owned(),
@@ -565,7 +568,7 @@ impl super::GameLevel<'_> {
             let mut sequences = std::mem::take(self.rand_sequences);
             // The null-player access still rolls with vanilla's ORIGIN (the
             // vehicle's position); only the entity and luck are absent.
-            let place = self.unpack_place([p.x, p.y, p.z], pos, biome.clone(), None);
+            let place = self.unpack_place([p.x, p.y, p.z], pos, None, biome.clone(), None);
             fill_with_random(
                 &pending,
                 &mut slots,
@@ -657,6 +660,7 @@ impl super::GameLevel<'_> {
         let place = self.unpack_place(
             [key.0 as f64 + 0.5, key.1 as f64 + 0.5, key.2 as f64 + 0.5],
             key,
+            None,
             biome.clone(),
             Some(block_entity),
         );

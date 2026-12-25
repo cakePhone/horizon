@@ -61,6 +61,8 @@ pub(crate) struct TestLevel {
     /// What `adjust_should_redstone_wire_connect_to` answers at a position: whether
     /// redstone wire connects there.
     pub wire_connect: HashMap<BlockPos, bool>,
+    /// A mod's `IsSignalSource` listener: the answer for each state it is asked about.
+    pub signal_source: Option<Box<dyn Fn(BlockStateId) -> bool>>,
     /// What `adjust_connects_to` answers for a kind of connection and a
     /// neighbour state: whether the fence, wall or bars connect toward it.
     pub connect: HashMap<(ConnectionKind, BlockStateId), bool>,
@@ -135,6 +137,7 @@ impl TestLevel {
             analog: HashMap::new(),
             analog_states: HashSet::new(),
             wire_connect: HashMap::new(),
+            signal_source: None,
             connect: HashMap::new(),
             cake_answer: None,
             cake_asks: Default::default(),
@@ -245,6 +248,14 @@ impl LevelAccess for TestLevel {
     ) -> bool {
         self.weak_power_directions.borrow_mut().push(direction);
         self.weak_power.get(&pos).copied().unwrap_or(vanilla)
+    }
+    fn has_signal_source_hook(&self) -> bool {
+        self.signal_source.is_some()
+    }
+    fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
+        self.signal_source
+            .as_ref()
+            .map_or(vanilla, |listener| listener(state))
     }
     fn has_redstone_wire_connection_hook(&self) -> bool {
         !self.wire_connect.is_empty()

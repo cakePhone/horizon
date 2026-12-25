@@ -3909,7 +3909,8 @@ pub fn render_single(
     draw(&model, base, &poses, uv, 0xFFFF_FFFF, light, overlay, out);
 }
 
-/// The transform of a named part (ModelPart.translateAndRotate down the tree).
+/// The transform of a named part (ModelPart.translateAndRotate down the tree):
+/// the first part of that name, depth first.
 pub fn part_matrix(
     part: &Part,
     parent: glam::Mat4,
@@ -3917,30 +3918,49 @@ pub fn part_matrix(
     name: &str,
     x_offset: f32,
 ) -> Option<glam::Mat4> {
-    // No matching descendant is possible in a leaf. In particular, walking to an
-    // arm needn't compose matrices for each preceding leg, sleeve and hat.
-    if part.name != name && part.children.is_empty() {
-        return None;
+    /// A part and the parts above it.
+    struct Chain<'a> {
+        part: &'a Part,
+        above: Option<&'a Chain<'a>>,
     }
-    let mut p = poses.pose(part);
-    if part.name == name {
+    // Matrices are composed only once the part is found, and only down to it:
+    // an armed crowd asks for each arm every frame.
+    fn compose(chain: &Chain, parent: glam::Mat4, poses: &Poses, x_offset: f32) -> glam::Mat4 {
+        let parent = chain
+            .above
+            .map_or(parent, |above| compose(above, parent, poses, 0.0));
+        let mut p = poses.pose(chain.part);
         p[0] += x_offset;
+        parent
+            * glam::Mat4::from_translation(glam::Vec3::new(p[0], p[1], p[2]) / 16.0)
+            * glam::Mat4::from_quat(glam::Quat::from_euler(
+                glam::EulerRot::ZYX,
+                p[5],
+                p[4],
+                p[3],
+            ))
+            * glam::Mat4::from_scale(glam::Vec3::new(p[6], p[7], p[8]))
     }
-    let m = parent
-        * glam::Mat4::from_translation(glam::Vec3::new(p[0], p[1], p[2]) / 16.0)
-        * glam::Mat4::from_quat(glam::Quat::from_euler(
-            glam::EulerRot::ZYX,
-            p[5],
-            p[4],
-            p[3],
-        ))
-        * glam::Mat4::from_scale(glam::Vec3::new(p[6], p[7], p[8]));
-    if part.name == name {
-        return Some(m);
+    fn find(
+        chain: Chain,
+        parent: glam::Mat4,
+        poses: &Poses,
+        name: &str,
+        x_offset: f32,
+    ) -> Option<glam::Mat4> {
+        if chain.part.name == name {
+            return Some(compose(&chain, parent, poses, x_offset));
+        }
+        chain.part.children.iter().find_map(|part| {
+            let below = Chain {
+                part,
+                above: Some(&chain),
+            };
+            find(below, parent, poses, name, x_offset)
+        })
     }
-    part.children
-        .iter()
-        .find_map(|c| part_matrix(c, m, poses, name, x_offset))
+    let root = Chain { part, above: None };
+    find(root, parent, poses, name, x_offset)
 }
 /// The first part named `name`, depth first.
 pub(super) fn find_part<'a>(part: &'a Part, name: &str) -> Option<&'a Part> {

@@ -94,12 +94,13 @@ def target_roots(root=ROOT):
             for kind, plural, default in (("bin", "bins", "src/bin"), ("test", "tests", "tests"),
                                            ("example", "examples", "examples")):
                 explicit = {entry["name"]: entry for entry in manifest.get(kind, ())}
-                candidates = {}
-                if package.get(f"auto{plural}", True):
-                    candidates.update({path.stem: path for path in (folder / default).glob("*.rs")})
-                    candidates.update({path.parent.name: path for path in (folder / default).glob("*/main.rs")})
-                    if kind == "bin" and (folder / "src/main.rs").is_file():
-                        candidates[name] = folder / "src/main.rs"
+                candidates = {path.stem: path for path in (folder / default).glob("*.rs")}
+                candidates.update({path.parent.name: path for path in (folder / default).glob("*/main.rs")})
+                if kind == "bin" and (folder / "src/main.rs").is_file():
+                    candidates[name] = folder / "src/main.rs"
+                if not package.get(f"auto{plural}", True):
+                    # Disabling autodiscovery still leaves the default paths available to declared targets.
+                    candidates = {target: path for target, path in candidates.items() if target in explicit}
                 for target, entry in explicit.items():
                     if "path" in entry:
                         candidates[target] = folder / entry["path"]

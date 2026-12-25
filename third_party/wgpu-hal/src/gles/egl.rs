@@ -212,12 +212,17 @@ impl EglContext {
 pub struct AdapterContext {
     glow: Mutex<ManuallyDrop<glow::Context>>,
     egl: Option<EglContext>,
+    multi_draw: Option<super::MultiDrawElementsIndirect>,
 }
 
 unsafe impl Sync for AdapterContext {}
 unsafe impl Send for AdapterContext {}
 
 impl AdapterContext {
+    pub(super) fn multi_draw_elements_indirect(&self) -> Option<super::MultiDrawElementsIndirect> {
+        self.multi_draw
+    }
+
     pub fn is_owned(&self) -> bool {
         self.egl.is_some()
     }
@@ -1045,8 +1050,8 @@ impl crate::Instance for Instance {
         let inner = self.inner.lock();
         inner.egl.make_current();
 
-        let mut gl = unsafe {
-            glow::Context::from_loader_function(|name| {
+        let (mut gl, multi_draw) = unsafe {
+            super::load_glow(|name| {
                 inner
                     .egl
                     .instance
@@ -1085,6 +1090,7 @@ impl crate::Instance for Instance {
                     glow: Mutex::new(gl),
                     // ERROR: Copying owned reference handles here, be careful to not drop them!
                     egl: Some(inner.egl.clone()),
+                    multi_draw,
                 },
                 self.options.clone(),
             )
@@ -1108,12 +1114,13 @@ impl super::Adapter {
         fun: impl FnMut(&str) -> *const ffi::c_void,
         options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
-        let context = unsafe { glow::Context::from_loader_function(fun) };
+        let (context, multi_draw) = unsafe { super::load_glow(fun) };
         unsafe {
             Self::expose(
                 AdapterContext {
                     glow: Mutex::new(ManuallyDrop::new(context)),
                     egl: None,
+                    multi_draw,
                 },
                 options,
             )

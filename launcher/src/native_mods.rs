@@ -1321,8 +1321,9 @@ pub enum Step {
     Checking(usize),
     /// A world was backed up before the mods saved in it were switched off: where.
     BackedUp(String),
-    /// The mods compile against the prebuilt game.
-    PrebuiltMods,
+    /// The mods compile against the prebuilt game: cargo's units done and in all, once it says
+    /// them.
+    PrebuiltMods(Option<(usize, usize)>),
     /// One mod's own library starts compiling: which, and how far through the mods.
     Mod {
         id: String,
@@ -1405,7 +1406,13 @@ impl Step {
                 Stage::Compile,
                 total.filter(|t| *t > 0).map(|t| *done as f32 / t as f32),
             ),
-            Self::PrebuiltMods | Self::Timings(_) => (Stage::Compile, None),
+            Self::PrebuiltMods(units) => (
+                Stage::Compile,
+                units
+                    .filter(|(_, total)| *total > 0)
+                    .map(|(done, total)| done as f32 / total as f32),
+            ),
+            Self::Timings(_) => (Stage::Compile, None),
             Self::Mod { done, total, .. } => (
                 Stage::Compile,
                 (*total > 0).then(|| done.saturating_sub(1) as f32 / *total as f32),
@@ -1450,7 +1457,7 @@ impl Step {
                 1 => tr("Checking 1 mod").into(),
                 count => trf("Checking {count} mods", &[("count", &count.to_string())]),
             },
-            Self::PrebuiltMods => tr("Compiling the mods against the prebuilt game").into(),
+            Self::PrebuiltMods(_) => tr("Compiling the mods against the prebuilt game").into(),
             Self::Mod { id, done, total } => trf(
                 "Compiling {mod} ({done} of {total})",
                 &[
@@ -1514,9 +1521,8 @@ impl Step {
             // The last step when the build is already there.
             Self::Plan(Plan::UpToDate, _) => tr("Up to date (no build needed)").into(),
             Self::Source(_) | Self::Crates | Self::Plan(..) => tr("Getting ready to build").into(),
-            Self::Mixins | Self::CachedMixins | Self::PrebuiltMods => {
-                tr("Preparing your mods").into()
-            }
+            Self::Mixins | Self::CachedMixins => tr("Preparing your mods").into(),
+            Self::PrebuiltMods(_) => tr("Building mods").into(),
             Self::Tools { done, total, .. } => trf(
                 "Downloading the mod tools: {done} of {total} MB",
                 &[
@@ -1665,6 +1671,13 @@ fn run_checked_inner(
             }
             line(&text);
             blocked |= rust_toolchain::blocked_by_app_control(&text);
+            // Cargo's bar is no part of an error message.
+            if parse_cargo(&text)
+                .iter()
+                .any(|said| matches!(said, Cargo::Progress(..)))
+            {
+                return;
+            }
             errors.line(&text);
             if tail.len() == 12 {
                 tail.pop_front();
@@ -3268,7 +3281,7 @@ fn pipeline(
         linker()?;
         let rust = rust_toolchain::install_until(|f| progress(Step::Rust(f)), &check_cancelled)?;
         timed("Checking the Rust toolchain", checking)?;
-        progress(Step::PrebuiltMods);
+        progress(Step::PrebuiltMods(None));
         let compiling = std::time::Instant::now();
         let route = prebuilt::Route::of(&projects);
         append_log(&trf(
@@ -3337,6 +3350,7 @@ fn pipeline(
                         total,
                     })
                 },
+                &|done, total| progress(Step::PrebuiltMods(Some((done, total)))),
             )
         };
         // Some of the mods, given as places in `resolution.order`, on the same route and into

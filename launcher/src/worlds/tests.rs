@@ -247,7 +247,11 @@ fn a_world_java_holds_a_record_lock_on_is_not_locked() {
     assert_eq!(take(&java, libc::F_WRLCK), 0, "java's lock is taken");
     let refused = lock_world(&path);
     assert!(refused.is_err(), "java's open world is not locked");
+    assert!(lock_existing_world(&path).is_err());
     assert_eq!(take(&java, libc::F_UNLCK), 0);
+    let importing = lock_existing_world(&path).unwrap().unwrap();
+    assert_ne!(take(&java, libc::F_WRLCK), 0);
+    drop(importing);
     let held = lock_world(&path).unwrap();
     let probe = fs::File::options()
         .write(true)

@@ -91,6 +91,11 @@ impl Server {
                             requests.push((path.clone(), range));
                             first_full
                         };
+                        if (path == "/reset" && state.faults.fetch_add(1, Relaxed) == 0)
+                            || path == "/reset-always"
+                        {
+                            return;
+                        }
                         let active = state.active.fetch_add(1, Relaxed) + 1;
                         state.peak.fetch_max(active, Relaxed);
                         tokio::time::sleep(delay).await;
@@ -110,6 +115,10 @@ impl Server {
                                 "Retry-After: 1\r\n".into(),
                                 Vec::new(),
                             )
+                        } else if path == "/unavailable-always"
+                            || (path == "/unavailable" && state.faults.fetch_add(1, Relaxed) == 0)
+                        {
+                            ("503 Service Unavailable", String::new(), Vec::new())
                         } else if fault {
                             ("503 Unavailable", String::new(), Vec::new())
                         } else if reject {
@@ -448,6 +457,142 @@ async fn rate_limits_wait_and_permanent_failures_do_not_retry() {
         .contains("404"));
     assert_eq!(engine.progress().retried, 1);
 }
+#[tokio::test]
+async fn metadata_waiting_for_retry_after_still_retries() {
+    let body = data(64);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let engine = Downloader::new(Config {
+        retries: 1,
+        ..config()
+    })
+    .unwrap();
+    let start = Instant::now();
+    let got = engine
+        .metadata(&format!("{}/throttle", server.url), &AtomicBool::new(false))
+        .await
+        .unwrap();
+    assert_eq!(got, body);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(engine.progress().retried, 1);
+}
+
+#[tokio::test]
+async fn early_resets_and_503s_retry_promptly() {
+    let body = data(64);
+    let dir = tempfile::tempdir().unwrap();
+    for (route, name) in [("/reset", "reset"), ("/unavailable", "503")] {
+        let server = Server::new(body.clone(), Duration::ZERO).await;
+        let engine = Downloader::new(config()).unwrap();
+        let artifact = server.artifact(&dir.path().join(name), route, &body);
+        let start = Instant::now();
+        engine
+            .download(&artifact, &AtomicBool::new(false))
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_millis(200), "{route}: {elapsed:?}");
+        assert_eq!(fs::read(&artifact.path).await.unwrap(), body, "{route}");
+        assert_eq!(server.state.requests.lock().unwrap().len(), 2, "{route}");
+        assert_eq!(engine.progress().retried, 1, "{route}");
+    }
+}
+
+#[tokio::test]
+async fn retrying_files_wait_for_retry_after_without_holding_a_file_slot() {
+    let body = data(64);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Downloader::new(Config {
+        files: 1,
+        ..config()
+    })
+    .unwrap();
+    let limited = server.artifact(&dir.path().join("limited"), "/throttle", &body);
+    let fast = server.artifact(&dir.path().join("fast"), "/file", &body);
+    let artifacts = [limited.clone(), fast.clone()];
+    let cancel = AtomicBool::new(false);
+    let start = Instant::now();
+    let batch = engine.batch(&artifacts, &cancel, &|_| {});
+    let observe = async {
+        let wait = Instant::now();
+        loop {
+            if fast.path.exists() {
+                return Some(wait.elapsed());
+            }
+            if wait.elapsed() >= Duration::from_millis(500) {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let (result, fast_elapsed) = tokio::join!(batch, observe);
+    result.unwrap();
+    let fast_elapsed = fast_elapsed.expect("queued file was blocked by the retrying file slot");
+    assert!(
+        fast_elapsed < Duration::from_millis(500),
+        "{fast_elapsed:?}"
+    );
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(fs::read(&limited.path).await.unwrap(), body);
+    assert_eq!(fs::read(&fast.path).await.unwrap(), body);
+    assert_eq!(engine.progress().retried, 1);
+}
+
+#[tokio::test]
+async fn a_retry_gets_its_slot_back_while_the_same_file_is_asked_for_twice() {
+    let body = data(64);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Downloader::new(Config {
+        files: 1,
+        ..config()
+    })
+    .unwrap();
+    let artifact = server.artifact(&dir.path().join("same"), "/unavailable", &body);
+    let cancel = AtomicBool::new(false);
+    let both = async {
+        tokio::join!(
+            engine.download(&artifact, &cancel),
+            engine.download(&artifact, &cancel)
+        )
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), both)
+        .await
+        .expect("the two downloads wait for each other");
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn repeated_transient_failures_stop_at_the_retry_limit_with_backoff() {
+    let body = data(64);
+    let dir = tempfile::tempdir().unwrap();
+    for (route, name) in [("/reset-always", "reset"), ("/unavailable-always", "503")] {
+        let server = Server::new(body.clone(), Duration::ZERO).await;
+        let engine = Downloader::new(config()).unwrap();
+        let artifact = server.artifact(&dir.path().join(name), route, &body);
+        let start = Instant::now();
+        let error = engine
+            .download(&artifact, &AtomicBool::new(false))
+            .await
+            .unwrap_err();
+        let elapsed = start.elapsed();
+        if name == "503" {
+            assert!(error.contains("503"), "{route}: {error}");
+        }
+        assert!(!error.is_empty(), "{route}");
+        assert_eq!(server.state.requests.lock().unwrap().len(), 3, "{route}");
+        assert_eq!(engine.progress().retried, 2, "{route}");
+        assert!(
+            elapsed >= Duration::from_millis(400),
+            "{route}: {elapsed:?}"
+        );
+        assert!(elapsed < Duration::from_secs(2), "{route}: {elapsed:?}");
+        assert!(!artifact.path.exists(), "{route}");
+    }
+}
+
 #[test]
 fn retry_after_seconds_and_dates_are_bounded() {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);

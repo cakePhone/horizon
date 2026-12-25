@@ -499,15 +499,16 @@ impl Game<'_> {
     /// `LivingEntity.canBreatheUnderwater`: the world's
     /// `#can_breathe_under_water` tag, a data pack's changes included — a
     /// fish, an axolotl, a construct by default; a player is in it only when a
-    /// pack adds `minecraft:player`. The tag read only, not the whole drown
+    /// pack adds `minecraft:player`. A baby happy ghast and a sulfur cube with
+    /// a block in its body breathe under water too. Not the whole drown
     /// decision: the air tick itself also keeps the air up behind Water
     /// Breathing, the conduit's power and a player's invulnerability,
     /// which this read does not carry. None for a stale handle, an armor
     /// stand or the dragon.
     pub(super) fn living_can_breathe_underwater(&self, living: LivingRef) -> Option<bool> {
         match self.native_living_read_target(living)? {
-            Target::Mob(id) => Some(horizon_client::mobs::ai::type_breathes_under_water(
-                &self.mobs.iter().find(|m| m.id == id && !m.removed)?.kind,
+            Target::Mob(id) => Some(horizon_client::mobs::ai::can_breathe_under_water(
+                self.mobs.iter().find(|m| m.id == id && !m.removed)?,
                 self.entity_type_tags(),
             )),
             Target::Player | Target::Guest(_) => Some(self.player_breathes_under_water()),

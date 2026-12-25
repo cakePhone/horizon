@@ -22,7 +22,7 @@ EntityHasScoreCondition.test	missing		same global-loot gap as hasScore; named Ga
 EntityHasScoreCondition.validate	skip:data		datapack validation
 EnvironmentAttributeCheck.createCodec	skip:java		codec
 EnvironmentAttributeCheck.test	missing		no `environment_attribute_check` arm in `loot.rs::condition`; no vanilla data uses it
-ExplosionCondition.test	port	crates/horizon-items/src/items.rs::LootContext::condition	survives_explosion arm: 1 / radius under an explosion (block loot; only block tables use it)
+ExplosionCondition.test	port	crates/horizon-items/src/items.rs::LootContext::condition	survives_explosion arm: 1 / radius under an explosion (block loot; only block tables use it); always holds in `crates/horizon-world/src/loot.rs::Context::condition`, whose rolls carry no radius
 FloatValueCheck.validate	skip:data		datapack validation
 IntValueCheck.validate	skip:data		datapack validation
 InvertedLootItemCondition.invert	skip:java		static builder
@@ -46,9 +46,9 @@ NbtProviders	skip:data		registry bootstrap
 AggregateProvider	skip:java		codec only
 BinaryProvider.mapCodec	skip:java		codec
 BinaryProvider.validate	skip:data		datapack validation
-ConditionalProvider.selectValue	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	conditional arm: on_true or on_false by the condition
+ConditionalProvider.selectValue	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	conditional arm: on_true or on_false by the condition; chest and entity loot: `crates/horizon-world/src/loot.rs::Context::chosen_number`
 DispatcherProvider.mapCodec	skip:java		codec
-DispatcherProvider.selectValue	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	number_dispatcher arm: first case whose condition holds, else default
+DispatcherProvider.selectValue	port	crates/horizon-client/src/game/administration/commands/compute.rs::Game::provider_select	number_dispatcher arm: first case whose condition holds, else default; chest and entity loot: `crates/horizon-world/src/loot.rs::Context::chosen_number`
 DispatcherProvider.validate	skip:data		datapack validation
 DispatcherProvider.Case.codec	skip:java		codec
 DispatcherProvider.Case.validate	skip:data		datapack validation

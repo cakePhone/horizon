@@ -23,7 +23,7 @@ real-builds suite of #4187 proposes, whose lever and button inputs are a player'
 """
 import argparse
 import gzip
-from itertools import zip_longest
+from itertools import islice, zip_longest
 import json
 import math
 import os
@@ -300,17 +300,19 @@ SKIP = ('minecraft:air', 'minecraft:cave_air', 'minecraft:void_air', 'minecraft:
 def move(line, origin):
     """A command with the coordinates of setblock, fill and clone moved from offsets to the world. Any other
     command with coordinates in it is refused: they would be world coordinates, nowhere near the build."""
-    w = line.split()
-    count = {'setblock': 3, 'fill': 6, 'clone': 9}.get(w[0].lstrip('/'))
+    command = line.split(maxsplit=1)[0].lstrip('/')
+    count = {'setblock': 3, 'fill': 6, 'clone': 9}.get(command)
     if not count:
         coordinate = r'(?:[~^]-?[\d.]*|-?[\d.]+)'  # a number, or ~ and ^ with or without one
         if re.search(rf'(?<!\S){coordinate}(\s+{coordinate}){{2}}(?!\S)', line):
             raise SystemExit(f'build: {line!r}: only setblock, fill and clone may hold coordinates (offsets from the build\'s origin)')
         return line
-    if len(w) <= count or not all(re.fullmatch(r'-?\d+', t) for t in w[1:count + 1]):
+    # Only the coordinate tokens are parsed; the suffix may contain quoted SNBT strings.
+    offsets = list(islice(re.finditer(r'\S+', line), 1, count + 1))
+    if len(offsets) != count or not all(re.fullmatch(r'-?\d+', t.group()) for t in offsets):
         raise SystemExit(f'build: {line!r}: coordinates must be whole-number offsets from the build\'s origin')
-    world = [int(t) + origin[i % 3] for i, t in enumerate(w[1:count + 1])]
-    return ' '.join([w[0].lstrip('/'), *map(str, world), *w[count + 1:]])
+    world = [int(t.group()) + origin[i % 3] for i, t in enumerate(offsets)]
+    return ' '.join([command, *map(str, world)]) + line[offsets[-1].end():]
 
 
 class TypedNbt(world_compare.Nbt):

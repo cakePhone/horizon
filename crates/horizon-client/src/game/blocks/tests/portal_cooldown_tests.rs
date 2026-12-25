@@ -94,7 +94,7 @@ fn portal_contact_and_waiting_handoff_match_vanilla_counters() {
         .update(Some(crate::ticket_levels::Sources::default()));
     game.handle_vehicle_portals();
     game.handle_entity_portals();
-    game.handle_portals(false, true);
+    game.handle_portals(PortalPass::AfterMove);
     for id in &ids {
         assert_eq!(game.portals.entities.get(id).unwrap().cooldown, 5);
     }

@@ -1,0 +1,2 @@
+# Feeding a hoglin by hand uses prepared mob and item data.
+horizon-client game::sculk::farm_animal_interaction_tests::a_hoglin_takes_crimson_fungus_and_stays lib daily resources

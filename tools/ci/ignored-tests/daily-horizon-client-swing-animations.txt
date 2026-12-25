@@ -1,0 +1,5 @@
+# A click swings with the stack's own attack or interact animation; needs prepared client resources.
+horizon-client game::frame_geometry::none_swing_tests::a_none_swing_only_straightens_a_charged_crossbow lib daily resources
+horizon-client game::item_attack_tests::a_guests_blow_swings_with_its_punch lib daily resources
+horizon-client game::remote::server_item_use_tests::a_left_click_swings_the_way_the_server_gave_the_item lib daily resources
+horizon-client game::remote::server_item_use_tests::a_right_click_swings_the_way_the_stack_says lib daily resources

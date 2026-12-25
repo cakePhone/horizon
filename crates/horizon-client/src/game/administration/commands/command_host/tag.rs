@@ -37,13 +37,20 @@ impl TagHost for TagTargets<'_, '_> {
         };
         Ok(self.targets.len())
     }
-    fn tags_of(&self, index: usize) -> Vec<String> {
-        Game::tags_of(self.game, self.targets[index])
+    fn tags_of(&mut self, index: usize) -> Vec<String> {
+        let t = self.targets[index];
+        self.game
+            .beside(t, |g| Game::tags_of(g, t))
+            .unwrap_or_default()
     }
-    fn target_name(&self, index: usize) -> Text {
-        Game::target_name(self.game, self.targets[index])
+    fn target_name(&mut self, index: usize) -> Text {
+        let t = self.targets[index];
+        self.game
+            .beside(t, |g| Game::target_name(g, t))
+            .unwrap_or_else(|| Game::target_name(self.game, t))
     }
     fn set_tags(&mut self, index: usize, tags: &[String]) {
-        Game::set_entity_tags(self.game, self.targets[index], tags);
+        let t = self.targets[index];
+        self.game.beside(t, |g| Game::set_entity_tags(g, t, tags));
     }
 }

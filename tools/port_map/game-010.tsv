@@ -129,6 +129,6 @@ Dolphin.MoveToItemGoal.start	port	crates/horizon-client/src/mobs/dolphin.rs::Mov
 AbstractChestedHorse.dropEquipment	port	crates/horizon-client/src/mobs/drops.rs::die	the stored items and then a chest drop, chested cleared
 AbstractChestedHorse.addAdditionalSaveData	port	crates/horizon-client/src/entity_nbt.rs::mob_to_nbt	ChestedHorse and Items for llamas, donkeys and mules
 AbstractChestedHorse.readAdditionalSaveData	port	crates/horizon-client/src/entity_nbt/mob_load.rs::mob_from_nbt	the equine branch reads ChestedHorse and Items, 15 slots
-AbstractChestedHorse.getSlot	missing		slot 499 (horse.chest) is not mapped for mobs, so /item replace entity ... horse.chest does nothing; the mob slot names Horizon resolves are the eight of loot::EQUIPMENT_SLOTS
+AbstractChestedHorse.getSlot	port	crates/horizon-client/src/game/administration/commands/items.rs::mount_slots
 AbstractChestedHorse.equipChest	port	crates/horizon-client/src/game/mobs/mounts.rs::Game::interact_mount	tamed donkey or mule takes a held chest with the sound; llamas do it in game/mobs/llamas.rs interact_llama
 AbstractChestedHorse.playChestEquipsSound	inline	crates/horizon-client/src/game/mobs/mounts.rs::Game::interact_mount	entity.donkey.chest with the random pitch; llamas play entity.llama.chest in llama_sound

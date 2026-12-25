@@ -620,7 +620,7 @@ impl PalettedContainer {
         }
     }
     /// The stored words, unpacked for a warm container.
-    fn words_cow(&self) -> Cow<'_, [u64]> {
+    pub fn words_cow(&self) -> Cow<'_, [u64]> {
         match &self.packed {
             None => Cow::Borrowed(&self.words),
             Some(packed) => Cow::Owned(warm::with(packed, <[u64]>::to_vec)),

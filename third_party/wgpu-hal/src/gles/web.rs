@@ -15,6 +15,10 @@ pub struct AdapterContext {
 }
 
 impl AdapterContext {
+    pub(super) fn multi_draw_elements_indirect(&self) -> Option<super::MultiDrawElementsIndirect> {
+        None
+    }
+
     pub fn is_owned(&self) -> bool {
         false
     }

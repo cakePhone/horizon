@@ -1272,8 +1272,9 @@ impl Def {
             // WaterAnimal.handleAirSupply; Dolphin.handleAirSupply is empty.
             needs_water: (aquatic && s != S::Dolphin) || s == S::Nautilus,
             water_sensitive: matches!(s, S::Enderman | S::Blaze | S::SnowGolem | S::Strider),
+            // `Hoglin extends Animal`, though it is an `Enemy` too.
             animal: !matches!(s, S::Bat | S::SulfurCube | S::Mannequin)
-                && !self.hostile_class()
+                && (s == S::Hoglin || !self.hostile_class())
                 && !aquatic
                 && !matches!(
                     s,

@@ -5,7 +5,8 @@
 //! same on vanilla 26.3).
 use super::*;
 use horizon_client::chunk::Chunk;
-use horizon_core::position::ChunkPos;
+use horizon_core::position::{BlockPos, ChunkPos};
+use horizon_core::ticks::TickTypeId;
 use std::sync::Arc;
 
 fn game(resources: &mut Option<std::sync::Arc<Resources>>) -> Game<'_> {
@@ -217,4 +218,102 @@ fn a_clone_to_another_dimension_lands_in_that_world_and_comes_back() {
             "chest"
         ));
     }
+}
+
+/// Whether the block at `pos` in `dim` has a scheduled tick waiting.
+fn tick_pending(game: &mut Game<'_>, dim: Dim, pos: BlockPos) -> bool {
+    let back = game.enter_command_level(dim);
+    assert_eq!(game.dim, dim, "the level is in place");
+    let state = game.world.block(pos.x, pos.y, pos.z);
+    let kind = TickTypeId(u32::from(game.res.behaviours().block(state).0));
+    let pending = game.block_ticks.blocks.has_scheduled(pos, kind);
+    if let Some(back) = back {
+        game.enter_command_level(back);
+    }
+    pending
+}
+
+/// `LevelTicks.copyAreaFrom` reads the source level's ticks, not those at the same place in the
+/// destination level. An unpowered lit lamp has one once the block beside it changes.
+#[test]
+#[ignore = "daily"]
+fn a_clone_to_another_dimension_brings_the_source_levels_ticks() {
+    let mut game_resources = None;
+    let mut game = game(&mut game_resources);
+    let here = game.dim;
+    load_chunk_in(&mut game, Dim::Nether, here);
+    for command in [
+        "setblock 2 100 2 redstone_lamp[lit=true]",
+        "setblock 3 100 2 stone",
+        "setblock 6 100 2 redstone_lamp[lit=true]",
+        "execute in minecraft:the_nether run setblock 6 100 2 redstone_lamp[lit=true]",
+        "execute in minecraft:the_nether run setblock 7 100 2 stone",
+    ] {
+        assert!(game.run_command(command), "{command}");
+    }
+    for (x, overworld) in [(2, true), (6, false)] {
+        let source = BlockPos::new(x, 100, 2);
+        assert_eq!(tick_pending(&mut game, here, source), overworld, "x={x}");
+        assert_eq!(
+            tick_pending(&mut game, Dim::Nether, source),
+            !overworld,
+            "x={x}"
+        );
+        let command = format!("clone {x} 100 2 {x} 100 2 to minecraft:the_nether {x} 100 8");
+        assert!(run(&mut game, &command).0, "{command}");
+        assert_eq!(game.dim, here, "the command's level is back");
+        let copy = BlockPos::new(x, 100, 8);
+        assert_eq!(
+            tick_pending(&mut game, Dim::Nether, copy),
+            overworld,
+            "x={x}: the clone"
+        );
+    }
+}
+
+/// `DimensionArgument.getDimension` asks the server for the level
+/// (`MinecraftServer.getLevel`), so a data pack's dimension is a source and a
+/// target like the built-in three. This one is as deep as the Overworld, so the chest lies below
+/// the Nether's floor.
+#[test]
+#[ignore = "daily"]
+fn a_clone_reads_and_writes_a_data_packs_dimension() {
+    let _levels = crate::game::world_loading::dimension_facts_test_lock();
+    let previous_extra = Dim::snapshot_extras();
+    let mut game_resources = None;
+    let mut game = game(&mut game_resources);
+    let root = std::env::temp_dir().join(format!("horizon-clone-{}", std::process::id()));
+    game.world_root = root.clone();
+    let here = game.dim;
+    let flat =
+        mod_api::RuntimeLevel::new("minecraft:overworld", mod_api::RuntimeGenerator::Flat, 1);
+    game.levels
+        .runtime
+        .queue_open("h236", "h236:pocket", flat)
+        .unwrap();
+    game.apply_runtime_levels();
+    let pocket = Dim::extra("h236:pocket").expect("the level opened");
+    load_chunk_in(&mut game, pocket, here);
+    let there = run(
+        &mut game,
+        "clone from minecraft:overworld 0 100 0 0 100 0 to h236:pocket 3 -50 0",
+    );
+    let level_after = game.dim;
+    let landed = block_in(&mut game, "h236:pocket", "3 -50 0", "chest");
+    let back = run(
+        &mut game,
+        "clone from h236:pocket 3 -50 0 3 -50 0 to minecraft:overworld 7 100 0",
+    );
+    let returned = block_in(&mut game, "minecraft:overworld", "7 100 0", "chest");
+    game.levels.runtime.queue_unload("h236:pocket").unwrap();
+    game.apply_runtime_levels();
+    drop(game);
+    Dim::restore_extras(previous_extra);
+    let _ = std::fs::remove_dir_all(root);
+    let cloned = (true, Some("Successfully cloned 1 block(s)".to_owned()));
+    assert_eq!(there, cloned, "into the data pack's dimension");
+    assert_eq!(level_after, here, "the command's level is back");
+    assert!(landed, "the chest is in the data pack's dimension");
+    assert_eq!(back, cloned, "out of the data pack's dimension");
+    assert!(returned, "the chest came back");
 }

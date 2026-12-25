@@ -121,6 +121,7 @@ large_enum_variant = "allow"
 # max_texture_units, blits depth/stencil copies on GLES, skips legacy Intel checks on
 # Metal, and guards Metal hosting_window off the main thread.
 # Vulkan returns a device error when vkCreateDevice refuses a feature or extension (#28521).
+# Desktop OpenGL 4.3 draws an indirect list with one glMultiDrawElementsIndirect.
 # Drop this and the folder once a wgpu release has these fixes.
 [patch.crates-io]
 wgpu-hal = { path = "third_party/wgpu-hal" }

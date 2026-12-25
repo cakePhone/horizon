@@ -417,3 +417,36 @@ fn allocated_total_includes_directory_metadata() {
     );
     eprintln!("independent directory allocation: {directory_bytes} bytes");
 }
+
+/// A version with an entry the walk refuses still counts what it shares with another once.
+#[test]
+fn a_refused_entry_leaves_the_rest_measured_with_its_identities() {
+    const SIZE: u64 = 1 << 20;
+    let root = tempfile::tempdir().unwrap();
+    let (a, b) = (root.path().join("a"), root.path().join("b"));
+    fs::create_dir_all(a.join("assets")).unwrap();
+    fs::create_dir_all(b.join("assets")).unwrap();
+    fs::create_dir_all(b.join("refused")).unwrap();
+    fs::write(a.join("assets/x"), vec![1u8; SIZE as usize]).unwrap();
+    fs::hard_link(a.join("assets/x"), b.join("assets/x")).unwrap();
+    #[cfg(windows)]
+    let _refused = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(b.join("refused"))
+            .unwrap()
+    };
+    #[cfg(unix)]
+    let _refused = std::os::unix::net::UnixListener::bind(b.join("refused/socket")).unwrap();
+    assert!(survey(&b, Links::GameMade).is_err());
+
+    let mut seen = HashSet::new();
+    let (a, b) = (survey_readable(&a), survey_readable(&b));
+    assert!(sum_new(&b, &mut HashSet::new()) >= SIZE);
+    let total = sum_new(&a, &mut seen) + sum_new(&b, &mut seen);
+    assert!((SIZE..2 * SIZE).contains(&total), "{total}");
+}

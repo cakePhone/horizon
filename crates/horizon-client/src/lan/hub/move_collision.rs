@@ -27,7 +27,7 @@ pub(super) struct MoveCheck {
 impl Guest {
     pub fn sees_icicles_as_dripstone(&self) -> bool {
         self.sender
-            .older_client
+            .client_release()
             .is_some_and(|version| version.at_most(horizon_protocol::adapter::ServerVersion::V26_3))
     }
 

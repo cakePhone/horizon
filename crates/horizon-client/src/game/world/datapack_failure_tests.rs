@@ -5,6 +5,31 @@ const NAME: &str =
     "game::datapack_failure_tests::a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers";
 const AT: [i32; 3] = [2, 100, 2];
 
+struct NoLoop;
+impl super::EventLoopCtl for NoLoop {
+    fn exit(&self) {}
+    fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
+}
+
+/// Hears the screens and lets each one open, which is enough for the title to hold a new
+/// one back until the game has asked (`Title::gated`).
+struct Listener;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for Listener {
+    fn screen_opening(
+        &self,
+        _: &dyn mod_api::ClientHost,
+        _: &mut mod_api::ScreenOpeningEvent<'_>,
+    ) -> Option<mod_api::ScreenOpening> {
+        None
+    }
+}
+
+fn with_listened_game(test: impl FnOnce(&mut super::Game<'_>)) {
+    let mods = vec![mod_api::ModEntry::new("listener", Box::new(Listener))];
+    mod_platform::testing::with_mods(mods.into(), || with_client_game(test));
+}
+
 /// Runs `read` on the server thread.
 fn on_server<T: Send + 'static>(
     game: &super::Game<'_>,
@@ -44,7 +69,7 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
     ) {
         return;
     }
-    with_client_game(|game| {
+    with_listened_game(|game| {
         game.settings.render_distance = 2;
         game.settings.simulation_distance = 2;
         let options = horizon_client::title::WorldOptions {
@@ -79,8 +104,29 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         if case == "locked" {
             // An enabled pack alone must not turn a lock refusal into a pack failure.
             let _other = horizon_client::save::SessionLock::acquire(world).unwrap();
-            let error = game.open_existing_world("broken").unwrap_err();
-            assert!(error.to_string().contains("already open"), "{error}");
+            game.open_existing_world("broken").unwrap();
+            assert!(game.integrated.is_none());
+            let title = game.title.as_mut().unwrap();
+            let horizon_client::title::Mode::Error { message, .. } = &title.mode else {
+                panic!("the title does not show the refusal");
+            };
+            assert!(message.contains("already open"), "{message}");
+            // A control client hears the refusal instead of `ok`, also while a mod that
+            // hears the screens keeps the title from showing it at once.
+            for gated in [false, true] {
+                let title = game.title.as_mut().unwrap();
+                title.mode = horizon_client::title::Mode::Main;
+                assert_eq!(title.gated, gated);
+                let (reply, _) = channel();
+                let heard = game.control_command("open broken", &reply, &NoLoop);
+                let heard = heard.expect_err("the refusal").to_string();
+                assert!(heard.contains("already open"), "{heard}");
+                assert!(matches!(
+                    game.title.as_ref().unwrap().mode,
+                    horizon_client::title::Mode::Error { .. }
+                ));
+            }
+            game.title = Some(game.new_title("saves".into()));
         }
         game.open_existing_world("broken").unwrap();
         assert!(game.integrated.is_none());

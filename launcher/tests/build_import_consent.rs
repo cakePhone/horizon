@@ -3,6 +3,9 @@
 //! `import-build` takes it only with --trust-unsigned.
 use std::{fs, path::Path, process::Command};
 
+#[path = "support/game_program.rs"]
+mod game_program;
+
 fn run(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_horizon-launcher"))
         .args(args)
@@ -35,24 +38,8 @@ fn an_unsigned_build_is_installed_only_with_explicit_trust() {
     fs::create_dir_all(&base).unwrap();
     fs::write(base.join("research-lock.json"), b"lock").unwrap();
     fs::write(base.join(".installed"), b"").unwrap();
-    // A program as this platform's are, carrying the game's identity signature.
-    let magic: &[u8] = if cfg!(windows) {
-        b"MZ"
-    } else if cfg!(target_os = "macos") {
-        &[0xcf, 0xfa, 0xed, 0xfe]
-    } else {
-        b"\x7fELF"
-    };
     let program = home.join(format!("horizon-client{}", std::env::consts::EXE_SUFFIX));
-    fs::write(
-        &program,
-        [
-            magic,
-            &horizon_platform::mod_package::game_identity::MARK[..],
-        ]
-        .concat(),
-    )
-    .unwrap();
+    fs::write(&program, game_program::program(b"")).unwrap();
     let program = program.to_str().unwrap();
     let before = versions(home);
     assert_eq!(before["installed"], serde_json::json!(["v2026.12.05"]));

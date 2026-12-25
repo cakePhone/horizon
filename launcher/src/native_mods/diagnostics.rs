@@ -1,33 +1,45 @@
 //! Compiler guidance for declared internals and lossy stderr line reading.
 use std::io::BufRead;
 
-/// Reads complete `\n`-delimited byte lines from `reader`, stripping a trailing `\n` (and
-/// preceding `\r`) and substituting U+FFFD for invalid UTF-8 sequences so malformed compiler
-/// output never aborts reading subsequent diagnostics.
+/// Reads the lines of `reader`, ended by `\n`, `\r\n` or a lone `\r`, substituting U+FFFD for
+/// invalid UTF-8 sequences so malformed compiler output never aborts reading subsequent
+/// diagnostics. Cargo redraws its progress bar with a lone `\r`: each one is handed on as it is
+/// drawn, not with the next `\n`, which a long compile keeps back (#28585). A blank line ended so
+/// only wipes the bar and is left out.
 pub(super) fn for_each_lossy_line(
     mut reader: impl BufRead,
     mut on_line: impl FnMut(String),
 ) -> std::io::Result<()> {
     let mut raw = Vec::new();
+    // Whether the last byte was a `\r`.
+    let mut returned = false;
     loop {
-        raw.clear();
-        let read = loop {
-            match reader.read_until(b'\n', &mut raw) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
+        let chunk = match reader.fill_buf() {
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
         };
-        if read == 0 {
+        if chunk.is_empty() {
+            if !raw.is_empty() {
+                on_line(String::from_utf8_lossy(&raw).into_owned());
+            }
             return Ok(());
         }
-        if raw.last() == Some(&b'\n') {
-            raw.pop();
-            if raw.last() == Some(&b'\r') {
-                raw.pop();
+        let read = chunk.len();
+        for &byte in chunk {
+            match byte {
+                // The end of a `\r\n`: its line went out with the `\r`.
+                b'\n' if returned => {}
+                b'\r' if !raw.is_empty() && raw.trim_ascii().is_empty() => raw.clear(),
+                b'\n' | b'\r' => {
+                    on_line(String::from_utf8_lossy(&raw).into_owned());
+                    raw.clear();
+                }
+                _ => raw.push(byte),
             }
+            returned = byte == b'\r';
         }
-        on_line(String::from_utf8_lossy(&raw).into_owned());
+        reader.consume(read);
     }
 }
 
@@ -122,6 +134,29 @@ mod tests {
                 "warning: unterminated",
             ]
         );
+
+        // Cargo's bar is handed on while cargo is still compiling, before any `\n` (#28585).
+        let drawn = [
+            Ok(b"   Compiling b v1\r\n\r\n   Building [=> ] 1/3: b    \r" as &[u8]),
+            Err(std::io::Error::other("still compiling")),
+        ];
+        let mut seen = Vec::new();
+        let bar = FlakyReader {
+            chunks: &drawn,
+            index: 0,
+        };
+        for_each_lossy_line(BufReader::new(bar), |line| seen.push(line)).unwrap_err();
+        assert_eq!(
+            seen,
+            ["   Compiling b v1", "", "   Building [=> ] 1/3: b    "]
+        );
+        // Wiping the bar is no line, and the error after it starts its own.
+        let mut seen = Vec::new();
+        for_each_lossy_line(&b"Building [=> ] 1/3\r        \rerror: x\n"[..], |line| {
+            seen.push(line)
+        })
+        .unwrap();
+        assert_eq!(seen, ["Building [=> ] 1/3", "error: x"]);
 
         let failing = [
             Ok(b"first line\n" as &[u8]),

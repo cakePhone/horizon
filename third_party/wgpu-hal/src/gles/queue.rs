@@ -441,11 +441,22 @@ impl super::Queue {
 
                 unsafe { gl.bind_buffer(glow::DRAW_INDIRECT_BUFFER, Some(indirect_buf)) };
                 let stride = size_of::<wgt::DrawIndexedIndirectArgs>() as wgt::BufferAddress;
-                for draw in 0..draw_count as wgt::BufferAddress {
-                    let offset = indirect_offset + draw * stride;
-                    unsafe {
-                        gl.draw_elements_indirect_offset(topology, index_type, offset as i32)
-                    };
+                // Horizon patch: the whole list in one call, where the driver has it.
+                if let Some(multi_draw) = self
+                    .shared
+                    .multi_draw_elements_indirect
+                    .filter(|_| draw_count > 1)
+                {
+                    let offset = indirect_offset as usize as *const core::ffi::c_void;
+                    let (count, stride) = (draw_count as i32, stride as i32);
+                    unsafe { multi_draw(topology, index_type, offset, count, stride) };
+                } else {
+                    for draw in 0..draw_count as wgt::BufferAddress {
+                        let offset = indirect_offset + draw * stride;
+                        unsafe {
+                            gl.draw_elements_indirect_offset(topology, index_type, offset as i32)
+                        };
+                    }
                 }
             }
             C::Dispatch(group_counts) => {

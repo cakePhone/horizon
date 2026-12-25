@@ -11,7 +11,7 @@ use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 use std::sync::Arc;
 
 /// What the window sent since the last call, as play packets.
-fn sent(reader: &mut ConnReader) -> Vec<S> {
+pub(super) fn sent(reader: &mut ConnReader) -> Vec<S> {
     reader
         .set_read_timeout(Some(std::time::Duration::from_millis(200)))
         .unwrap();
@@ -34,7 +34,7 @@ fn uses(packets: &[S]) -> [usize; 3] {
 
 /// A survival window logged in to the overworld, standing at (0.5, 64, 0.5) facing south,
 /// stone in its main hand and a torch in its off hand.
-fn scene(game: &mut crate::game::Game<'_>) -> (ConnReader, ConnWriter) {
+pub(super) fn scene(game: &mut crate::game::Game<'_>) -> (ConnReader, ConnWriter) {
     let (mut reader, writer) = connect_menu_test(game);
     game.handle_packet(C::Login(play::Login {
         player_id: 7,

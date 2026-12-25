@@ -733,7 +733,7 @@ enum Cmd {
     /// developer base is allowed only when explicitly selected or named with --version.
     /// Nothing signed it: it runs with your rights, and updates never replace it
     #[command(
-        after_help = "The program must match this computer's executable format and carry the exact `horizon-game-executable;`\nidentity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,\nand is not a signature of authenticity. Unmarked programs are refused."
+        after_help = tr("The program must match this computer's executable format and carry the exact `horizon-game-executable;`\nidentity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,\nand is not a signature of authenticity. Unmarked programs are refused.\nLinux imports must be 64-bit little-endian ELF builds for the launcher's architecture (x86_64 or aarch64);\noptional emulation of a different architecture is not detected.")
     )]
     ImportBuild {
         /// The program (horizon-client, horizon-client.exe on Windows), or a zip holding it
@@ -3886,6 +3886,26 @@ fn worlds(action: WorldsCmd, as_json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Resolve and prepare the chosen pack before the CLI's jar preparation and game launch.
+fn pack_play_command(
+    pack: &str,
+    version: Option<&str>,
+    client: impl FnOnce(&str) -> Result<(Command, Option<String>), String>,
+) -> Result<(Command, Option<String>), String> {
+    use horizon_launcher::{browser::horizon, modpacks};
+    let registry = horizon::pack::packs_dir().join(pack);
+    let work = match std::fs::symlink_metadata(&registry) {
+        Ok(_) => registry,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => modpacks::ports_dir().join(pack),
+        Err(e) => return Err(format!("{}: {e}", registry.display())),
+    };
+    let instance = instances::pack_for_launch(&work)?;
+    let tag = instance.resolve_version(version)?;
+    let (mut cmd, recheck) = client(&tag)?;
+    instances::apply(&mut cmd, &instance)?;
+    Ok((cmd, recheck))
+}
+
 fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
     use horizon_launcher::browser::horizon;
     use horizon_launcher::modpacks::{self, Imported};
@@ -3977,17 +3997,8 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
             version,
             allow_jar_downloads,
         } => {
-            let registry = horizon::pack::packs_dir().join(&pack);
-            let work = match std::fs::symlink_metadata(&registry) {
-                Ok(_) => registry,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    modpacks::ports_dir().join(&pack)
-                }
-                Err(e) => return Err(format!("{}: {e}", registry.display())),
-            };
-            let tag = instances::pack_for_launch(&work)?.resolve_version(version.as_deref())?;
-            let (mut cmd, recheck) = backend::client_with_recheck(&tag)?;
-            modpacks::apply_profile(&mut cmd, &work)?;
+            let (mut cmd, recheck) =
+                pack_play_command(&pack, version.as_deref(), backend::client_with_recheck)?;
             horizon_launcher::jars::prepare_launch(
                 &mut cmd,
                 &Default::default(),
@@ -4007,6 +4018,164 @@ mod storage_tests;
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn direct_pack_plays_inherit_the_launchers_no_ai_choice() {
+        const CHILD: &str = "HORIZON_TEST_PACK_NO_AI";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir().unwrap();
+            let folder = root.path();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "cli::tests::direct_pack_plays_inherit_the_launchers_no_ai_choice",
+                ])
+                .current_dir(folder)
+                .env(CHILD, folder)
+                .env("HORIZON_HOME", folder.join("game"))
+                .env("HORIZON_LAUNCHER_HOME", folder.join("launcher"))
+                .env(
+                    "HORIZON_LAUNCHER_LOCATION_FILE",
+                    folder.join("location.json"),
+                )
+                .env("XDG_DATA_HOME", folder.join("data"))
+                .env("XDG_CONFIG_HOME", folder.join("config"))
+                .env("HORIZON_LAUNCHER_TRASH", folder.join("trash"))
+                .env("HORIZON_LAUNCHER_CLIPBOARD", folder.join("clipboard"))
+                .env("HORIZON_LAUNCHER_DESKTOP", folder.join("desktop"))
+                .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+                .env("HORIZON_NO_AUDIO", "1");
+            assert!(child.status().unwrap().success());
+            return;
+        };
+        let root = PathBuf::from(root);
+
+        use horizon_launcher::{browser::horizon::pack as registry_pack, modpacks};
+        use std::{ffi::OsStr, fs};
+        let put = |path: &Path, text: &str| {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let game = backend::game_home();
+        assert_eq!(game, root.join("game"));
+        assert_eq!(backend::data_dir(), root.join("launcher"));
+        const PIN: &str = "nightly-2026-11-21-aaaaaaa";
+        const NEWER: &str = "nightly-2026-11-22-bbbbbbb";
+        for tag in [PIN, NEWER] {
+            let dir = backend::version_dir(tag);
+            put(&dir.join(".installed"), "");
+            // A stand-in for the command's game program. Never executed.
+            put(
+                &dir.join(format!("horizon-client{}", std::env::consts::EXE_SUFFIX)),
+                "",
+            );
+        }
+        let settings = backend::Settings {
+            game_args: "--creative".into(),
+            ..Default::default()
+        };
+        settings.save().unwrap();
+        let port = modpacks::ports_dir().join("family");
+        let registry = registry_pack::packs_dir().join("quiet");
+        let java_pack = horizon_port_pack::import::Pack {
+            name: "Family".into(),
+            ..Default::default()
+        };
+        put(
+            &port.join("pack.json"),
+            &serde_json::to_string(&java_pack).unwrap(),
+        );
+        // A data-pack-only port is playable, without any native mods.
+        put(
+            &port.join("home/new-world-datapacks/fixture/pack.mcmeta"),
+            r#"{"pack":{"description":"A fixture","pack_format":1}}"#,
+        );
+        put(
+            &registry.join("pack.json"),
+            r#"{"id":"quiet","name":"Quiet","version":"1.0","sha256":"00","mods":[]}"#,
+        );
+        put(&game.join("telemetry/consent.json"), r#"{"version":1}"#);
+        backend::set_no_ai(true).unwrap();
+
+        for (work, slug, id) in [
+            (&port, "family", "port:family"),
+            (&registry, "quiet", "pack:quiet"),
+        ] {
+            let home = work.join("home");
+            let file = home.join(horizon_platform::no_ai::FILE);
+            instances::use_version_for(id, PIN).unwrap();
+            instances::edit_id(id, |meta| meta.launch.wrapper = "fixture-wrapper".into()).unwrap();
+
+            let seed = || {
+                put(&file, "agentControl:true\nnoAi:false\n");
+                put(&home.join("telemetry/consent.json"), r#"{"version":0}"#);
+            };
+            let check = |cmd: &Command| {
+                assert_eq!(cmd.get_current_dir(), Some(home.as_path()));
+                assert!(cmd
+                    .get_envs()
+                    .any(|(key, value)| key == "HORIZON_HOME" && value == Some(home.as_os_str())));
+                assert!(horizon_platform::no_ai::is_on(&home));
+                assert!(fs::read_to_string(&file)
+                    .unwrap()
+                    .contains("agentControl:true"));
+                assert_eq!(
+                    fs::read_to_string(home.join("telemetry/consent.json")).unwrap(),
+                    r#"{"version":1}"#
+                );
+            };
+            // Both the pack's own Play button and the ordinary instance Play use
+            // the actual GUI profile, keeping its pin, quick-play args and vars.
+            for pack in [Some(work.clone()), None] {
+                seed();
+                let mut found = backend::PlayFound::default();
+                let ready = crate::developer_play::command(
+                    crate::developer_play::Plan {
+                        tag: PIN.into(),
+                        instance_id: Some(id.into()),
+                        pack,
+                        joining: None,
+                        quick_play: Some(("--world", "Fixture world".into())),
+                    },
+                    Ok(Some(account::GameSession::default())),
+                    &mut found,
+                )
+                .unwrap();
+                assert_eq!(ready.run.as_deref(), Some(id));
+                assert_eq!(ready.launch.wrapper, "fixture-wrapper");
+                let mut cmd = ready.cmd;
+                (ready.profile)(&mut cmd).unwrap();
+                check(&cmd);
+                assert!(cmd
+                    .get_envs()
+                    .any(|(key, value)| key == "INST_ID" && value == Some(OsStr::new(id))));
+                let args: Vec<_> = cmd.get_args().collect();
+                assert!(args.ends_with(&[
+                    OsStr::new("--world"),
+                    OsStr::new("Fixture world"),
+                    OsStr::new("--creative")
+                ]));
+            }
+            // The direct CLI pack play also applies the real profile. Only the
+            // client/account gate is replaced by a stand-in command; no game starts.
+            for (version, expected) in [(None, PIN), (Some(NEWER), NEWER)] {
+                seed();
+                let (cmd, recheck) = pack_play_command(slug, version, |tag| {
+                    assert_eq!(tag, expected);
+                    let mut cmd = Command::new("fixture-game");
+                    cmd.arg("--account-fixture");
+                    Ok((cmd, Some("fixture-recheck".into())))
+                })
+                .unwrap();
+                check(&cmd);
+                assert_eq!(recheck.as_deref(), Some("fixture-recheck"));
+                assert_eq!(cmd.get_args().next(), Some(OsStr::new("--account-fixture")));
+            }
+            assert!(backend::no_ai());
+        }
+    }
 
     #[test]
     fn export_help_discloses_saved_server_addresses() {

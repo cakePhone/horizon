@@ -321,6 +321,7 @@ impl Game<'_> {
                 | Target::Frame(_)
                 | Target::Painting(_)
                 | Target::Cushion(_)
+                | Target::Stand(_)
         )
         .then(|| self.target_name(target));
         let hurt = self.hurt_target(target, amount, &ty, by, cause, from);
@@ -2215,6 +2216,7 @@ impl Game<'_> {
             match target {
                 Target::Player => self.stop_riding(),
                 Target::Mob(rider) => self.dismount_mob(rider),
+                Target::Stand(rider) => self.dismount_stand(rider, None, None),
                 Target::General(rider) => {
                     if let Some(vehicle) = super::super::native_entities::target_id(v) {
                         self.stop_general_riding(rider, vehicle);
@@ -2521,38 +2523,7 @@ impl Game<'_> {
         rider: u32,
     ) -> Option<(horizon_core::geometry::Vec3, Option<crate::pose::Pose>)> {
         let mob = self.mob_object(rider)?;
-        if let Some(vehicle) = self.mob_object(v).filter(|vehicle| vehicle.removed) {
-            return Some((
-                self.removed_vehicle_dismount_point(
-                    mob.position,
-                    f64::from(mob.width()),
-                    f64::from(mob.height()),
-                    vehicle.position.y,
-                ),
-                None,
-            ));
-        }
-        let removed_y = self
-            .persist
-            .removed_vehicles
-            .get(&v)
-            .map(|vehicle| vehicle.position().y)
-            .or_else(|| {
-                self.persist
-                    .removals
-                    .iter()
-                    .chain(self.persist.destroying_vehicles.iter())
-                    .find_map(|target| match *target {
-                        Target::Boat(id) if id == v => {
-                            self.boats.iter().find(|b| b.id == v).map(|b| b.position.y)
-                        }
-                        Target::Cart(id) if id == v => {
-                            self.carts.iter().find(|c| c.id == v).map(|c| c.position.y)
-                        }
-                        _ => None,
-                    })
-            });
-        if let Some(y) = removed_y {
+        if let Some(y) = self.removed_vehicle_y(v) {
             return Some((
                 self.removed_vehicle_dismount_point(
                     mob.position,

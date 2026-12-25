@@ -21,6 +21,13 @@ offline UUIDs, in a COPY of the world:
 - Which real player went to which bot is written to `bot-sources.json` next to the world copy, not printed: it
   names real players. Only counts per dimension are printed.
 - A player's saved data with a damaged file is skipped; the next one takes the place.
+- Generated destination UUIDs are remembered privately in .horizon-bot-uuids.json inside the world copy,
+  so later runs with different counts, prefixes or extras never select previous clones as source players.
+  Older copies prepared before this history existed should be recreated from a fresh original if their old
+  clone destinations are unknown. The history contains only destination UUIDs, not source mappings.
+- A world copy's preparations are exclusive: a second invocation while one is running refuses.
+  An empty .horizon-bot-uuids.lock remains as a coordination file (no player data); closing the lock handle
+  (also on process exit) releases it. This coordinates cooperating preparations, not game processes.
 """
 
 import argparse
@@ -28,15 +35,27 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import struct
+import stat
 import subprocess
 import sys
+import tempfile
 import uuid
+import zlib
 from pathlib import Path
+from contextlib import contextmanager
+
+try:
+    from . import file_lock
+except ImportError:  # running as a script
+    import file_lock
 
 ROOT = Path(__file__).resolve().parent.parent
+BOT_UUID_HISTORY = '.horizon-bot-uuids.json'
+BOT_UUID_LOCK = '.horizon-bot-uuids.lock'
 
 
 def offline_uuid(name):
@@ -107,7 +126,10 @@ def write_payload(out, tag, value):
 
 def read_nbt(data):
     """(root name, root compound) of a gzip-compressed NBT file's bytes."""
-    f = io.BytesIO(gzip.decompress(data))
+    try:
+        f = io.BytesIO(gzip.decompress(data))
+    except zlib.error as error:
+        raise ValueError('invalid compressed player data') from error
     tag = f.read(1)[0]
     if tag != 10:
         raise ValueError('the root is not a compound')
@@ -134,10 +156,21 @@ def field(root, key):
 
 def describe(root):
     """((x, y, z), dimension) a player's data says; either may be None."""
-    _, pos = field(root, 'Pos')
-    _, dim = field(root, 'Dimension')
-    xyz = tuple(round(struct.unpack('>d', d)[0]) for d in pos[2]) if pos else None
-    return xyz, dim[2:].decode() if dim else None
+    pos_kind, pos = field(root, 'Pos')
+    dim_kind, dim = field(root, 'Dimension')
+    xyz = dimension = None
+    if pos_kind is not None:
+        if pos_kind != 9 or pos[1] != 6 or len(pos[2]) != 3:
+            raise ValueError('Pos must be a list of three doubles')
+        coordinates = tuple(struct.unpack('>d', d)[0] for d in pos[2])
+        if not all(math.isfinite(value) for value in coordinates):
+            raise ValueError('Pos contains a nonfinite coordinate')
+        xyz = tuple(round(value) for value in coordinates)
+    if dim_kind is not None:
+        if dim_kind != 8 or len(dim) < 2 or struct.unpack('>H', dim[:2])[0] != len(dim) - 2:
+            raise ValueError('Dimension must be a counted NBT string')
+        dimension = dim[2:].decode()
+    return xyz, dimension
 
 
 def with_uuid(root, new):
@@ -146,6 +179,22 @@ def with_uuid(root, new):
     items = [(k, n, p) for k, n, p in root[1] if n != b'UUID']
     items.append((11, b'UUID', struct.pack('>i', 4) + struct.pack('>4i', *ints)))
     return ('compound', items)
+
+
+def write_player_data(path, encoded):
+    """Publish the new NBT only after its complete write and close succeed."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode='wb', dir=path.parent, prefix='.' + path.name + '.',
+                                         delete=False) as f:
+            temporary = Path(f.name)
+            if f.write(encoded) != len(encoded):
+                raise OSError('incomplete player data write')
+        os.replace(temporary, path)
+        temporary = None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def clone(world, source, name):
@@ -182,7 +231,7 @@ def clone(world, source, name):
         for saved, destination, present in sidecars:
             if present:
                 shutil.copyfile(saved, destination)
-        (data / f'{new}.dat').write_bytes(encoded)
+        write_player_data(data / f'{new}.dat', encoded)
     except OSError as e:
         raise RuntimeError(f'could not prepare {name}: {type(e).__name__}') from None
     return new, described
@@ -208,19 +257,124 @@ def in_repository(path):
     return not ignored
 
 
+def read_bot_uuids(world):
+    """The generated destination UUIDs recorded for this world copy (never source UUIDs)."""
+    path = world / BOT_UUID_HISTORY
+    try:
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError('not a regular history file')
+        if not path.exists():
+            return set()
+        saved = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(saved, list):
+            raise ValueError('invalid bot UUID history')
+        for u in saved:
+            if not isinstance(u, str):
+                raise ValueError('invalid bot UUID history')
+            parsed = uuid.UUID(u)
+            if str(parsed) != u or parsed.version != 3:
+                raise ValueError('invalid offline bot UUID')
+        return set(saved)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f'could not read bot UUID history: {type(e).__name__}') from None
+
+
+def write_bot_uuids(world, uuids):
+    """Replace the private history in one write; the old file survives a failed replace."""
+    path = world / BOT_UUID_HISTORY
+    temporary = None
+    try:
+        try:
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise ValueError('not a regular history file')
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=world,
+                                             prefix=BOT_UUID_HISTORY + '.', delete=False) as f:
+                temporary = Path(f.name)
+                json.dump(sorted(uuids), f)
+                f.write('\n')
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(f'could not write bot UUID history: {type(e).__name__}; '
+                           'some clones may already have been written, recreate a fresh world copy before retrying') from None
+
+
+def _regular_empty_lock(info):
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == 0
+            and not (getattr(info, 'st_file_attributes', 0)
+                     & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)))
+
+
+@contextmanager
+def preparation_lock(world):
+    """One stable lock inode for this copy, held until preparation exits."""
+    path = world / BOT_UUID_LOCK
+    flags = (os.O_RDWR | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+             | getattr(os, 'O_NONBLOCK', 0))
+    fd = None
+    try:
+        try:
+            fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # Never follow a pre-existing link or open a device/FIFO as our lock.
+            if not _regular_empty_lock(path.lstat()):
+                raise ValueError('not a regular empty preparation lock file')
+            fd = os.open(path, flags)
+        opened, current = os.fstat(fd), path.lstat()
+        if not (_regular_empty_lock(opened) and _regular_empty_lock(current)
+                and os.path.samestat(opened, current)):
+            raise ValueError('not the regular empty preparation lock file')
+        handle = os.fdopen(fd, 'r+b')
+        fd = None
+    except (OSError, ValueError) as error:
+        if fd is not None:
+            os.close(fd)
+        raise RuntimeError(f'could not open world preparation lock: {error}') from None
+
+    # Leave the empty lock file in place: deleting its name would let another
+    # opener lock a different inode while the first one still held its handle.
+    with handle:
+        try:
+            locked = file_lock.lock(handle, wait=False)
+        except OSError as error:
+            raise RuntimeError(f'could not acquire world preparation lock: {error}') from None
+        if not locked:
+            raise RuntimeError('could not acquire world preparation lock: another preparation may be in progress')
+        yield
+
+
 def assign(world, count, prefix='Bot', extras=()):
     """Gives each (NAME, DIMENSION) of `extras` the most recent player in that dimension, then Bot0..Bot{count-1}
     the `count` most recent players left. Returns {name: {source, uuid, dim, pos}}."""
+    return _prepare(world, count, prefix, extras)
+
+
+def _prepare(world, count, prefix, extras, map_target=None):
     extras = tuple(extras)
     destinations = {f'{prefix}{i}' for i in range(count)}
     for name, _ in extras:
         if name in destinations:
             raise SystemExit(f'duplicate destination name: {name}')
         destinations.add(name)
+    with preparation_lock(world):
+        result = _assign_locked(world, count, prefix, extras, destinations)
+        if map_target is not None:
+            map_target.write_text(json.dumps(result, indent=1) + '\n')
+            os.chmod(map_target, 0o600)
+        return result
+
+
+def _assign_locked(world, count, prefix, extras, destinations):
     out = {}
     used = set()
-    # A bot's own file from an earlier run is no player to copy.
-    mine = {str(offline_uuid(name)) for name in destinations}
+    # A bot's own file from an earlier run is no player to copy, including
+    # destinations no longer requested by this run.
+    history = read_bot_uuids(world)
+    mine = history | {str(offline_uuid(name)) for name in destinations}
     pending = [p for p in recent_players(world) if p not in mine]
 
     def take(name, wanted=None):
@@ -247,13 +401,30 @@ def assign(world, count, prefix='Bot', extras=()):
             return True
         return False
 
-    # The extras choose first, so a tester can always start in a dimension few players are in.
-    for name, wanted in extras:
-        if not take(name, wanted):
-            raise SystemExit(f'no player left who was in {wanted} for {name}')
-    for i in range(count):
-        if not take(f'{prefix}{i}'):
-            break
+    failure = None
+    try:
+        # The extras choose first, so a tester can always start in a dimension few players are in.
+        for name, wanted in extras:
+            if not take(name, wanted):
+                raise SystemExit(f'no player left who was in {wanted} for {name}')
+        for i in range(count):
+            if not take(f'{prefix}{i}'):
+                break
+    except (Exception, SystemExit) as error:
+        failure = error
+        raise
+    finally:
+        # Record all completed clones even when later preparation fails. This
+        # only tracks successful copies, not a crash-safe transaction.
+        if out:
+            try:
+                write_bot_uuids(world, history | {entry['uuid'] for entry in out.values()})
+            except RuntimeError as history_error:
+                if failure is None:
+                    raise
+                # Both causes must survive in str(error), including the history
+                # recovery advice used by command-line and benchmark callers.
+                raise RuntimeError(f'{failure}; {history_error}') from None
     return out
 
 
@@ -274,6 +445,11 @@ def main():
         raise SystemExit(f'{world} is inside the repository: player data is never committed. Use a copy outside it '
                          '(or under the ignored .local/).')
     target = (args.map or world.parent / 'bot-sources.json').resolve()
+    if (target.name.casefold() == BOT_UUID_HISTORY.casefold()
+            or target == (world / BOT_UUID_HISTORY).resolve()):
+        raise SystemExit(f'{target} is the reserved bot UUID history file, choose a different --map')
+    if target.name.casefold() == BOT_UUID_LOCK.casefold():
+        raise SystemExit(f'{target} is the reserved bot UUID preparation lock, choose a different --map')
     if in_repository(target):
         raise SystemExit(f'{target} is inside the repository: the map names real players')
     extras = []
@@ -283,11 +459,9 @@ def main():
             raise SystemExit(f'--extra {item}: use NAME=DIMENSION')
         extras.append((name, dim))
     try:
-        result = assign(world, args.count, args.prefix, extras)
+        result = _prepare(world, args.count, args.prefix, extras, target)
     except RuntimeError as e:
         raise SystemExit(str(e)) from None
-    target.write_text(json.dumps(result, indent=1) + '\n')
-    os.chmod(target, 0o600)
     per_dimension = {}
     for entry in result.values():
         per_dimension[entry['dim']] = per_dimension.get(entry['dim'], 0) + 1

@@ -2996,12 +2996,13 @@ impl MotionWorld<'_, '_, '_> {
         self.player.velocity = fall_flying_movement(v, self.player.pitch, self.player.yaw, gravity);
         let movement = self.player.velocity;
         self.move_self(gate, movement)?;
-        // LivingEntity.handleFallFlyingCollisions: the fall-damage sound plays
-        // on both sides (a glider's own travel is client-side, and the sound
-        // must reach its own ears, #8906), only the server hurts, and it
-        // compares the horizontal speed before `updateFallFlyingMovement`
-        // with the delta `Entity.move` leaves (the collided axes zeroed).
-        if self.player.collision.horizontal {
+        // LivingEntity.travelFallFlying only calls handleFallFlyingCollisions
+        // when `!this.level().isClientSide()`. On the server it compares the
+        // horizontal speed before `updateFallFlyingMovement` with the delta
+        // `Entity.move` leaves (the collided axes zeroed), plays
+        // `getFallDamageSound((int) dmg)` (which `Player.playSound` broadcasts
+        // excluding the glider), and deals `fly_into_wall` damage.
+        if !self.player.client_side && self.player.collision.horizontal {
             let v = self.player.velocity;
             let after_h = (v.x * v.x + v.z * v.z).sqrt();
             let dmg = fly_into_wall_damage(move_h, after_h);
@@ -3021,31 +3022,28 @@ impl MotionWorld<'_, '_, '_> {
                         volume: 1.0,
                         pitch: 1.0,
                     }));
-                // Only the server hurts; the sound is shared.
-                if !self.player.client_side {
-                    let id = self
-                        .resources
-                        .health
-                        .damage
-                        .id("minecraft:fly_into_wall")
-                        .ok_or("missing fly_into_wall damage type")?;
-                    let rules = self.scene.health_rules;
-                    self.player.hurt(
-                        &mut crate::health::DamageLevel::of(
-                            self.scene,
-                            self.assets.registry,
-                            self.tag_items,
-                            self.block_registries,
-                            self.damage_hooks,
-                        ),
-                        self.health,
-                        rules,
-                        id,
-                        dmg,
-                    )?;
-                    if self.player.server_copy {
-                        self.player.wall_hit_events = Some(first..self.player.events.len());
-                    }
+                let id = self
+                    .resources
+                    .health
+                    .damage
+                    .id("minecraft:fly_into_wall")
+                    .ok_or("missing fly_into_wall damage type")?;
+                let rules = self.scene.health_rules;
+                self.player.hurt(
+                    &mut crate::health::DamageLevel::of(
+                        self.scene,
+                        self.assets.registry,
+                        self.tag_items,
+                        self.block_registries,
+                        self.damage_hooks,
+                    ),
+                    self.health,
+                    rules,
+                    id,
+                    dmg,
+                )?;
+                if self.player.server_copy {
+                    self.player.wall_hit_events = Some(first..self.player.events.len());
                 }
             }
         }

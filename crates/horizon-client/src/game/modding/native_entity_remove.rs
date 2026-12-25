@@ -76,6 +76,9 @@ impl Game<'_> {
         }
         if let Target::General(id) = t {
             self.dismount_general_riders(id);
+            for stand in self.stands_riding(id) {
+                self.dismount_stand(stand, None, Some(f64::NEG_INFINITY));
+            }
         } else {
             self.dismount_removed_passengers(entity.id(), vehicle_y);
         }

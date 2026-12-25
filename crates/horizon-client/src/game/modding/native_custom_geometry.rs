@@ -78,7 +78,8 @@ impl Game<'_> {
         );
         let builtin = self.debug_entry("entity_hitboxes");
         if title {
-            return self.debug_gizmos(alpha as f32, camera, builtin);
+            let scratch = std::mem::take(&mut self.gizmo_scratch);
+            return self.debug_gizmos(alpha as f32, camera, builtin, scratch);
         }
         draw.set_model_cut(entities.len() as u32);
         // Seconds of game time, wrapping every hour (72,000 ticks) so f32 keeps sub-tick steps.
@@ -120,10 +121,12 @@ impl Game<'_> {
         }
         self.native_render_level_stage(*last, &view, draw);
         self.commit_model_instances(draw, DVec3::from(camera), entities);
+        let scratch = std::mem::take(&mut self.gizmo_scratch);
         let gizmos = self.debug_gizmos(
             alpha as f32,
             camera,
             builtin && !control.builtin_cancelled(),
+            scratch,
         );
         if let Some(mut hitboxes) = hitboxes {
             hitboxes.clear();

@@ -848,6 +848,9 @@ impl Game<'_> {
             self.dismount_removed_passengers(id, Some(y));
             return;
         }
+        for stand in self.stands_riding(id).into_iter().rev() {
+            self.dismount_stand(stand, None, None);
+        }
         for (_, rider, player) in self.seated_passengers(id).into_iter().rev() {
             if player {
                 continue;

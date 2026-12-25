@@ -93,15 +93,22 @@ impl Game<'_> {
                 || boat_passes
                 || cart_passes
                 || cushion_passes;
-            // An empty frame can pass on the main hand and accept the off-hand item.
-            if response.is_none() && frame_passes.is_none() && hand == Hand::Off && !passes {
+            // An empty frame can pass on the main hand and accept the off-hand item. So can any
+            // object while the main hand's item cools down.
+            if response.is_none()
+                && frame_passes.is_none()
+                && hand == Hand::Off
+                && !passes
+                && !self.with_hand(Hand::Main, |g| g.held_on_cooldown())
+            {
                 return false;
             }
             self.send_interact(&pick, hand_id(hand), sneaking);
             if let Some(done) = self.entity_interaction(hand, hit.id) {
                 return done;
             }
-            if passes {
+            // MultiPlayerGameMode.interact: an item on cooldown passes once the packet is sent.
+            if passes || self.with_hand(hand, |g| g.held_on_cooldown()) {
                 return false;
             }
             // Minecart.interact resets the passenger's easing baseline on
@@ -133,6 +140,10 @@ impl Game<'_> {
             self.send_interact(&pick, hand_id(hand), sneaking);
             if let Some(done) = self.entity_interaction(hand, id) {
                 return done;
+            }
+            // MultiPlayerGameMode.interact: as for the objects above.
+            if self.with_hand(hand, |g| g.held_on_cooldown()) {
+                return false;
             }
             // Player.interactOn: another player passes, and so does a mob
             // the held item means nothing to: the item is used instead.

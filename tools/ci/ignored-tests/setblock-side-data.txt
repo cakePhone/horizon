@@ -1,0 +1,3 @@
+horizon-client game::commands::setblock_side_data_tests::a_command_leaves_nothing_of_a_replaced_mod_block_entity lib daily resources
+horizon-client game::commands::setblock_side_data_tests::a_copper_chest_waxed_by_a_command_keeps_its_lock_and_name lib daily resources
+horizon-client game::commands::setblock_side_data_tests::a_cloned_mod_block_entity_brings_its_lock_and_components lib daily resources

@@ -3,9 +3,11 @@
 //! carry). Both read into one [`Pack`].
 use crate::manifest::{MANIFEST, Manifest};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     io::{Read, Seek, Write},
-    path::Path,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime},
 };
 
 /// A packaged pack's extension.
@@ -154,39 +156,108 @@ fn manifest_text(reader: impl Read) -> Result<String, String> {
     Ok(text)
 }
 
-fn parse_manifest(reader: impl Read) -> Result<Manifest, String> {
-    Manifest::parse(&manifest_text(reader)?)
+/// The file a pack's manifest is read from: its own in a folder, the package itself else.
+fn manifest_file(path: &Path) -> PathBuf {
+    if path.is_dir() {
+        path.join(MANIFEST)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+/// The text of the manifest of the pack at `path`, a folder or a `.hshader`.
+fn read_manifest_text(path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(manifest_file(path)).map_err(|e| e.to_string())?;
+    if path.is_dir() {
+        manifest_text(file)
+    } else {
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
+        manifest_text(zip.by_name(MANIFEST).map_err(|e| e.to_string())?)
+    }
+}
+
+/// A manifest parsed before, by the length and modification time its file had then.
+struct Parsed {
+    stamp: (u64, SystemTime),
+    /// Whether the file was old enough that a later edit has another modification time.
+    settled: bool,
+    manifest: Result<Arc<Manifest>, String>,
+    /// The `id` it declares, also where the manifest is refused.
+    id: Option<String>,
+}
+
+/// Every manifest [`Pack::cached_manifest`] parsed, by its pack's path.
+static PARSED: Mutex<Option<HashMap<PathBuf, Arc<Parsed>>>> = Mutex::new(None);
+
+/// The manifest of the pack at `path`, parsed again only when its file changed. A file that
+/// can't be read is no answer to keep: the next call tries it again.
+fn parsed(path: &Path) -> Result<Arc<Parsed>, String> {
+    let known = || PARSED.lock().unwrap_or_else(PoisonError::into_inner);
+    // Before the read: a file written meanwhile has another stamp at the next call.
+    let stamp = std::fs::metadata(manifest_file(path))
+        .and_then(|m| Ok((m.len(), m.modified()?)))
+        .map_err(|e| {
+            if let Some(known) = known().as_mut() {
+                known.remove(path);
+            }
+            e.to_string()
+        })?;
+    if let Some(kept) = known().as_ref().and_then(|known| known.get(path))
+        && kept.settled
+        && kept.stamp == stamp
+    {
+        return Ok(kept.clone());
+    }
+    let read_at = SystemTime::now();
+    let text = read_manifest_text(path)?;
+    let manifest = Manifest::parse(&text).map(Arc::new);
+    let id = match &manifest {
+        Ok(manifest) => Some(manifest.id.clone()),
+        Err(_) => declared_id(&text),
+    };
+    let parsed = Arc::new(Parsed {
+        stamp,
+        // The coarsest file systems count in steps of two seconds.
+        settled: read_at
+            .duration_since(stamp.1)
+            .is_ok_and(|age| age > Duration::from_secs(2)),
+        manifest,
+        id,
+    });
+    known()
+        .get_or_insert_default()
+        .insert(path.to_path_buf(), parsed.clone());
+    Ok(parsed)
+}
+
+/// The `id` a manifest's text declares, whether or not this build takes the manifest.
+fn declared_id(text: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Declared {
+        id: String,
+    }
+    let declared: Declared = toml::from_str(text).ok()?;
+    Some(declared.id)
 }
 
 impl Pack {
+    /// [`Pack::read_manifest`], kept until the length or the modification time of its file
+    /// changes: for callers that ask again and again, as the game does while it draws. Parsing
+    /// a large pack's takes milliseconds.
+    pub fn cached_manifest(path: &Path) -> Result<Arc<Manifest>, String> {
+        parsed(path)?.manifest.clone()
+    }
+
     /// Reads only the manifest, without loading or validating shader source.
     pub fn read_manifest(path: &Path) -> Result<Manifest, String> {
-        if path.is_dir() {
-            let file = std::fs::File::open(path.join(MANIFEST)).map_err(|e| e.to_string())?;
-            parse_manifest(file)
-        } else {
-            let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-            let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-            Self::read_zip_manifest(&mut zip)
-        }
+        Manifest::parse(&read_manifest_text(path)?)
     }
 
     /// The `id` the manifest at `path` declares, whether or not this build takes the manifest:
-    /// a pack for another API line still says which pack it is.
+    /// a pack for another API line still says which pack it is. Kept as
+    /// [`Pack::cached_manifest`]'s is.
     pub fn declared_id(path: &Path) -> Option<String> {
-        #[derive(serde::Deserialize)]
-        struct Declared {
-            id: String,
-        }
-        let text = if path.is_dir() {
-            manifest_text(std::fs::File::open(path.join(MANIFEST)).ok()?)
-        } else {
-            let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
-            manifest_text(zip.by_name(MANIFEST).ok()?)
-        }
-        .ok()?;
-        let declared: Declared = toml::from_str(&text).ok()?;
-        Some(declared.id)
+        parsed(path).ok()?.id.clone()
     }
 
     /// What the manifest of the `.hshader` at `path` declares, whether or not this build takes
@@ -221,7 +292,9 @@ impl Pack {
     pub fn read_zip_manifest<R: Read + Seek>(
         zip: &mut zip::ZipArchive<R>,
     ) -> Result<Manifest, String> {
-        parse_manifest(zip.by_name(MANIFEST).map_err(|e| e.to_string())?)
+        Manifest::parse(&manifest_text(
+            zip.by_name(MANIFEST).map_err(|e| e.to_string())?,
+        )?)
     }
 
     /// Reads `path`: a `.hshader` file, or a folder (its hidden files and

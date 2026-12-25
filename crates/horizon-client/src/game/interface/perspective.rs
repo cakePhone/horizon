@@ -781,7 +781,8 @@ impl Game<'_> {
             m.extra.avatar.cloak_o[1] -= 0.125;
         }
         m.extra.swing_right_arm = swing_right_arm;
-        m.extra.swing_stab = self.swing.current.is_some_and(|c| c.animation.kind == 2);
+        m.anim.swing_animation = self.swing.current.map(|c| c.animation).unwrap_or_default();
+        m.extra.swing_stab = m.anim.swing_animation.kind == 2;
         m.hurt_time = hurt;
     }
     /// `Entity.turn` for the player, by the mouse, a pad, the arrow keys or an

@@ -654,7 +654,7 @@ impl Game<'_> {
             .canceled_swing()
         {
             if swing {
-                self.swing_hand(Hand::Off, SwingAnimation::DEFAULT);
+                self.with_hand(Hand::Off, Game::swing_arm);
             }
             self.suppress_legacy_block();
             return;

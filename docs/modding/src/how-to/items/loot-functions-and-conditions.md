@@ -17,7 +17,7 @@ The context is an owned `LootContext`, including entity equipment and deferred e
 Conversion runs only after the subscription guard. Writeback validates the entire candidate before replacing
 the engine roll; an invalid candidate leaves the roll unchanged. Intermediate counts can be non-positive:
 these values are not occupied inventory stacks. A function that asks for a map's structure search (`map`/`exploration`) changes nothing there: the
-items engine has no level to search. In the items engine's context the `entity`, `damage`, `player` and
+items engine takes a search only from `minecraft:exploration_map`. In the items engine's context the `entity`, `damage`, `player` and
 `biome` fields are `None` and `luck` is 0; in the main loot engine's context the `tool` and `block` fields
 are `None`.
 

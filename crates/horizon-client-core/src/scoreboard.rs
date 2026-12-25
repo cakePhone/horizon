@@ -556,7 +556,14 @@ impl Team {
         self.apply_color(bracketed(inner))
     }
     /// `PlayerTeam.getFormattedName`: prefix, name and suffix in the team colour.
+    ///
+    /// Name tags ask this of every entity on a team every frame, and reading the prefix and the
+    /// suffix costs more than the rest of the tag, so the last answers are kept
+    /// ([`kept_names`]).
     pub fn formatted_name(&self, member: Text) -> Text {
+        kept_names::formatted(self, member)
+    }
+    fn format_name(&self, member: Text) -> Text {
         let mut t = Text::empty();
         t.push(comp_text(&self.prefix));
         t.push(member);
@@ -574,6 +581,140 @@ impl Team {
             c["color"] = Value::String(color.clone());
         }
         c
+    }
+}
+
+/// Team names formatted before. An answer is kept only when the prefix and the suffix are plain
+/// literal text, so it depends on nothing but what it is kept with: no language, key binding or
+/// other state that could change under it.
+mod kept_names {
+    use super::{Comp, Team, Text};
+    use serde_json::Value;
+    use std::cell::RefCell;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    const SLOTS: usize = 1024;
+    /// The size of a prefix, suffix and member kept together, at most (`fits`): the slots outlive
+    /// the team, outside what the scoreboard is charged for. A gradient of thirty letters fits.
+    const LARGEST: usize = 4096;
+    /// The size of the spans it draws, at most (`drawn_fits`).
+    const LARGEST_DRAWN: usize = 16 * 1024;
+
+    struct Kept {
+        prefix: Comp,
+        suffix: Comp,
+        color: Option<String>,
+        member: Text,
+        formatted: Text,
+    }
+
+    thread_local! {
+        static KEPT: RefCell<Vec<Option<Kept>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Takes the size of `c`'s tree off `left`: false once there is none left.
+    fn fits(c: &Value, left: &mut usize) -> bool {
+        let own = 32
+            + match c {
+                Value::String(s) => s.len(),
+                Value::Object(o) => o.keys().map(String::len).sum(),
+                _ => 0,
+            };
+        let Some(rest) = left.checked_sub(own) else {
+            return false;
+        };
+        *left = rest;
+        match c {
+            Value::Array(parts) => parts.iter().all(|part| fits(part, left)),
+            Value::Object(o) => o.values().all(|value| fits(value, left)),
+            _ => true,
+        }
+    }
+
+    /// [`fits`] for the spans `text` draws, their styles and hovers included: a short
+    /// translation can repeat its arguments into far more than its component's size.
+    fn drawn_fits(text: &Text, left: &mut usize) -> bool {
+        text.spans.iter().all(|span| {
+            let Some(rest) = left.checked_sub(
+                std::mem::size_of_val(span) + span.text.len() + span.style.owned_bytes(),
+            ) else {
+                return false;
+            };
+            *left = rest;
+            (span.style.hover.as_deref()).is_none_or(|hover| drawn_fits(hover, left))
+        })
+    }
+
+    /// Whether `c` draws the same whenever it is read.
+    fn literal(c: &Comp) -> bool {
+        match c {
+            Value::String(_) => true,
+            Value::Array(parts) => parts.iter().all(literal),
+            Value::Object(o) => o.iter().all(|(key, value)| match key.as_str() {
+                "extra" => literal(value),
+                "text" | "color" | "bold" | "italic" | "underlined" | "strikethrough"
+                | "obfuscated" | "shadow_color" | "insertion" | "font" => true,
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
+    fn slot(team: &Team, member: &Text) -> usize {
+        let mut hasher = DefaultHasher::new();
+        team.name.hash(&mut hasher);
+        for span in &member.spans {
+            span.text.hash(&mut hasher);
+        }
+        hasher.finish() as usize % SLOTS
+    }
+
+    impl Kept {
+        fn answers(&self, team: &Team, member: &Text) -> bool {
+            self.color == team.color
+                && self.prefix == team.prefix
+                && self.suffix == team.suffix
+                && self.member.same_tree(member)
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn keeps(team: &Team, member: &Text) -> bool {
+        KEPT.with_borrow(
+            |kept| matches!(kept.get(slot(team, member)), Some(Some(k)) if k.answers(team, member)),
+        )
+    }
+
+    pub(super) fn formatted(team: &Team, member: Text) -> Text {
+        let slot = slot(team, &member);
+        KEPT.with_borrow_mut(|kept| {
+            if let Some(Some(k)) = kept.get(slot)
+                && k.answers(team, &member)
+            {
+                return k.formatted.clone();
+            }
+            let formatted = team.format_name(member.clone());
+            let (mut left, mut drawn_left) = (LARGEST, LARGEST_DRAWN);
+            if fits(&team.prefix, &mut left)
+                && fits(&team.suffix, &mut left)
+                && fits(&member.component_view(), &mut left)
+                && drawn_fits(&formatted, &mut drawn_left)
+                && literal(&team.prefix)
+                && literal(&team.suffix)
+            {
+                if kept.is_empty() {
+                    kept.resize_with(SLOTS, || None);
+                }
+                kept[slot] = Some(Kept {
+                    prefix: team.prefix.clone(),
+                    suffix: team.suffix.clone(),
+                    color: team.color.clone(),
+                    member,
+                    formatted: formatted.clone(),
+                });
+            }
+            formatted
+        })
     }
 }
 
@@ -1742,6 +1883,88 @@ mod tests {
         // removeObjective keeps the holder, now without scores.
         assert_eq!(sb.tracked(), vec!["Steve".to_owned()]);
         assert!(sb.holder_scores("Steve").is_empty());
+    }
+
+    #[test]
+    fn a_kept_team_name_follows_the_team_and_the_member() {
+        let mut sb = Scoreboard::default();
+        let team = sb.add_team("kept");
+        team.prefix = literal("[A] ");
+        let shown = |team: &Team, name: &str| {
+            let text = team.formatted_name(Text::untrusted(name));
+            text.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(shown(team, "Steve"), "[A] Steve");
+        assert_eq!(shown(team, "Steve"), "[A] Steve");
+        assert_eq!(shown(team, "Alex"), "[A] Alex");
+        team.prefix = literal("[B] ");
+        assert_eq!(shown(team, "Steve"), "[B] Steve");
+        team.suffix = serde_json::json!({"text": "!"});
+        assert_eq!(shown(team, "Steve"), "[B] Steve!");
+        let plain = team.formatted_name(Text::untrusted("Steve"));
+        team.color = Some("red".into());
+        assert_ne!(team.formatted_name(Text::untrusted("Steve")), plain);
+    }
+
+    #[test]
+    fn a_kept_team_name_keeps_the_members_own_origin() {
+        let mut sb = Scoreboard::default();
+        let team = sb.add_team("origins");
+        team.prefix = literal("[A] ");
+        let origin = |member: Text| {
+            let text = team.formatted_name(member);
+            text.spans
+                .iter()
+                .find(|s| s.text == "Steve")
+                .unwrap()
+                .origin()
+        };
+        assert_eq!(origin(Text::legacy("Steve")), crate::text::Origin::Local);
+        assert_eq!(
+            origin(Text::untrusted("Steve")),
+            crate::text::Origin::Remote
+        );
+    }
+
+    #[test]
+    fn only_small_team_names_are_kept() {
+        let mut sb = Scoreboard::default();
+        let team = sb.add_team("large");
+        let member = || Text::untrusted("Steve");
+        team.prefix = literal("[A] ");
+        team.formatted_name(member());
+        assert!(kept_names::keeps(team, &member()));
+        // A gradient of twenty letters still is.
+        let letter = |i| serde_json::json!({"text": "g", "color": format!("#0000{i:02x}")});
+        team.prefix = (0..20).map(letter).collect();
+        team.formatted_name(member());
+        assert!(kept_names::keeps(team, &member()));
+        // A large prefix, and a large name under a small one.
+        team.prefix = literal(&"x".repeat(5000));
+        team.formatted_name(member());
+        assert!(!kept_names::keeps(team, &member()));
+        team.prefix = literal("[A] ");
+        let long = Text::untrusted("y".repeat(5000));
+        team.formatted_name(long.clone());
+        assert!(!kept_names::keeps(team, &long));
+        // Small components that draw far more than their size: long text, and one letter with a
+        // long style, a hundred times over.
+        let long = serde_json::json!("z".repeat(600));
+        let styled = serde_json::json!({"text": "z", "insertion": "i".repeat(2500)});
+        for part in [long, styled] {
+            let wide = comp_text(&serde_json::json!({
+                "translate": "plugin.no.such.key",
+                "fallback": "%1$s".repeat(100),
+                "with": [part],
+            }));
+            let drawn: usize = wide.spans.iter().map(|s| s.text.len()).sum();
+            assert!(drawn >= 100);
+            team.formatted_name(wide.clone());
+            assert!(!kept_names::keeps(team, &wide));
+        }
     }
 
     #[test]

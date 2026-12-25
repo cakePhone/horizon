@@ -188,7 +188,8 @@ fn step(key: &str) -> Option<Step> {
             &[("world", "Survival 1"), ("path", "backups/Survival 1.zip")],
         )),
         "plan" => Step::Plan(nm::Plan::Prebuilt, nm::Profile::Optimized),
-        "mods" => Step::PrebuiltMods,
+        "mods" => Step::PrebuiltMods(None),
+        "mods-units" => Step::PrebuiltMods(Some((12, 43))),
         "mod" => Step::Mod {
             id: "fast-ore".into(),
             done: 2,

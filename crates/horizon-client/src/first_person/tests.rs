@@ -254,6 +254,24 @@ fn haste_shortens_and_fatigue_lengthens_swings() {
     assert_eq!(swing_duration(d, None, None), 6);
     assert_eq!(swing_duration(d, Some(1), Some(0)), 4);
     assert_eq!(swing_duration(d, None, Some(2)), 12);
+    // A stack may ask for any duration, and Java's sum wraps.
+    let long = SwingAnimation {
+        duration: i32::MAX,
+        ..d
+    };
+    assert_eq!(swing_duration(long, None, Some(0)), i32::MIN + 1);
+}
+
+/// `/give` keeps the 17.5 that a player types for `interact_animation`, and Codec.INT reads it.
+#[test]
+fn a_stacks_swing_duration_is_any_number() {
+    use horizon_core::nbt::Tag;
+    let own = "minecraft:interact_animation";
+    let mut stack = ItemStack::new("minecraft:stick", 1);
+    let long = Tag::compound([("duration", Tag::Double(17.5f64.to_bits()))]);
+    stack.data_mut().set_other(own, Some(long));
+    let animation = SwingAnimation::of(&ItemModels::default(), &stack, own);
+    assert_eq!((animation.kind, animation.duration), (1, 17));
 }
 
 #[test]

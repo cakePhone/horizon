@@ -90,7 +90,7 @@ pub trait RecipesHost {
 pub trait RecipesClientHost {
     /// Side: client.
     /// Shows the panel beside container screens with these items (at most
-    /// 8192), as the game's own slots in pages, with a search box; the
+    /// 65536), as the game's own slots in pages, with a search box; the
     /// player's clicks, searches and keys over items come back as
     /// `panel_event`. The panel is the last mod's to show one; empty
     /// items and no recipe page take yours away.
@@ -177,7 +177,7 @@ pub trait RecipesClientHost {
     /// with a row of `tabs` between them (each an icon; `tab` is the
     /// selected one). The game lays each one out (`RecipeView`) with its own
     /// slots, arrow, flame, fluid wells and action button, and pages them to
-    /// the panel's height. At most 256 recipes and 64 tabs; no recipes shows
+    /// the panel's height. At most 4096 recipes and 64 tabs; no recipes shows
     /// the items again. The same title and tab again keep the page the player
     /// turned to. The player's clicks on a slot, an action button, the back
     /// button, a tab and the page arrows come back as `panel_event`

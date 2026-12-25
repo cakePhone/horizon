@@ -7,6 +7,7 @@ use super::native_entity_refs::tests::with_game;
 use horizon_client::chunk::Chunk;
 use horizon_client::mobs::Mob;
 use horizon_client::nether_portal::ENTITY_DELAY;
+use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::geometry::Vec3;
 use std::sync::Arc;
 
@@ -74,5 +75,51 @@ fn mobs_past_the_simulation_distance_neither_enter_portals_nor_cool_down() {
         );
         assert_eq!(state(3).map(|s| s.cooldown), Some(ENTITY_DELAY - 3));
         assert_eq!(state(4).map(|s| s.cooldown), Some(ENTITY_DELAY));
+    });
+}
+
+/// A projectile handles its portal at the end of its own tick, so one whose flight ends past the
+/// chunks that tick has left all the same.
+#[test]
+#[ignore = "daily"]
+fn a_projectile_leaves_by_a_portal_in_the_last_ticking_chunk() {
+    with_game(|game| {
+        // A lone traveller leaves by its handle, which needs the world's epoch.
+        game.native_lifecycle_open_started();
+        for cx in [0, 1] {
+            game.world
+                .chunks
+                .insert((cx, 0), Arc::new(Chunk::empty(cx, 0)));
+        }
+        let registry = game.pack.assets.registry;
+        let portal = registry.default_state("minecraft:nether_portal").unwrap();
+        game.world.set(15, 64, 8, portal).unwrap();
+        game.tickets.update(Some(crate::ticket_levels::Sources {
+            forced: vec![(0, 0)],
+            ..Default::default()
+        }));
+        let ticking = game.entity_ticking_area();
+        assert!(ticking(14, 8) && !ticking(17, 8));
+
+        let (from, velocity) = (Vec3::new(14.5, 64.5, 8.5), Vec3::new(3.0, 0.0, 0.0));
+        let arrow = ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None,
+        };
+        for kind in [arrow, ProjectileKind::Snowball] {
+            game.next_entity += 1;
+            let mut p = Projectile::new(kind, from, None);
+            (p.id, p.velocity) = (game.next_entity, velocity);
+            game.creatures.projectiles.push(p);
+        }
+        game.next_entity += 1;
+        let mut trident = super::trident::ThrownTrident::remote(game.next_entity, from, 0.0, 0.0);
+        trident.velocity = velocity;
+        game.tridents.push(trident);
+        game.tick_tridents();
+        game.tick_projectiles_now().unwrap();
+        game.find_entity_portals();
+        assert!(game.tridents.is_empty() && game.creatures.projectiles.is_empty());
     });
 }

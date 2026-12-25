@@ -1339,6 +1339,25 @@ impl Game<'_> {
             .get(&id)
             .map_or(TrackedKind::Other, |t| tracked_kind(&t.kind))
     }
+    /// The position in `mobs` of the mob or player a packet names. An entity tracked as a type
+    /// `spawn_entity` gives no `Mob` (an item, arrow, boat or minecart) answers `None` from its
+    /// type: `mob_index` keeps no slot for it, so asking there walks every mob.
+    pub(super) fn remote_mob_slot(&mut self, id: i32) -> Option<usize> {
+        if let Some(i) = self.mob_index.cached(&self.mobs, id as u32) {
+            return Some(i);
+        }
+        let mobless = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.entities.get(&id))
+            .is_some_and(|t| {
+                t.kind != "minecraft:player" && !self.res.mob_types().contains_key(&t.kind)
+            });
+        if mobless {
+            return None;
+        }
+        self.mob_index.find(&self.mobs, id as u32)
+    }
     pub(super) fn client_attachment_entity_exists(&self, holder: Holder) -> bool {
         self.client_attachment_entity_exists_body(holder)
     }
@@ -2910,6 +2929,8 @@ mod level_sound_tests;
 mod attachment_query_tests;
 #[cfg(test)]
 mod border_use_tests;
+#[cfg(test)]
+mod cooldown_use_tests;
 #[cfg(test)]
 mod item_menu_screen_tests;
 #[cfg(test)]

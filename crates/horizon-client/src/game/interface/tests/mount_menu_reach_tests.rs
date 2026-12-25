@@ -265,3 +265,22 @@ fn a_bundle_takes_a_mount_menu_click_before_the_plain_pickup() {
         "the bundle is empty after"
     );
 }
+
+/// `/item` takes the chest off under the open menu: a shift-click before the
+/// tick that closes it leaves the stack with the player.
+#[test]
+#[ignore = "daily"]
+fn a_menu_whose_chest_was_removed_takes_no_item() {
+    use crate::game::commands::items::Slot;
+    let mut resources = None;
+    let mut game = game_with_open_donkey(0.0, &mut resources);
+    let diamonds = ItemStack::new("minecraft:diamond", 5);
+    game.inventory[0] = Some(diamonds.clone());
+    assert!(game.slot_set(&Slot::MountChest(DONKEY), None));
+    game.mount_click_slot(0, false, true);
+    assert_eq!(game.inventory[0], Some(diamonds.clone()));
+    game.tick_mount_menu();
+    assert_eq!(game.mount_menu.opened_mob(), None, "the tick closes it");
+    assert_eq!(game.inventory[0], Some(diamonds));
+    assert!(game.mobs[0].extra.items.iter().all(Option::is_none));
+}

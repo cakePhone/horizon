@@ -35,6 +35,9 @@ fn dl(v: &Value) -> f64 {
 struct Stack {
     item: String,
     count: i32,
+    /// The case's stack as it stands: a third element that is a map gives it
+    /// components of its own.
+    spec: Value,
     /// The stack carries `minecraft:piercing_weapon`: scripted by the case's
     /// optional third element ("piercing" on, "-piercing" off), else the
     /// item default (a spear's).
@@ -68,6 +71,10 @@ struct Probe<'a> {
     swing: SwingState,
     events: Vec<String>,
     heights: HandHeights,
+}
+/// An event with the type and the duration of its swing.
+fn described(event: &str, animation: SwingAnimation) -> String {
+    format!("{event} {} {}", animation.kind, animation.duration)
 }
 fn hand_name(hand: Hand) -> &'static str {
     match hand {
@@ -104,6 +111,7 @@ impl Probe<'_> {
                 _ => item.ends_with("_spear"),
             },
             item: item.into(),
+            spec: v.clone(),
             count: v[1].as_i64().unwrap() as i32,
         });
         self.stacks.len() - 1
@@ -114,6 +122,25 @@ impl Probe<'_> {
     fn attack_speed(&self) -> f64 {
         let item = self.stack(Hand::Main).effective().0;
         self.table("attack_speed").get(item).map_or(4.0, dl)
+    }
+    /// How the arm swings with the stack in `hand`: its own `component` goes
+    /// before its item's.
+    fn swing_animation(&self, hand: Hand, component: &str) -> SwingAnimation {
+        let stack = self.stack(hand);
+        if stack.empty() {
+            return SwingAnimation::DEFAULT;
+        }
+        let mut models = ItemModels::default();
+        if let Some(default) = self.table(component).get(&stack.item) {
+            std::sync::Arc::make_mut(&mut models.prototypes)
+                .insert(stack.item.clone(), json!({(component): default}));
+        }
+        let mut own = ItemStack::new(&stack.item, 1);
+        let patch = stack.spec.get(2).and_then(Value::as_object);
+        for (id, value) in patch.into_iter().flatten() {
+            own.data_mut().set_other(id, json_to_tag(value).ok());
+        }
+        SwingAnimation::of(&models, &own, component)
     }
     fn scripted(&mut self, kind: &str, hand: Hand) -> UseResult {
         let name = self.step["uses"][kind].as_str().unwrap().to_string();
@@ -185,22 +212,15 @@ impl HandWorld for Probe<'_> {
         stack.piercing && !stack.empty()
     }
     fn attack_animation(&mut self) -> SwingAnimation {
-        let item = self.stack(Hand::Main).effective().0.to_string();
-        match self.table("attack_animation").get(item) {
-            Some(a) => SwingAnimation {
-                kind: a[0].as_u64().unwrap() as u8,
-                duration: a[1].as_i64().unwrap() as i32,
-            },
-            None => SwingAnimation::DEFAULT,
-        }
+        self.swing_animation(Hand::Main, "minecraft:attack_animation")
     }
-    fn interact_animation(&mut self, _: Hand) -> SwingAnimation {
-        SwingAnimation::DEFAULT
+    fn interact_animation(&mut self, hand: Hand) -> SwingAnimation {
+        self.swing_animation(hand, "minecraft:interact_animation")
     }
     fn piercing_attack(&mut self, animation: SwingAnimation) {
         // Reached only through ResetWorld, which adds the swing and the
         // ticker reset piercingAttack's client effects have.
-        self.events.push(format!("piercing {}", animation.duration));
+        self.events.push(described("piercing", animation));
     }
     fn attack_entity(&mut self) -> bool {
         self.events.push("attack".into());
@@ -275,11 +295,8 @@ impl HandWorld for Probe<'_> {
             self.case["fatigue"].as_i64().map(|a| a as i32),
         );
         let started = self.swing.start_if_able(hand, animation, duration);
-        self.events.push(format!(
-            "swing {} {} {started}",
-            hand_name(hand),
-            animation.duration
-        ));
+        let swing = described(&format!("swing {}", hand_name(hand)), animation);
+        self.events.push(format!("{swing} {started}"));
     }
     fn reset_attack_strength(&mut self) {
         unreachable!("ResetWorld resets the tickers")
@@ -322,6 +339,7 @@ fn run(case: &Value, out: &mut impl Write) -> Result<()> {
         creative: case["creative"].as_bool().unwrap(),
         stacks: vec![Stack {
             item: "minecraft:air".into(),
+            spec: Value::Null,
             count: 0,
             piercing: false,
             charge: 0.0,
@@ -513,9 +531,7 @@ impl HandWorld for ResetWorld<'_, '_> {
     /// swing, and `onAttack`'s ticker reset (the packet, sound and lunge are
     /// absorbed, as in the oracle).
     fn piercing_attack(&mut self, animation: SwingAnimation) {
-        self.probe
-            .events
-            .push(format!("piercing {}", animation.duration));
+        self.probe.events.push(described("piercing", animation));
         self.probe.swing(Hand::Main, animation);
         self.strength.reset_attack();
     }

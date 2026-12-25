@@ -91,6 +91,8 @@ pub struct Seen {
     pub sleeping: bool,
     /// A cold strider (`Strider.isSuffocating`).
     pub cold_strider: bool,
+    /// `Ravager.hasLineOfSight`: a stunned or roaring ravager sees nobody.
+    pub blind: bool,
     /// `MobCategory` (`monster`, `creature`, ...).
     pub category: &'static str,
     /// A villager's `POTENTIAL_JOB_SITE` and `MEETING_POINT`.

@@ -187,7 +187,7 @@ pub fn resolve(dir: &Path, picked: &str) -> (String, PathBuf) {
     let native: Vec<_> = files
         .iter()
         .filter_map(|file| {
-            let manifest = horizon_shader_api::Pack::read_manifest(&dir.join(file)).ok()?;
+            let manifest = horizon_shader_api::Pack::cached_manifest(&dir.join(file)).ok()?;
             Some((file, manifest))
         })
         .collect();

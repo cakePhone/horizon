@@ -1,3 +1,6 @@
+#[path = "../tests/support/game_program.rs"]
+pub(crate) mod game_program;
+
 /// Fail before capability-dependent fixtures silently choose the legacy launch path.
 pub(crate) fn assert_holder_capability() {
     horizon_platform::mod_package::holder::retain_capability();

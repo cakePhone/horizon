@@ -9,7 +9,8 @@ impl Game<'_> {
     /// `LivingEntity.hasLineOfSight(Entity)`: whether nothing that collides
     /// (`ClipContext.Block.COLLIDER`, fluids ignored) lies between the
     /// living entity's eyes and `target`'s eye height, within 128 blocks.
-    /// False for a target in another level. None for a stale or unavailable
+    /// False for a target in another level, and for a stunned or roaring
+    /// ravager (`Ravager.hasLineOfSight`). None for a stale or unavailable
     /// living entity or target, one outside the level in place, or on a
     /// client.
     pub(super) fn living_has_line_of_sight(
@@ -28,6 +29,14 @@ impl Game<'_> {
         let feet = self.entity_position(living.entity())?;
         let from = self.entity_eye_position(living.entity())?;
         let to = self.entity_eye_position(target)?;
+        if let Target::Mob(id) = viewer
+            && self
+                .mobs
+                .iter()
+                .any(|m| m.id == id && !m.removed && horizon_client::mobs::ravager::blind(m))
+        {
+            return Some(false);
+        }
         let w = self.mob_world_base(&[]);
         Some(w.line_of_sight_for(
             Some(feet[1]),

@@ -83,7 +83,7 @@ use {
         chunk_status::ChunkStatus,
         compression::Compression,
         heightmap::{Heightmap, HeightmapChunk, HeightmapState, HeightmapType},
-        region::{ChunkRecord, RegionFile},
+        region::{ChunkRecord, HeldChunks, RegionFile},
         registry::{BlockRegistry, BlockStateId},
         worldgen::terrain::TerrainBlockStates,
     },
@@ -2881,11 +2881,18 @@ type RegionCache = Mutex<RegionFiles>;
 /// open. Each holds a file descriptor: kept for every region ever visited,
 /// a server whose players travel runs out of them (`Too many open files`).
 const MAX_OPEN_REGIONS: usize = 256;
+/// A region's open file, `None` for one known to be missing, when it was last
+/// asked for, and the chunks the file holds.
+type CachedRegion = (Option<Arc<Mutex<RegionFile>>>, u64, Arc<HeldChunks>);
 /// A folder's region files, and the ones known to be missing, by region,
 /// with when each was last asked for.
 #[derive(Default)]
 struct RegionFiles {
-    regions: HashMap<(i32, i32), (Option<Arc<Mutex<RegionFile>>>, u64)>,
+    regions: HashMap<(i32, i32), CachedRegion>,
+    /// Held while a file is opened or created and put in `regions`, so that
+    /// there is one handle a file while the cache itself is not locked. Taken
+    /// before the cache's lock, never under it or a region's.
+    opening: Arc<Mutex<()>>,
     clock: u64,
     /// Each region's write stamp (`far_regions::writing`).
     written: HashMap<(i32, i32), u64>,
@@ -2901,7 +2908,32 @@ impl RegionFiles {
     /// The open region files.
     #[cfg(test)]
     fn open(&self) -> usize {
-        self.regions.values().filter(|(r, _)| r.is_some()).count()
+        self.regions.values().filter(|(r, ..)| r.is_some()).count()
+    }
+    /// The region as cached, `None` when its file must be opened first: it was
+    /// not asked for yet, or is missing and `create` makes it.
+    fn find(&mut self, key: (i32, i32), create: bool) -> Option<Option<Arc<Mutex<RegionFile>>>> {
+        self.clock += 1;
+        let (cached, used, _) = self.regions.get_mut(&key)?;
+        if cached.is_none() && create {
+            return None;
+        }
+        *used = self.clock;
+        Some(cached.clone())
+    }
+    /// Whether the region is in the cache and has no place for `chunk`: known
+    /// without its file, which the writer keeps locked while it syncs a batch.
+    /// A record being written is in `SaveDir::pending` until the region holds
+    /// it. A file a panic left locked is not trusted, so its error is reported.
+    fn lacks(&mut self, chunk: ChunkPos) -> bool {
+        let region = chunk.region();
+        self.clock += 1;
+        let Some((file, used, held)) = self.regions.get_mut(&(region.x, region.z)) else {
+            return false;
+        };
+        *used = self.clock;
+        file.as_ref()
+            .is_none_or(|file| !file.is_poisoned() && !held.holds(chunk))
     }
     /// Close the least recently used regions until there is room for one
     /// more, as `RegionFileStorage.getRegionFile` does. A region a reader or
@@ -2915,13 +2947,13 @@ impl RegionFiles {
             let oldest = self
                 .regions
                 .iter()
-                .filter(|(_, (r, _))| {
+                .filter(|(_, (r, ..))| {
                     r.as_ref().is_none_or(|r| {
                         Arc::strong_count(r) == 1
                             && r.try_lock().is_ok_and(|r| !r.has_staged_changes())
                     })
                 })
-                .min_by_key(|(_, (_, used))| *used)
+                .min_by_key(|(_, (_, used, _))| *used)
                 .map(|(key, _)| *key);
             let Some(key) = oldest else {
                 return;
@@ -2940,16 +2972,24 @@ fn cached_region(
     path: &Path,
     create: bool,
 ) -> Result<Option<Arc<Mutex<RegionFile>>>> {
-    let mut cache = cache.lock().map_err(|_| "region cache poisoned")?;
-    cache.clock += 1;
-    let now = cache.clock;
-    if let Some((cached, used)) = cache.regions.get_mut(&key)
-        && (cached.is_some() || !create)
+    let lock = || cache.lock().map_err(|_| "region cache poisoned");
+    let opening = {
+        let mut cache = lock()?;
+        if let Some(cached) = cache.find(key, create) {
+            return Ok(cached);
+        }
+        Arc::clone(&cache.opening)
+    };
+    // The disk is not waited for under the cache's lock: other regions, and
+    // this one while it is still known to be missing, are answered meanwhile.
+    let _opening = opening.lock().map_err(|_| "region cache poisoned")?;
     {
-        *used = now;
-        return Ok(cached.clone());
+        let mut cache = lock()?;
+        if let Some(cached) = cache.find(key, create) {
+            return Ok(cached);
+        }
+        cache.make_room();
     }
-    cache.make_room();
     // `open_writable` makes the missing folders, and the region's first
     // sync makes their names durable with the file's.
     // A file this process can't write (a read-only world) is still read.
@@ -2959,12 +2999,18 @@ fn cached_region(
         }
         other => other,
     };
-    let region = match region {
-        Ok(r) => Some(Arc::new(Mutex::new(r))),
-        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => None,
+    let (region, held) = match region {
+        Ok(r) => {
+            let held = r.held_chunks();
+            (Some(Arc::new(Mutex::new(r))), held)
+        }
+        Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => (None, Arc::default()),
         Err(e) => return Err(e.into()),
     };
-    cache.regions.insert(key, (region.clone(), now));
+    let mut cache = lock()?;
+    cache.clock += 1;
+    let now = cache.clock;
+    cache.regions.insert(key, (region.clone(), now, held));
     Ok(region)
 }
 /// Write `records` into the region files of `folder` in place, as vanilla's
@@ -3650,14 +3696,20 @@ fn read_region_record(
     if let Some(backend) = backend {
         return backend.read_tag(folder, x, z);
     }
+    let chunk = ChunkPos::new(x, z);
+    if cache
+        .lock()
+        .map_err(|_| "region cache poisoned")?
+        .lacks(chunk)
+    {
+        return Ok(None);
+    }
     let key = (x >> 5, z >> 5);
     let path = region_path(root, folder, key.0, key.1);
     let Some(region) = cached_region(cache, key, &path, false)? else {
         return Ok(None);
     };
-    read_anvil_record(&region, ChunkPos::new(x, z), |record| {
-        record.nbt(Limits::saved())
-    })
+    read_anvil_record(&region, chunk, |record| record.nbt(Limits::saved()))
 }
 
 fn read_anvil_record(

@@ -6,7 +6,24 @@ use horizon_core::jmath::Floor;
 use horizon_core::position::BlockPos;
 
 impl Mob {
-    /// `LivingEntity.onClimbable` (`Spider.onClimbable`: the climbing flag):
+    /// What the type's own `onClimbable` answers, whatever block it stands in: a spider's climbing
+    /// flag, and a plain false for `AbstractHorse` (no horse, donkey, mule, undead horse, llama,
+    /// trader llama, camel or camel husk), `Ghast`, `HappyGhast` and `Phantom`. None for a type
+    /// that goes by the block, as `LivingEntity.onClimbable` does.
+    pub fn climbs_by_type(&self) -> Option<bool> {
+        if self.kind.flags.climber {
+            return Some(self.climbing);
+        }
+        (crate::mobs::equine::is_equine(self.species())
+            || matches!(
+                self.species(),
+                crate::mobs::Species::Ghast
+                    | crate::mobs::Species::Phantom
+                    | crate::mobs::Species::HappyGhast
+            ))
+        .then_some(false)
+    }
+    /// `LivingEntity.onClimbable` (the types that answer for themselves: [`Self::climbs_by_type`]):
     /// the block it stands in is `#minecraft:climbable` (vines, ladders,
     /// scaffolding...) or its mod parts' `is_ladder` says it is, or it is an open trapdoor over
     /// a ladder facing the same way, as the parts of the block below may decide
@@ -14,23 +31,8 @@ impl Mob {
     /// `#minecraft:can_glide_through` block (vines) is not on it: that test
     /// comes first.
     pub fn on_climbable(&self, w: &MobWorld) -> bool {
-        if self.kind.flags.climber {
-            return self.climbing;
-        }
-        // `AbstractHorse.onClimbable`, `Ghast.onClimbable`, `Phantom.onClimbable`
-        // and `HappyGhast.onClimbable` are a plain false: no horse, donkey,
-        // mule, undead horse, llama, trader llama, camel or camel husk (nor
-        // those flying monsters) is ever on a climbable block, whatever it
-        // stands in.
-        if crate::mobs::equine::is_equine(self.species())
-            || matches!(
-                self.species(),
-                crate::mobs::Species::Ghast
-                    | crate::mobs::Species::Phantom
-                    | crate::mobs::Species::HappyGhast
-            )
-        {
-            return false;
+        if let Some(climbs) = self.climbs_by_type() {
+            return climbs;
         }
         let (x, y, z) = (
             self.position.x.floor_i32(),

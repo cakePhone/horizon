@@ -1,0 +1,2 @@
+# A saddle or armour put on by hand or in the menu uses prepared mob and item data.
+horizon-client game::creatures::entity_sound_source_tests::gear_a_player_puts_on_a_mob_is_saved_as_a_guaranteed_drop lib daily resources

@@ -1,0 +1,3 @@
+ids = ["hook:nausea_distortion_pre", "type:NauseaDistortionPreEvent", "type:NauseaDistortion"]
+why = "Adds a client hook asked about Nausea's view spin and green swirl each frame (#28544), so a mod can fade or cancel either without changing the player's Distortion Effects option or the status effect. The portal's spin is not part of it."
+migrate = "Additive. Register nausea_distortion_pre(part, strength, canceled) and lower strength or cancel. With no listener nothing changes."

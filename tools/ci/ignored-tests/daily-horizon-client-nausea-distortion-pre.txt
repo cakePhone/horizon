@@ -1,0 +1,2 @@
+# The nausea_distortion_pre hook test boots a client Game with prepared resources.
+horizon-client game::native_hooks::nausea_distortion_pre::tests::a_mod_fades_and_cancels_nausea_distortion lib daily resources

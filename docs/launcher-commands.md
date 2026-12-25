@@ -74,6 +74,8 @@ Install a game program you have, such as a horizon-client built on your fork's A
 The program must match this computer's executable format and carry the exact `horizon-game-executable;`
 identity signature embedded by ordinary and launcher-generated games. It carries no mod API level or build id,
 and is not a signature of authenticity. Unmarked programs are refused.
+Linux imports must be 64-bit little-endian ELF builds for the launcher's architecture (x86_64 or aarch64);
+optional emulation of a different architecture is not detected.
 
 MCP: none: the player's switch.
 

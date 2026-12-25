@@ -722,6 +722,38 @@ impl Game<'_> {
         }
         true
     }
+    /// `AbstractArrow.stepMoveAndHit`'s `handlePortal`, once `t` has flown from `from` to `to`:
+    /// None when a portal takes it out of the level, else the trident, to go on with what it hit.
+    fn trident_past_portals(
+        &mut self,
+        index: usize,
+        mut t: ThrownTrident,
+        from: Vec3,
+        to: Vec3,
+    ) -> Option<ThrownTrident> {
+        let mut sections = std::mem::take(&mut self.portals.sections);
+        let way = (self.remote.is_none() && self.level_may_hold_portal(&mut sections))
+            .then(|| self.portal_in_flight(&t, from, to, None, &mut sections))
+            .flatten();
+        self.portals.sections = sections;
+        let Some(way) = way else {
+            return Some(t);
+        };
+        // The mods see it in the level, where it flew to.
+        let (id, velocity) = (t.id, t.velocity);
+        t.position = to;
+        self.tridents.insert(index.min(self.tridents.len()), t);
+        self.entity_section_step(id, from.components(), to.components());
+        if self.may_leave_by(id, way) || self.persist.removals.contains(&Target::Trident(id)) {
+            return None;
+        }
+        // A mod keeps it here. One it also moved or turned is done for this tick.
+        let index = (self.tridents.iter())
+            .position(|t| t.id == id && (t.position, t.velocity) == (to, velocity))?;
+        let mut t = self.tridents.remove(index);
+        t.position = from;
+        Some(t)
+    }
     /// `Entity.applyEffectsFromBlocks`: apply movement effects before impact callbacks run.
     fn trident_block_effects(
         &mut self,
@@ -1188,9 +1220,19 @@ impl Game<'_> {
                     );
                     (id, at)
                 });
+                let thrower = owner.map(|_| Who::Player).or(owner_who);
+                let to = hit_at.map_or(stop, |(_, at)| at);
+                self.trident_block_effects(&mut t, thrower, from, to);
+                // A portal on the way comes before what the trident hit, and before this tick's
+                // drag and gravity.
+                let Some(here) = self.trident_past_portals(i, t, from, to) else {
+                    if !self.persist.removals.contains(&Target::Trident(id)) {
+                        self.native_tick_post_one(&round, id, "minecraft:trident");
+                    }
+                    continue;
+                };
+                t = here;
                 let canceled_mob = if let Some((id, at)) = hit_at {
-                    let thrower = owner.map(|_| Who::Player).or(owner_who);
-                    self.trident_block_effects(&mut t, thrower, from, at);
                     let Some((back, canceled)) =
                         self.native_trident_impact(i, t, Some(id), [0; 3], [0; 3], at)
                     else {
@@ -1501,9 +1543,6 @@ impl Game<'_> {
                     // leave the world border on it instead), then
                     // `AbstractArrow.onHitBlock` on a hit. Block effects
                     // reach the clip location before onHitBlock backs off.
-                    let fire_to = border.map_or(end, |b| b.at);
-                    let thrower = owner.map(|_| Who::Player).or(owner_who);
-                    self.trident_block_effects(&mut t, thrower, from, fire_to);
                     // `hitTargetOrDeflectSelf` on the border: REVERSE at 0.2,
                     // no `onHit`, so no impact hook, sound or sticking.
                     let clip = if let Some(stop) = border {

@@ -1661,6 +1661,34 @@ impl WirePatch {
         }
         Ok((added, read_removed(&mut r, negative)?))
     }
+
+    /// Whether [`Self::decode`] of `patch` could add or remove one of `kinds`, read from the
+    /// component ids alone. A caller that wants a component or two asks this first: decoding
+    /// parses and allocates every value in the patch. A patch whose ids can't be read answers
+    /// true, so decoding it decides.
+    pub fn mentions(patch: &[u8], kinds: &[i32]) -> bool {
+        fn scan(patch: &[u8], kinds: &[i32]) -> Result<bool> {
+            let wanted =
+                |raw| ids::dropped_component(raw).is_none() && kinds.contains(&ids::component(raw));
+            let mut r = Reader::new(patch);
+            let positive = r.count(65536)?;
+            let negative = r.count(65536)?;
+            for _ in 0..positive {
+                if wanted(r.varint()?) {
+                    return Ok(true);
+                }
+                let len = r.count(r.remaining())?;
+                r.bytes(len)?;
+            }
+            for _ in 0..negative {
+                if wanted(r.varint()?) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        scan(patch, kinds).unwrap_or(true)
+    }
 }
 impl PartialEq for WirePatch {
     fn eq(&self, _: &Self) -> bool {
@@ -3536,6 +3564,29 @@ mod tests {
         assert!(WirePatch::adds(&w.data, component::CAN_BREAK));
         assert!(!WirePatch::adds(&w.data, component::ENCHANTMENTS));
         assert!(!WirePatch::adds(&[], component::CAN_BREAK));
+    }
+
+    #[test]
+    fn a_wire_patch_mentions_what_decoding_it_would_change() {
+        let mut w = Writer::new();
+        w.varint(1);
+        w.varint(1);
+        w.varint(component::DAMAGE);
+        w.byte_array(&[3]);
+        w.varint(component::EQUIPPABLE);
+        let (added, removed) = WirePatch::decode(&w.data).unwrap();
+        assert_eq!(
+            (added[0].0, removed[0]),
+            (component::DAMAGE, component::EQUIPPABLE)
+        );
+        assert!(WirePatch::mentions(&w.data, &[component::DAMAGE]));
+        assert!(WirePatch::mentions(
+            &w.data,
+            &[component::GLIDER, component::EQUIPPABLE]
+        ));
+        assert!(!WirePatch::mentions(&w.data, &[component::GLIDER]));
+        // A patch that can't be read is left to `decode`.
+        assert!(WirePatch::mentions(&[], &[component::GLIDER]));
     }
 
     #[test]

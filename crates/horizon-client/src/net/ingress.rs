@@ -166,14 +166,6 @@ impl<T> Consumer<T> {
     /// Only values already published at the beginning of this turn. New replies
     /// append behind these values and cannot feed back into the same actor turn.
     pub fn take_turn(&self) -> Vec<OwnedReceipt<T>> {
-        let count = self.stats().queued_items;
-        let mut taken = Vec::with_capacity(count);
-        for _ in 0..count {
-            match self.try_recv_owned() {
-                Ok(item) => taken.push(item),
-                Err(_) => break,
-            }
-        }
-        taken
+        self.receiver.try_recv_queued_owned()
     }
 }

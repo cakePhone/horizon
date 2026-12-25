@@ -165,6 +165,7 @@ pub fn main() -> Result<()> {
             if visible {
                 let up = |id: u128| upside.contains(&id);
                 let inputs = TabInputs {
+                    replaced: None,
                     players: &players,
                     board: &board,
                     objective: objective_name.as_deref().and_then(|n| board.objective(n)),

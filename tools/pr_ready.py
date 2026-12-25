@@ -1333,7 +1333,19 @@ def finish(step, verbose):
     elif step.status == "fail":
         step.detail = (step.summary(step.output) if step.summary else "") or step.detail or "failed"
         if not verbose and step.output:
-            print("".join(step.output.splitlines(keepends=True)[-40:]), end="", file=sys.stderr)
+            lines = step.output.splitlines(keepends=True)
+            tail = 40
+            if step.name == "Python tests" and len(lines) > tail:
+                # unittest puts the case name before the traceback. Keep clipped
+                # headers, but don't repeat ones already visible in the tail.
+                headers = [line for i, line in enumerate(lines[:-tail])
+                           if i and lines[i - 1].startswith("===")
+                           and line.startswith(("FAIL: ", "ERROR: ", "UNEXPECTED SUCCESS: "))]
+                limit = 8
+                sys.stderr.writelines(headers[:limit])
+                if len(headers) > limit:
+                    print(f"... {len(headers) - limit} more test cases (use --verbose)", file=sys.stderr)
+            print("".join(lines[-tail:]), end="", file=sys.stderr)
     took = f" ({duration(step.seconds)})" if step.seconds is not None else ""
     print(f"  {step.name}: {step.status}{took}", file=sys.stderr, flush=True)
 

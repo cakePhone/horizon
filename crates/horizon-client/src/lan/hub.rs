@@ -5673,7 +5673,7 @@ impl Hub {
                     .then_some((mobs, severe))
             });
             if let Some((mobs, severe)) = pressure {
-                let older = g.sender.older_client;
+                let older = g.sender.client_release();
                 mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe, older);
             } else {
                 mob_flow::flush(&mut g.tracker, out);
@@ -6285,6 +6285,7 @@ impl Hub {
         events: &mut Vec<HostEvent>,
         begin: bool,
         held: &mut bool,
+        dig_started: &mut bool,
     ) -> bool {
         let mut credits = Vec::new();
         // ServerGamePacketListenerImpl.tickPlayer ran between the last
@@ -6308,8 +6309,15 @@ impl Hub {
         // move waits for the next tick, but what the client sent right after the
         // action, before that move, is still handled with it, as vanilla handles
         // every packet of the tick in order: the arm swing (it starts the attack
-        // strength again, #7817) and another drop (holding key.drop sends several a
-        // tick; each reads the same position and slot as the one before it, #24560).
+        // strength again, #7817), another drop (holding key.drop sends several a
+        // tick; each reads the same position and slot as the one before it, #24560)
+        // and the first START of the turn: MultiPlayerGameMode.startDestroyBlock sends the
+        // ABORT of a dig it left and the START of the next block together, and a START
+        // left for the next tick behind its ABORT took two server ticks for each
+        // client tick, so insta-mined drops fell further and further behind (#28642).
+        // Only one START a turn, and no ABORT or STOP after it: the game breaks a one-hit
+        // block in the player tick, from its one dig slot, so a second START or a stale
+        // ABORT handled before then would take the break away.
         loop {
             // What came with the player from another game is done first (`Guest::unhandled`): what is read
             // meanwhile would pile up behind it with its credit given back.
@@ -6334,6 +6342,14 @@ impl Hub {
                             | InboxItem::Raw(_, _)
                     )
                 )
+                && !(!*dig_started
+                    && matches!(
+                        self.guests[i].inbox.front(),
+                        Some(InboxItem::Packet(
+                            S::PlayerAction(play::PlayerAction { action: 0, .. }),
+                            _
+                        ))
+                    ))
             {
                 break;
             }
@@ -6841,6 +6857,7 @@ impl Hub {
                             }
                         }
                     });
+                    *dig_started |= p.action == 0;
                     events.push(HostEvent::Packet(conn, Box::new(S::PlayerAction(p))));
                     *held = !stab && self.move_queued(i);
                 }

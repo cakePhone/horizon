@@ -80,16 +80,13 @@ impl Game<'_> {
         }
         Ok(())
     }
-    /// `DimensionArgument.getDimension`: a built-in dimension, or
+    /// `DimensionArgument.getDimension`: a level the server has, or
     /// `argument.dimension.invalid`; None when the argument is absent.
     fn clone_dimension(&self, ctx: &Context, name: &str) -> R<Option<Dim>> {
         let Some(Arg::Resource(id)) = ctx.get(name) else {
             return Ok(None);
         };
-        if !matches!(
-            id.as_str(),
-            "minecraft:overworld" | "minecraft:the_nether" | "minecraft:the_end"
-        ) {
+        if !Dim::exists(id) {
             return Err(err("argument.dimension.invalid", &[id]));
         }
         Ok(Some(Dim::from_id(id)))
@@ -306,17 +303,19 @@ impl Game<'_> {
             }
         }
         // LevelTicks.copyAreaFrom: the block ticks pending anywhere in the
-        // source box go to the same offset in the destination, before the
-        // command can fail on an empty count.
+        // source box of the source level go to the same offset in the
+        // destination, before the command can fail on an empty count.
         {
             use horizon_core::position::BlockPos;
-            self.block_ticks.blocks.copy_area(
-                horizon_core::ticks::TickArea::new(
-                    BlockPos::new(min[0], min[1], min[2]),
-                    BlockPos::new(max[0], max[1], max[2]),
-                ),
-                BlockPos::new(dest[0] - min[0], dest[1] - min[1], dest[2] - min[2]),
+            let area = horizon_core::ticks::TickArea::new(
+                BlockPos::new(min[0], min[1], min[2]),
+                BlockPos::new(max[0], max[1], max[2]),
             );
+            let offset = BlockPos::new(dest[0] - min[0], dest[1] - min[1], dest[2] - min[2]);
+            self.clone_enter(from_dim)?;
+            let ticks = self.block_ticks.blocks.area_ticks(area);
+            self.clone_enter(to_dim)?;
+            self.block_ticks.blocks.schedule_copy(ticks, offset);
         }
         if count == 0 {
             return Err(err("commands.clone.failed", &[]));

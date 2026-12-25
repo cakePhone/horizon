@@ -472,6 +472,34 @@ the timer. Fade times default to 10, 70 and 20 ticks; a negative value in
 `set_title_times(10, 70, 20)` restores the defaults. Read what is showing with
 `client_titles()`.
 
+## Replacing text in the Tab list, sidebar and text displays
+
+`drawn_text(kind, text)` is asked for each text just before it is drawn: Tab list names, `list` objective numbers,
+header and footer; the sidebar's title, lines and the number or text beside them; and text display entities. `kind` is
+a `DrawnTextKind`; match it with a `_` arm, more may be added. `text` is a component tree (a name is often a team
+prefix, the name and a suffix), so look in `children` too, and in a translation's `arguments`. A call does not mean the
+text ends up on screen: a spectator's Tab score, or a text display culled at its glyphs, can still be asked about.
+
+```rust
+fn drawn_text(&self, _: &dyn ClientHost, event: &mut DrawnTextEvent<'_>) {
+    fn hide(text: &mut mod_api::Text) {
+        use mod_api::text::TextContent;
+        match &mut text.content {
+            TextContent::Literal(s) => *s = s.replace("Steve", "Alex"),
+            TextContent::Translatable { arguments, .. } => arguments.iter_mut().for_each(hide),
+            _ => {}
+        }
+        text.children.iter_mut().for_each(hide);
+    }
+    hide(event.text);
+}
+```
+
+Column widths, the sidebar's width, a text display's wrapping and its background follow your text. Only the drawing
+changes: `client_tab_list`, `client_sidebar` and `client_display_text` still read what the server sent, and the list
+keeps its order. It is asked every frame, so a changed answer shows at once. Chat, name tags and tooltips have hooks of
+their own (`client_chat_received`, `render_name_tag`).
+
 ## Who the Tab list shows
 
 `tab_list_players(entries)` runs while the player list is held up, with every listed player in vanilla's order. Reorder

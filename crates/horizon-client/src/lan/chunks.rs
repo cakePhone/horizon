@@ -9,6 +9,7 @@ use crate::{
     section_mask::SectionMask,
 };
 use horizon_core::nbt::{Compound, Tag};
+use horizon_core::paletted::PalettedContainer;
 use horizon_protocol::{
     buf::{BitSet, Codec, List, Writer, check_network_nbt, set_bit},
     chunk::{BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy},
@@ -560,7 +561,112 @@ fn network_palette(list: &[u32], raw: &[u16]) -> (Vec<i32>, Vec<u32>, Vec<i16>) 
     (palette, ids, uses)
 }
 
+/// One past the highest id of a section's packed words, when the words first meet
+/// their ids in the order 0, 1, 2 and so on: renumbering them in first-seen order
+/// then changes nothing. `None` otherwise.
+fn stored_order(words: &[u64], bits: u8) -> Option<usize> {
+    let per = 64 / usize::from(bits);
+    let mask = (1u64 << bits) - 1;
+    let mut next = 0u64;
+    let mut last = None;
+    for (at, &word) in words.iter().enumerate() {
+        // A word equal to the one before it holds no new id (most of a section's do).
+        if last == Some(word) {
+            continue;
+        }
+        last = Some(word);
+        let mut left = word;
+        for _ in 0..per.min(BLOCKS - at * per) {
+            let id = left & mask;
+            if id > next {
+                return None;
+            }
+            next += u64::from(id == next);
+            left >>= bits;
+        }
+    }
+    Some(next as usize)
+}
+
+/// The words as `from_palette` packs them: nothing but entries, the rest zero.
+fn packed_data(words: &[u64], bits: u8) -> Vec<i64> {
+    let per = 64 / usize::from(bits);
+    let entries = |n: usize| u64::MAX >> (64 - n * usize::from(bits));
+    let full = entries(per);
+    let mut data: Vec<i64> = words.iter().map(|&w| (w & full) as i64).collect();
+    if let Some(last) = data.last_mut() {
+        *last &= entries(BLOCKS - (words.len() - 1) * per) as i64;
+    }
+    data
+}
+
+/// The first `used` entries as the network palette, when no two are one value.
+fn distinct_palette(list: &[u32], used: usize, network: impl Fn(u32) -> i32) -> Option<Vec<i32>> {
+    let mut palette: Vec<i32> = Vec::with_capacity(used);
+    for &v in list.get(..used)? {
+        let v = network(v);
+        if palette.contains(&v) {
+            return None;
+        }
+        palette.push(v);
+    }
+    Some(palette)
+}
+
 impl SectionCoder {
+    /// The block states, their non-empty and fluid counts, straight from the stored
+    /// words of a 4 bit section: its ids are already the ones sent. `None` for any
+    /// section where they are not, or that holds a block entity.
+    fn stored_blocks(&self, blocks: &PalettedContainer) -> Option<(Paletted, i16, i16)> {
+        let list = blocks.palette().filter(|_| blocks.bits() == 4)?;
+        let words = blocks.words_cow();
+        let used = stored_order(&words, 4).filter(|&used| used > 1)?;
+        let palette = distinct_palette(list, used, |v| v as i32)?;
+        let (mut solid, mut wet) = ([0u8; 16], [0u8; 16]);
+        for (i, &v) in list[..used].iter().enumerate() {
+            let f = self.flags.get(v as usize).copied().unwrap_or(0);
+            if f & ENTITY != 0 {
+                return None;
+            }
+            solid[i] = f & NON_AIR;
+            wet[i] = u8::from(f & NON_AIR != 0 && f & FLUID != 0);
+        }
+        let count = |mask| horizon_simd::pack::count_u4_mask(&words, mask) as i16;
+        let (non_empty, fluids) = (count(&solid), count(&wet));
+        let states = Paletted {
+            bits: 4,
+            palette,
+            data: packed_data(&words, 4),
+        };
+        Some((states, non_empty, fluids))
+    }
+
+    /// The biome container straight from a per-block section's stored words, when
+    /// they are what [`Self::biomes`] would pack.
+    fn stored_biomes(
+        &self,
+        biomes: &PalettedContainer,
+        net: impl Fn(u32) -> i32,
+    ) -> Option<Paletted> {
+        if biomes.strategy().entries() != BLOCKS {
+            return None;
+        }
+        let list = biomes.palette()?;
+        let bits = biomes.bits();
+        if !(1..=8).contains(&bits) {
+            return None;
+        }
+        let words = biomes.words_cow();
+        // As many ids as need exactly this width.
+        let used = stored_order(&words, bits)
+            .filter(|&used| used > 1 && horizon_core::paletted::ceil_log2(used) == bits)?;
+        Some(Paletted {
+            bits,
+            palette: distinct_palette(list, used, net)?,
+            data: packed_data(&words, bits),
+        })
+    }
+
     /// LevelChunkSection.write, and its block entity blocks.
     fn wire(&self, section: &Section) -> (Arc<[u8]>, Entities) {
         let (encoded, entities) = self.section(section);
@@ -595,6 +701,9 @@ impl SectionCoder {
                 palette: vec![v as i32],
                 data: Vec::new(),
             }
+        } else if let Some((states, solid, wet)) = self.stored_blocks(&section.blocks) {
+            (non_empty, fluids) = (solid, wet);
+            states
         } else if let Some(list) = {
             // Only a section with more than one block needs the ids' buffer (most are one block of air).
             raw = [0u16; BLOCKS];
@@ -656,6 +765,9 @@ impl SectionCoder {
                 palette: vec![net(v)],
                 data: Vec::new(),
             };
+        }
+        if let Some(stored) = self.stored_biomes(&section.biomes, net) {
+            return stored;
         }
         // The stored palette's ids, renumbered in first-seen order as the blocks are, without
         // reading and re-palettising a value per block.
@@ -3247,6 +3359,132 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sections_sent_from_their_stored_words_match_a_value_per_block() {
+        let names: Vec<String> = ["plains", "desert", "forest", "taiga", "swamp", "beach"]
+            .iter()
+            .map(|n| format!("minecraft:{n}"))
+            .collect();
+        let builtin = Builtin::parse(
+            r#"{"minecraft:block_entity_type": {"entries": {
+                "minecraft:sign": {"protocol_id": 7}}}}"#,
+        )
+        .unwrap();
+        // Air, a block entity's block, then plain blocks, every seventh a fluid.
+        let states: Vec<(Arc<str>, bool)> = ["minecraft:air".into(), "minecraft:oak_sign".into()]
+            .into_iter()
+            .chain((2..600).map(|i| format!("minecraft:s{i}")))
+            .enumerate()
+            .map(|(i, n): (usize, String)| (n.into(), i % 7 == 3))
+            .collect();
+        let encoder = ChunkEncoder::new(states.iter().cloned(), &builtin, &names, &names);
+        let global = crate::chunk::block_strategy().global_bits;
+        let (mut blocks_sent_stored, mut biomes_sent_stored) = (0, 0);
+        let mut check = |section: &Section, case: &str| {
+            blocks_sent_stored +=
+                usize::from(encoder.coder.stored_blocks(&section.blocks).is_some());
+            let net = |v: u32| v as i32;
+            biomes_sent_stored +=
+                usize::from(encoder.coder.stored_biomes(&section.biomes, net).is_some());
+            let values: Vec<i32> = (0..BLOCKS).map(|i| section.blocks.get(i) as i32).collect();
+            let solid = values.iter().filter(|&&v| v != 0).count();
+            let wet = values.iter().filter(|&&v| states[v as usize].1).count();
+            let (sent, entities) = encoder.coder.section(section);
+            assert_eq!(
+                sent.states,
+                Paletted::from_values(&values, Strategy::Blocks, global),
+                "{case}"
+            );
+            assert_eq!(
+                (sent.non_empty, sent.fluids),
+                (solid as i16, wet as i16),
+                "{case}"
+            );
+            assert_eq!(
+                entities.len(),
+                values.iter().filter(|&&v| v == 1).count(),
+                "{case}"
+            );
+            assert_eq!(
+                sent.biomes,
+                encoder.coder.biomes_from_values(section),
+                "{case}"
+            );
+        };
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        // One value, every list width and the global palette: in runs whose ids are
+        // first met in order, then with the first met last and the other way round.
+        for kinds in [1u32, 2, 3, 9, 16, 17, 33, 65, 129, 256, 400] {
+            let values: Vec<u32> = (0..BLOCKS)
+                .map(|i| {
+                    let run = (i as u32 / 8) % kinds;
+                    let any = next(u64::from(kinds)) as u32;
+                    // Stored ids follow the order of these writes.
+                    if i < kinds as usize * 8 { run } else { any }
+                })
+                .map(|v| if v == 0 { 0 } else { v + 1 })
+                .collect();
+            for order in ["in order", "reversed", "rewritten"] {
+                let mut section = Section::default();
+                for i in 0..BLOCKS {
+                    let at = if order == "reversed" {
+                        BLOCKS - 1 - i
+                    } else {
+                        i
+                    };
+                    section.blocks.set(at, values[at]);
+                }
+                if order == "rewritten" {
+                    // Entries no block uses any more: the first id, then a last one.
+                    let gone = values[0];
+                    for i in (0..BLOCKS).filter(|&i| values[i] == gone) {
+                        section.blocks.set(i, 599);
+                    }
+                    section.blocks.set(BLOCKS - 1, 598);
+                    section.blocks.set(BLOCKS - 1, 599);
+                }
+                check(&section, &format!("{kinds} kinds, {order}"));
+            }
+        }
+        // A block entity's block among plain ones.
+        let mut section = Section::default();
+        section.blocks.set(0, 2);
+        section.blocks.set(70, 1);
+        check(&section, "block entity");
+        // Biomes of every width, in order, reversed, with a stale entry and two
+        // stored indices past the table (both sent as plains).
+        for kinds in [1u32, 2, 3, 5, 6, 8] {
+            for order in ["in order", "reversed", "stale"] {
+                let mut section = Section {
+                    biomes: PalettedContainer::new(BLOCK_BIOME_STRATEGY, 0),
+                    ..Section::default()
+                };
+                for i in 0..BLOCKS {
+                    let at = if order == "reversed" {
+                        BLOCKS - 1 - i
+                    } else {
+                        i
+                    };
+                    section.biomes.set(at, (at as u32 / 5) % kinds);
+                }
+                if order == "stale" {
+                    section.biomes.set(BLOCKS - 1, 40);
+                    section.biomes.set(BLOCKS - 1, 0);
+                }
+                check(&section, &format!("{kinds} biomes, {order}"));
+            }
+        }
+        // Both ways were taken: straight from the stored words, and not.
+        assert!(blocks_sent_stored >= 5, "{blocks_sent_stored}");
+        assert!(biomes_sent_stored >= 5, "{biomes_sent_stored}");
     }
 
     #[test]

@@ -33,7 +33,7 @@ impl Game<'_> {
             .canceled_swing()
         {
             if swing {
-                self.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
+                self.with_hand(Hand::Main, Game::swing_arm);
             }
             self.suppress_legacy_block();
             return;
@@ -52,7 +52,9 @@ impl Game<'_> {
         );
     }
     pub(in crate::game) fn remote_use(&mut self, attempt: mod_api::InteractionAttempt) {
-        self.with_interaction_swing_scope(|game| game.remote_use_inner(attempt));
+        self.with_interaction_swing_scope(|game| {
+            game.with_use_animations(|game| game.remote_use_inner(attempt));
+        });
     }
     fn remote_start_attack_inner(&mut self) -> bool {
         if self.clicks.miss_time > 0 || self.hands_busy() {
@@ -72,6 +74,8 @@ impl Game<'_> {
         let spear = self
             .held()
             .and_then(|s| horizon_client::spear::Kinetic::of(&s.item));
+        // Read here, as in vanilla: a mod's callback may change the held stack.
+        let animation = self.attack_animation();
         // InputEvent.InteractionKeyMappingTriggered, after the checks that stop
         // an attack: a cancel ends it there, swinging unless the mod said not to.
         if let Some(swing) = self
@@ -83,7 +87,6 @@ impl Game<'_> {
             .canceled_swing()
         {
             if swing {
-                let animation = spear.map_or(SwingAnimation::DEFAULT, |k| k.attack_animation());
                 self.swing_hand(Hand::Main, animation);
             }
             return false;
@@ -108,12 +111,12 @@ impl Game<'_> {
                 sequence: 0,
             }));
             self.hand_strength.reset_attack();
-            self.swing_hand(Hand::Main, kinetic.attack_animation());
+            self.swing_hand(Hand::Main, animation);
             self.play_at_feet(kinetic.attack_sound);
             return true;
         }
         if self.mod_attack_targets() {
-            self.remote_swing_packet();
+            self.remote_swing_packet(animation);
             return false;
         }
         let mut instant = false;
@@ -155,7 +158,7 @@ impl Game<'_> {
             }
             self.reset_attack_strength();
         }
-        self.remote_swing_packet();
+        self.remote_swing_packet(animation);
         instant
     }
     pub(in crate::game) fn remote_start_attack(&mut self) -> bool {
@@ -174,6 +177,7 @@ impl Game<'_> {
         {
             return;
         }
+        let animation = self.attack_animation();
         let entity = self.entity_targeted();
         if down
             && !entity
@@ -196,14 +200,14 @@ impl Game<'_> {
                 .canceled_swing()
             {
                 if swing {
-                    self.remote_swing_packet();
+                    self.remote_swing_packet(animation);
                 }
                 return;
             }
             // MultiPlayerGameMode.continueDestroyBlock starts with ensureHasSentCarriedItem.
             self.remote_send_carried();
             if !self.remote_break_restricted(hit.pos) && self.remote_mining(false) {
-                self.remote_swing_packet();
+                self.remote_swing_packet(animation);
             }
         } else {
             // `stopDestroyBlock` returns at once for a break that is not running: a pick that

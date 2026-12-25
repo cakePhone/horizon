@@ -739,6 +739,8 @@ pub struct Hum {
     pub swing_right_arm: Option<bool>,
     /// The swing is a STAB (`SwingAnimationType` 2): a spear's jab.
     pub stab: bool,
+    /// The swing is a NONE (0): it turns the body, but the arm strikes no blow.
+    pub no_blow: bool,
     /// `mainArm` is the left one (`Mob.isLeftHanded`): a mob's swing uses it.
     pub left_main: bool,
     /// The spear each arm (right, left) holds, and how long that arm has
@@ -764,6 +766,7 @@ impl Hum {
             using_item: false,
             swing_right_arm: None,
             stab: false,
+            no_blow: false,
             left_main: false,
             spear: [None; 2],
             spear_ticks: [0.0; 2],
@@ -962,7 +965,7 @@ pub(super) fn humanoid(p: &mut Poses, s: &State, h: &Hum) {
     {
         pose_arm(p, if right { h.right } else { h.left }, right, h);
     }
-    // setupAttackAnimation: a WHACK or STAB swing of the swinging hand's arm.
+    // setupAttackAnimation: a WHACK, STAB or NONE swing of the swinging hand's arm.
     let hx = p.get("head")[3];
     let swing = s.swing;
     let swing_left = h.swing_right_arm.map_or(h.left_main, |right| !right);
@@ -993,14 +996,16 @@ pub(super) fn humanoid(p: &mut Poses, s: &State, h: &Hum) {
             p.get("right_arm")[4] += body_y;
             p.get("left_arm")[4] += body_y;
             p.get("left_arm")[3] += body_y;
-            // Ease.outQuart
-            let eased = 1.0 - (1.0 - swing).powi(4);
-            let aa = (eased * PI).msin();
-            let bb = (swing * PI).msin() * -(hx - 0.7) * 0.75;
-            let r = p.get(arm);
-            r[3] -= aa * 1.2 + bb;
-            r[4] += body_y * 2.0;
-            r[5] += (swing * PI).msin() * -0.4;
+            if !h.no_blow {
+                // Ease.outQuart
+                let eased = 1.0 - (1.0 - swing).powi(4);
+                let aa = (eased * PI).msin();
+                let bb = (swing * PI).msin() * -(hx - 0.7) * 0.75;
+                let r = p.get(arm);
+                r[3] -= aa * 1.2 + bb;
+                r[4] += body_y * 2.0;
+                r[5] += (swing * PI).msin() * -0.4;
+            }
         }
     }
     // AnimationUtils.animateZombieArms leaves the arms of a spear alone.
@@ -1471,6 +1476,7 @@ fn vanilla_setup(
             h.using_item = m.extra.using_item > 0;
             h.swing_right_arm = m.extra.swing_right_arm;
             h.stab = m.extra.swing_stab;
+            h.no_blow = m.anim.swing_animation.kind == 0;
             h.left_main = m.main_arm_left();
             humanoid_spears(m, &mut h, s.partial);
             humanoid(p, s, &h);
@@ -2091,6 +2097,16 @@ mod flight_pose_tests {
             still.get("right_arm")[3] + arm_pitch
         ));
         assert_eq!(stabbing.get("left_arm")[3], still.get("left_arm")[3]);
+        // A NONE swing turns the body and its arms, but keeps that arm down.
+        let mut none = make();
+        h.stab = false;
+        h.no_blow = true;
+        humanoid(&mut none, &stab, &h);
+        assert_ne!(none.get("body")[4], 0.0);
+        assert!(same_angle(
+            none.get("right_arm")[3],
+            still.get("right_arm")[3]
+        ));
         // Out of the pose nothing changes.
         let mut dry = make();
         humanoid(&mut dry, &state, &Hum::new(ArmPose::Empty, ArmPose::Empty));

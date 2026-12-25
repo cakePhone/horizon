@@ -311,3 +311,53 @@ fn a_fall_into_water_reads_the_touching_water_flag() {
     game.player.as_mut().unwrap().fluids.was_touching_water = true;
     assert_eq!(game.fall_location(), (Some("water"), 8.0));
 }
+
+/// `DamageSource.getLocalizedDeathMessage` names the killing hit's own direct
+/// entity. The hit before it was absorbed whole (a criterion, no recorded
+/// damage), and neither the name it had nor the one it lacks may move between
+/// the two when they drain together.
+#[test]
+#[ignore = "daily"]
+fn a_death_names_the_killing_hits_own_direct_entity() {
+    const KIND: &str = "minecraft:indirect_magic";
+    // What the absorbed hit notes: its direct entity, an attacker as well, or nothing.
+    let absorbed_hits: [fn(&mut Game<'_>); 3] = [
+        |g| g.note_direct_entity(KIND, Text::literal("first")),
+        |g| {
+            g.note_named_attacker(KIND, 41, Text::literal("witch"));
+            g.note_direct_entity(KIND, Text::literal("first"));
+        },
+        |_| {},
+    ];
+    for absorbed in absorbed_hits {
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.build_registries();
+        game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+        let source = game.health_resources.damage.id(KIND).unwrap();
+        let criterion = |amount| {
+            MotionEvent::Health(HealthEvent::Criterion {
+                source,
+                original: amount,
+                amount,
+                blocked: false,
+            })
+        };
+        absorbed(&mut game);
+        game.combat.finish_hit(KIND, true);
+        game.note_direct_entity(KIND, Text::literal("second"));
+        game.combat.finish_hit(KIND, true);
+        game.record_combat(&[
+            criterion(7.0),
+            MotionEvent::Health(HealthEvent::RecordedDamage {
+                source,
+                amount: 2.0,
+            }),
+            criterion(2.0),
+        ]);
+        let text = game.combat_death_message_for(Text::literal("Victim"));
+        let said = text.component().to_string();
+        assert!(said.contains("second"), "{said}");
+        assert!(!said.contains("first") && !said.contains("witch"), "{said}");
+    }
+}

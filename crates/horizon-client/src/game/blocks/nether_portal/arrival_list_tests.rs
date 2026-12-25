@@ -142,6 +142,29 @@ fn an_arriving_pearl_moves_in_its_regions_first_tick() {
     });
 }
 
+/// An armor stand in a portal leaves as its tick opens, before it falls on: on the regional tick too.
+#[test]
+#[ignore = "daily"]
+fn a_falling_stand_leaves_its_region_before_it_moves() {
+    regions_tests::with_worker_region(Dim::Overworld, |region, _| {
+        let registry = region.pack.assets.registry;
+        let portal = registry.default_state("minecraft:nether_portal").unwrap();
+        region.world.set(4, 80, 4, portal).unwrap();
+        let stand = horizon_client::entities::ArmorStand::new(1, Vec3::new(4.5, 80.5, 4.5), 0.0);
+        region.armor_stands.push(stand);
+        for left in [false, true] {
+            region
+                .with_residency_tick(|w| w.tick_region_phases())
+                .unwrap();
+            assert_eq!(region.armor_stands.is_empty(), left);
+        }
+        // The region has handed it to the server. It fell for one tick: gravity 0.08, then the air's drag of 0.98.
+        let sent = region.regions.tasks.arrivals.take(SERVER, None);
+        let fall = horizon_client::entity_nbt::motion(&sent[0].0[0].tag).y;
+        assert!((fall + 0.0784).abs() < 1e-6, "{fall}");
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn an_arrival_a_region_waits_to_land_survives_a_crash_after_the_autosave() {

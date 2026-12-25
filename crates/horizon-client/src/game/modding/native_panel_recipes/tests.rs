@@ -784,3 +784,74 @@ fn narrow_wrapped_chances_stagger_and_the_action_sits_under_the_last_row() {
     assert!(slots.action.0 + 12.0 <= room);
     assert!(slots.block_height >= slots.action.1 + 12.0);
 }
+
+/// `RecipePage::new` keeps a list past the old 256 cap, and the whole new cap.
+#[test]
+fn a_recipe_page_keeps_lists_past_the_old_cap_and_at_the_new_one() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 257]).unwrap();
+    assert_eq!(
+        page.recipes.len(),
+        257,
+        "257 recipes must not be cut to the old 256 cap"
+    );
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 4096]).unwrap();
+    assert_eq!(
+        page.recipes.len(),
+        4096,
+        "the new cap of 4096 recipes is kept in full"
+    );
+}
+
+/// A list past the new recipe cap still truncates to exactly that cap.
+#[test]
+fn a_recipe_page_truncates_past_the_new_cap() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 4097]).unwrap();
+    assert_eq!(page.recipes.len(), 4096);
+}
+
+/// Paging a recipe list past 256 keeps the later pages' first indices, so
+/// `PanelEvent::Page` reports an index past the old cap.
+#[test]
+fn paging_recipes_past_the_old_cap_reports_the_later_first_index() {
+    mod_platform::__private::part_tests::install_parts_fixture(&[]).unwrap();
+    mod_api::__private::resolve_items(["minecraft:stone"]).unwrap();
+    let page = RecipePage::new("Uses", Vec::new(), 0, vec![dummy_view(1); 300]).unwrap();
+    assert_eq!(page.recipes.len(), 300);
+    let items = horizon_client::items::Items::empty();
+    let mut pages = Pages::new(&items, &page, None, |id| id.to_owned(), approx_width);
+    // The layout leaves 48 pixels under the title, and each dummy recipe
+    // is 24 tall (an 18-pixel slot plus the 6-pixel gap), so exactly two
+    // sit on a page: page 129 is the first starting past the old 256 cap,
+    // at recipe 258.
+    let layout = test_layout(4, 90.0);
+    // Pressing the forward arrow onto that page emits PanelEvent::Page
+    // with its first recipe index, not the page number.
+    pages.page = 128;
+    let forward = layout.arrows()[1];
+    let event = Game::page_press(&mut pages, &layout, (forward.0 + 1.0, forward.1 + 1.0))
+        .expect("the forward arrow turns the page");
+    assert_eq!(pages.page, 129);
+    assert_eq!(event, BrowserEvent::Page(258));
+    let cached = pages.cached(&layout);
+    assert_eq!(
+        cached.slices.last().map(|slice| slice.end),
+        Some(300),
+        "the last page still covers the recipes the old cap would have dropped"
+    );
+}
+
+/// A late page counter fits between the arrows of a narrow panel: the full
+/// `page/pages` gives way to the page alone, and to nothing when even that
+/// is wider than the room the arrows leave.
+#[test]
+fn a_late_page_counter_fits_between_the_arrows() {
+    // Four columns leave 48 GUI pixels between the 12-pixel arrows; the
+    // default font draws `3276/3277` about 54 wide.
+    assert_eq!(page_counter(3275, 3277, 48.0, approx_width), "3276");
+    assert_eq!(page_counter(0, 3277, 48.0, approx_width), "1/3277");
+    assert_eq!(page_counter(3275, 3277, 12.0, approx_width), "");
+}

@@ -1,5 +1,6 @@
-//! Independent copies, using filesystem cloning when available. Never hard links: exporters
-//! rewrite prepared resources in place. Checked imports publish only after verifying the copy.
+//! Independent copies, using filesystem cloning when available. Hard links only for files no
+//! preparer writes into (`clone_link_or_copy`): exporters rewrite the others in place. Checked
+//! imports publish only after verifying the copy.
 
 use crate::{digest, hex};
 use sha2::Digest;
@@ -45,6 +46,20 @@ fn clone_file(from: &Path, to: &Path) -> io::Result<()> {
 /// Copies an independent file, attempting a reflink first. The destination may be replaced.
 pub fn clone_or_copy(from: &Path, to: &Path) -> io::Result<()> {
     clone_file(from, to).or_else(|_| fs::copy(from, to).map(|_| ()))
+}
+
+/// Puts `from` at the new path `to` without its bytes taking disk space twice where the
+/// filesystem allows it: a clone, else a hard link (NTFS, ext4), else a copy. Only for files that
+/// are replaced and never written into, as a hard link is the same file.
+pub fn clone_link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    clone_file(from, to).or_else(|_| {
+        // A refused clone can leave the empty file it made.
+        match fs::remove_file(to) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(|_| ()))
+    })
 }
 
 fn copy_hash<D: Digest>(from: &Path, to: &Path) -> io::Result<String> {

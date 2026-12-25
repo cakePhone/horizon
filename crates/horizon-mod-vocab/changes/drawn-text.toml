@@ -1,0 +1,2 @@
+ids = ["hook:drawn_text", "type:DrawnTextEvent", "type:DrawnTextKind"]
+why = "Adds the client drawn_text hook so client mods can replace the text drawn in the Tab list, the scoreboard sidebar and text displays. Additive: nothing changes without a listener."

@@ -78,8 +78,61 @@ class AllJobs(unittest.TestCase):
             return json.dumps([{"jobs": page} for page in jobs[run]])
 
         with mock.patch.object(rw, "gh", fake_gh):
-            self.assertEqual([job["id"] for job in rw.all_jobs("o/r", "2026-11-15")], [11, 12, 21, 31])
+            self.assertEqual([job["id"] for job in rw.all_jobs("o/r")], [11, 12, 21, 31])
         self.assertTrue(all("--paginate" in call for call in calls))
+        self.assertTrue(all("created=" not in call[3] for call in calls))
+
+
+    def test_active_reruns_of_older_workflows_are_not_filtered_by_creation_date(self):
+        # The run keeps its original creation date on a rerun; the current
+        # attempt's jobs have their own new timestamps.
+        old = {"id": 1, "created_at": "2026-11-05T00:00:00Z", "run_attempt": 2,
+               "run_started_at": "2026-11-10T08:00:00Z"}
+        recent = {"id": 2, "created_at": "2026-11-10T08:00:00Z", "run_attempt": 1}
+        queued = {"id": 11, **job(LIGHT, 3, name="queued")}
+        running = {"id": 21, **job(LIGHT, 1, status="in_progress", name="running")}
+        cases = [
+            ("older queued rerun", {"queued": [old]}, {1: [queued]}, ["queued"], "update"),
+            ("recent queued run", {"queued": [recent]}, {2: [queued]}, ["queued"], "update"),
+            ("older active rerun covers recent wait", {"queued": [recent], "in_progress": [old]},
+             {1: [running], 2: [queued]}, [], "close"),
+            ("no waiting jobs", {}, {}, [], "close"),
+        ]
+        for name, runs, jobs, expected_waiting, expected_action in cases:
+            with self.subTest(case=name):
+                def fake_gh(*arguments):
+                    url = arguments[3]
+                    for status in ("queued", "in_progress"):
+                        if f"status={status}" in url:
+                            selected = runs.get(status, [])
+                            # Model the REST created filter: it uses the original
+                            # workflow's date, not the current attempt's job date.
+                            if "created=" in url:
+                                selected = [r for r in selected if r["created_at"][:10] >= "2026-11-08"]
+                            return json.dumps([{"workflow_runs": selected}])
+                    ident = int(url.split("/runs/")[1].split("/")[0])
+                    return json.dumps([{"jobs": jobs[ident]}])
+
+                with mock.patch.object(rw, "gh", fake_gh):
+                    found = rw.all_jobs("o/r")
+                waiting = rw.waiting_jobs(found, NOW, 2)
+                self.assertEqual([j["name"] for j in waiting], expected_waiting)
+                self.assertEqual(rw.plan(waiting, 42, NOW)[0], expected_action)
+
+    def test_a_run_transitioning_between_status_lists_is_read_only_once(self):
+        calls = []
+        def fake_gh(*arguments):
+            url = arguments[3]
+            calls.append(url)
+            if "status=queued" in url or "status=in_progress" in url:
+                # The same run was queued on the first read, in progress on the second.
+                return json.dumps([{"workflow_runs": [{"id": 1}]}])
+            return json.dumps([{"jobs": [{"id": 11, **job(LIGHT, 3)}]}])
+
+        with mock.patch.object(rw, "gh", fake_gh):
+            jobs = rw.all_jobs("o/r")
+        self.assertEqual([j["id"] for j in jobs], [11])
+        self.assertEqual(sum("/runs/1/jobs" in url for url in calls), 1)
 
 
 if __name__ == "__main__":

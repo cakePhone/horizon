@@ -515,6 +515,9 @@ pub enum Ruling {
 #[derive(Default)]
 struct ConnectionInfo {
     client_build: Option<String>,
+    /// The older release of a client the proxy in front translates for ([`forwarding`]). This connection
+    /// speaks the pinned one: translating here too would garble its packets.
+    behind_proxy: Option<horizon_protocol::adapter::ServerVersion>,
     far: std::sync::OnceLock<std::sync::Weak<crate::lod_net::Seat>>,
     /// The players it holds a tab list entry for, as the packets it was sent left it.
     tab: Mutex<Tab>,
@@ -602,7 +605,8 @@ pub struct PlayerSender {
     /// The host and port the client typed in its handshake ([`typed_address`]), None for a
     /// connection that sent none.
     pub connect: Option<(Arc<str>, u16)>,
-    /// The older release the client is on, `None` for the pinned one (`Connection::older_client`).
+    /// The older release this connection is translated for, `None` for the pinned one and behind a proxy
+    /// that translates (`Connection::older_client`). What the client itself is on: [`Self::client_release`].
     pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
     info: Arc<ConnectionInfo>,
 }
@@ -618,6 +622,12 @@ enum To {
     Pool(Arc<io_pool::Outbox>, Arc<KeepAliveWatch>),
 }
 impl PlayerSender {
+    /// The older release the player's client is on, `None` for the pinned one, whether this connection
+    /// translates for it or the proxy in front does.
+    pub fn client_release(&self) -> Option<horizon_protocol::adapter::ServerVersion> {
+        self.older_client.or(self.info.behind_proxy)
+    }
+
     /// Optional client-reported Horizon build from configuration, for diagnostics only.
     pub(super) fn client_build(&self) -> Option<&str> {
         self.info.client_build.as_deref()
@@ -1696,12 +1706,15 @@ fn older_client(
     shared: &Shared,
     protocol: i32,
 ) -> Option<horizon_protocol::adapter::ServerVersion> {
+    translatable_client(protocol).filter(|_| shared.config.accept_older_clients)
+}
+
+/// The older release of `protocol`, when a client of it can be translated for.
+fn translatable_client(protocol: i32) -> Option<horizon_protocol::adapter::ServerVersion> {
     use horizon_protocol::adapter::ServerVersion;
-    let version = ServerVersion::from_protocol(protocol)?;
-    (shared.config.accept_older_clients
-        && version.at_most(ServerVersion::V26_4)
-        && !version.at_most(ServerVersion::V1_20_3))
-    .then_some(version)
+    ServerVersion::from_protocol(protocol).filter(|version| {
+        version.at_most(ServerVersion::V26_4) && !version.at_most(ServerVersion::V1_20_3)
+    })
 }
 
 fn serve_status(
@@ -2113,6 +2126,8 @@ fn serve_login(
             .unwrap_or_default()
     };
     let mut user = user_of(&name, address);
+    // The older release of a client the proxy in front translates for.
+    let mut behind_proxy = None;
     // handleHello: online mode authenticates first; offline mode, and the
     // integrated server's own player through memory, derive the profile
     // from the name. Behind a Velocity proxy (forwarding.secret) the proxy has
@@ -2160,6 +2175,9 @@ fn serve_login(
                     std::net::SocketAddr::new(forwarded.address, address.port()),
                 );
                 user = user_of(&name, address);
+                // Whatever this game's own `accept_older_clients` says: the proxy read its setting when it
+                // started, and has let the client in and translates for it already.
+                behind_proxy = forwarded.client_protocol.and_then(translatable_client);
                 (forwarded.uuid, forwarded.properties)
             }
             Ok(Err(reason)) => {
@@ -2244,7 +2262,13 @@ fn serve_login(
             );
         }
     };
-    let result = login_and_configure(&mut c, shared, uuid, &name, &user, properties);
+    let result = login_and_configure(
+        &mut c,
+        shared,
+        (uuid, &name, &user),
+        properties,
+        behind_proxy,
+    );
     match result {
         Ok(Some(parts)) => {
             // Asked while the admission still releases the uuid if the mod's factory panics.
@@ -2315,6 +2339,8 @@ struct Parts {
     info: ClientInformation,
     brand: String,
     client_build: Option<String>,
+    /// The older release of a client the proxy in front translates for ([`ConnectionInfo::behind_proxy`]).
+    behind_proxy: Option<horizon_protocol::adapter::ServerVersion>,
     datapack_offer: Option<Vec<u8>>,
     data_map_generation: u64,
     channels: super::config_payloads::EngineChannels,
@@ -2323,10 +2349,9 @@ struct Parts {
 fn login_and_configure(
     c: &mut Connection,
     shared: &Arc<Shared>,
-    uuid: u128,
-    name: &str,
-    user: &str,
+    player: (u128, &str, &str),
     properties: Vec<login::Property>,
+    behind_proxy: Option<horizon_protocol::adapter::ServerVersion>,
 ) -> Result<Option<Parts>, String> {
     let limits = *shared
         .configuration_limits
@@ -2340,8 +2365,9 @@ fn login_and_configure(
     let result = configure(
         c,
         shared,
-        (uuid, name, user),
+        player,
         properties,
+        behind_proxy,
         limits,
         &mut watch,
     );
@@ -2360,6 +2386,7 @@ fn configure(
     shared: &Arc<Shared>,
     (uuid, name, user): (u128, &str, &str),
     properties: Vec<login::Property>,
+    behind_proxy: Option<horizon_protocol::adapter::ServerVersion>,
     limits: ConfigurationLimits,
     watch: &mut ConfigurationWatch,
 ) -> Result<Option<Parts>, String> {
@@ -2761,9 +2788,10 @@ fn configure(
     send(c, cfg::Clientbound::UpdateTags(sync.tags.clone()))?;
     // addOptionalTasks: the code of conduct task comes first.
     // A client before 1.21.9 has no such packet (its session drops it) and could never answer: it is skipped.
+    // Behind a proxy that translates, the session that drops it is the proxy's.
     if let Some(text) =
         super::code_of_conduct::pick(&shared.config.code_of_conducts, &info.language)
-        && c.older_client().is_none_or(|version| {
+        && c.older_client().or(behind_proxy).is_none_or(|version| {
             version
                 .clientbound_id_down(
                     horizon_protocol::State::Configuration,
@@ -2857,6 +2885,7 @@ fn configure(
         info,
         brand,
         client_build: c.client_build.take(),
+        behind_proxy,
         datapack_offer,
         data_map_generation,
     }))
@@ -3303,14 +3332,17 @@ fn play(
         viewed_levels: parts.channels.viewed_levels.answer(),
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
         // Not for a client whose packets a mod rewrites or an older release reads.
-        chunk_holds: (rewriter.is_none() && c.older_client().is_none())
-            .then(|| parts.channels.chunk_ref.holds())
-            .flatten(),
+        chunk_holds: (rewriter.is_none()
+            && c.older_client().is_none()
+            && parts.behind_proxy.is_none())
+        .then(|| parts.channels.chunk_ref.holds())
+        .flatten(),
         packet_counts: packet_counts.clone(),
         connect: typed,
         older_client: c.older_client(),
         info: Arc::new(ConnectionInfo {
             client_build: parts.client_build,
+            behind_proxy: parts.behind_proxy,
             ..Default::default()
         }),
     };
@@ -4955,6 +4987,11 @@ mod tests {
 
     /// Logs in through `c` and answers the `LoginFinished` profile.
     fn login_profile(c: &mut Connection, name: &str) -> login::GameProfile {
+        login_forwarded(c, name, &[])
+    }
+
+    /// [`login_profile`], answering a server that asks for a proxy's forwarding with `forwarded`.
+    fn login_forwarded(c: &mut Connection, name: &str, forwarded: &[u8]) -> login::GameProfile {
         c.send(
             &handshake::Serverbound::Intention(handshake::Intention {
                 protocol: horizon_protocol::PROTOCOL_VERSION,
@@ -4976,10 +5013,92 @@ mod tests {
         loop {
             let (id, payload) = c.recv().unwrap();
             match login::Clientbound::decode(id, &payload).unwrap() {
+                login::Clientbound::CustomQuery(q) => c
+                    .send(
+                        &login::Serverbound::CustomQueryAnswer(login::CustomQueryAnswer {
+                            transaction: q.transaction,
+                            payload: Some(forwarded.to_vec()),
+                        })
+                        .encode(),
+                    )
+                    .unwrap(),
                 login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(p) => return p.profile,
                 other => panic!("unexpected login packet {other:?}"),
             }
+        }
+    }
+
+    /// Behind a proxy that translates, the connection states the game's own protocol whatever the client is
+    /// on. The release the proxy forwards decides whether the code of conduct is asked for: 1.21.9 (773)
+    /// added the packet, so a 1.21.8 client (772) could never answer and would hold its place until the
+    /// prompt runs out. The connection itself keeps the game's packet ids.
+    #[test]
+    fn the_code_of_conduct_is_not_asked_of_an_older_client_behind_a_proxy() {
+        const SECRET: &[u8] = b"secret";
+        let config = crate::lan::NetConfig {
+            announce: false,
+            listen: false,
+            // Off here and on in the proxy, which reads it only when it starts: the release still counts.
+            accept_older_clients: false,
+            compression_threshold: -1,
+            forwarding_secret: Some(SECRET.to_vec()),
+            code_of_conducts: vec![("en_us".into(), "Be kind".into())],
+            ..crate::lan::NetConfig::loopback(0, "Proxied".into(), 8)
+        };
+        let lan = crate::lan::Lan::start_with(Arc::new(SyncData::empty()), config).unwrap();
+        for (name, protocol, asked) in [
+            ("Current", None, true),
+            ("Newer", Some("773"), true),
+            ("Older", Some("772"), false),
+        ] {
+            let mut w = horizon_protocol::buf::Writer::new();
+            w.varint(1);
+            w.string("203.0.113.9");
+            w.uuid(offline_uuid(name));
+            w.string(name);
+            w.varint(i32::from(protocol.is_some()));
+            if let Some(protocol) = protocol {
+                w.string("horizon:client_protocol");
+                w.string(protocol);
+                w.bool(false);
+            }
+            let mut forwarded = forwarding::hmac_sha256(SECRET, &w.data).to_vec();
+            forwarded.extend_from_slice(&w.data);
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (server, peer) = listener.accept().unwrap();
+            let shared = lan.shared.clone();
+            let worker = std::thread::spawn(move || {
+                let c = Connection::from_stream(server).unwrap();
+                let _ = super::serve_connection(c, peer, shared, None);
+            });
+            let mut c = Connection::from_stream(stream).unwrap();
+            c.reader
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let profile = login_forwarded(&mut c, name, &forwarded);
+            assert!(profile.properties.is_empty(), "{:?}", profile.properties);
+            c.send(
+                &login::Serverbound::LoginAcknowledged(horizon_protocol::packets::Empty).encode(),
+            )
+            .unwrap();
+            let got = loop {
+                let (id, payload) = c.recv().unwrap();
+                match cfg::Clientbound::decode(id, &payload).unwrap() {
+                    cfg::Clientbound::SelectKnownPacks(p) => c
+                        .send(&cfg::Serverbound::SelectKnownPacks(p).encode())
+                        .unwrap(),
+                    cfg::Clientbound::CodeOfConduct(_) => break true,
+                    cfg::Clientbound::FinishConfiguration(_) => break false,
+                    cfg::Clientbound::Disconnect(d) => panic!("{name}: {:?}", d.reason),
+                    _ => {}
+                }
+            };
+            assert_eq!(got, asked, "{name}");
+            drop(c);
+            worker.join().unwrap();
         }
     }
 
@@ -6508,6 +6627,15 @@ mod outgoing_budget_tests {
             b'b',
         ];
         // A 26.3 client takes the body as it is.
+        assert_eq!(
+            s.body_for_client(State::Play, play.clone()),
+            Some(play.clone())
+        );
+        // Nor is it renumbered for one a proxy in front translates for: the proxy does that.
+        s.info = Arc::new(ConnectionInfo {
+            behind_proxy: Some(horizon_protocol::adapter::ServerVersion::V1_21_4),
+            ..Default::default()
+        });
         assert_eq!(
             s.body_for_client(State::Play, play.clone()),
             Some(play.clone())

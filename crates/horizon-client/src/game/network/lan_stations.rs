@@ -1115,7 +1115,7 @@ impl Game<'_> {
         // judged by the input in the slot now: a swap it sent before this click is already in it,
         // whatever contents it was last sent.
         if let Some(host) = self.lan.as_mut() {
-            let older = host.hub.guest(conn).and_then(|g| g.sender.older_client);
+            let older = (host.hub.guest(conn)).and_then(|g| g.sender.client_release());
             let hub = &mut host.hub;
             let stand_in = host
                 .menus

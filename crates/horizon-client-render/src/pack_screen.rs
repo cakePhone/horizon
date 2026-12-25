@@ -2602,3 +2602,74 @@ mod icon_slot_tests {
         assert_eq!(frame(&screen, &other).2.len(), 3);
     }
 }
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+    use crate::screen_draw::test_hash::{hash_draws, test_language};
+
+    fn desc_text(len: usize) -> Text {
+        let words = [
+            "the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "pack", "with", "many",
+            "features", "and", "options",
+        ];
+        let mut s = String::new();
+        let mut i = 0usize;
+        while s.len() < len {
+            if i > 0 {
+                s.push(' ');
+            }
+            s.push_str(words[i % words.len()]);
+            i += 1;
+        }
+        s.truncate(len);
+        Text::literal(s)
+    }
+
+    fn pack_info(i: usize, desc: Text, title: &str) -> PackInfo {
+        PackInfo {
+            id: format!("file/Pack{i}"),
+            title: Text::literal(title),
+            description: desc,
+            description_style: Style::default(),
+            source: Source::BuiltIn,
+            compat: Compat::Compatible,
+            icon: None,
+            required: false,
+            position: Position::Top,
+            fixed: false,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn pack_screen_draw_hash_matches_the_old_implementation() {
+        let atlas = test_atlas();
+        let m = Measure(&atlas.font);
+        let _ = crate::lang::scoped(test_language(), || {
+            let expected = [
+                (40usize, 44usize, 0x62b4_44d6_b063_bc51u64),
+                (500, 44, 0x58e1_164c_363d_8627),
+                (2000, 44, 0x58e1_164c_363d_8627),
+                (8000, 44, 0x58e1_164c_363d_8627),
+            ];
+            for (len, draws_len, hash) in expected {
+                let packs: Vec<_> = (0..200)
+                    .map(|i| pack_info(i, desc_text(len), &format!("Pack {i}")))
+                    .collect();
+                let screen = PackScreen::new(
+                    &m,
+                    Text::literal("Select Packs"),
+                    480,
+                    270,
+                    false,
+                    packs,
+                    &[],
+                );
+                let draws = screen.draw(&m, (100, 100), 0, 0);
+                assert_eq!(draws.len(), draws_len, "desc_len {len}");
+                assert_eq!(hash_draws(&draws), hash, "desc_len {len}");
+            }
+        });
+    }
+}

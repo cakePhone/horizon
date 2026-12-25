@@ -26,6 +26,14 @@ was opened, and every detail here was checked against the recording.)
 
 Horizon asks for version 1 and accepts only version 1.
 
+## The client's protocol, from the server's own proxy
+
+`horizon-server`'s own proxy ([hosting.md](hosting.md#behind-the-servers-own-proxy-proxy)) forwards the same way. It
+translates for older clients itself, so its handshake always states the game's protocol. For such a client it adds
+one property, `horizon:client_protocol`, whose value is the client's protocol in decimal (`772`), without a
+signature of its own. The game takes it out of the profile, and skips what that release can't do (the code of
+conduct before 1.21.9). It never translates by it. Velocity sends no such property.
+
 ## What was observed
 
 | Request data | Answer's version | Payload |

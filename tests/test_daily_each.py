@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests.environment import patched_environment
 from tools.ci import daily_each, daily_summary, ignored_tests
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +59,27 @@ echo "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out
 
 def row(test, mark="daily", package="horizon-client", reference="lib"):
     return ignored_tests.Row(package, test, reference, mark, "tools/ci/ignored-tests/topic.txt")
+
+
+class BuildTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("cargo"), "needs Cargo to emit library-test artifacts")
+    def test_build_copies_the_test_executable_for_a_custom_library_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "Cargo.toml").write_text(
+                '[package]\nname = "fixture"\nversion = "0.1.0"\nedition = "2024"\n'
+                '[lib]\nname = "fixture_lib"\n', encoding="utf-8",
+            )
+            (root / "src").mkdir()
+            (root / "src/lib.rs").write_text("#[test] fn smoke() {}\n", encoding="utf-8")
+            program = root / "out" / ("tests.exe" if os.name == "nt" else "tests")
+            with patched_environment(CARGO_NET_OFFLINE="true", CARGO_TARGET_DIR=str(root / "target")), \
+                    mock.patch.object(daily_each, "ROOT", root):
+                subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=root, check=True, timeout=30)
+                self.assertEqual(daily_each.build("fixture", program), 0)
+
+            listed = subprocess.check_output([str(program), "--list"], cwd=root, text=True, timeout=30)
+            self.assertIn("smoke: test", listed)
 
 
 class ShardWithoutRunnableTests(unittest.TestCase):

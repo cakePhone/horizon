@@ -197,11 +197,8 @@ impl Launcher {
             self.disk_for = self.installed.clone();
             let (tags, tx) = (self.installed.clone(), self.tx.clone());
             std::thread::spawn(move || {
-                let disk = tags.into_iter().map(|t| {
-                    let n = backend::disk_use(&t);
-                    (t, n)
-                });
-                let _ = tx.send(Msg::DiskUse(disk.collect()));
+                let (disk, total) = backend::disk_use(&tags);
+                let _ = tx.send(Msg::DiskUse(disk, total));
             });
         }
         let on_disk = |tag: &String| {
@@ -210,7 +207,7 @@ impl Launcher {
                 .filter(|_| self.installed.contains(tag))
                 .map(|(_, n)| *n)
         };
-        let used: u64 = self.installed.iter().filter_map(on_disk).sum();
+        let used = self.disk_total;
         if t.glass {
             return self.glass_versions(&on_disk, used, cx);
         }

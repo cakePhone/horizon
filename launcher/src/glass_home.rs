@@ -537,7 +537,8 @@ impl Launcher {
                         false => tr("Building mods").into(),
                     },
                     self.native_progress
-                        .map(|p| build_mode::percent(Some(p)) as f32 / 100.),
+                        .and_then(|p| build_mode::percent(Some(p)))
+                        .map(|percent| percent as f32 / 100.),
                 )),
                 _ if wait_for_mod_scan(any_game_active, mods.is_some() && mod_state.is_none())
                     && ready

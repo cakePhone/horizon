@@ -384,7 +384,9 @@ impl Game<'_> {
                 let raw = self.persist_anon("minecraft:end_crystal", c.position);
                 let uuid = self.persist.uuids.get(&id).copied();
                 let tag = c.to_nbt(uuid.unwrap_or_else(random_uuid), raw);
-                crate::game::persist::with_raw(tag, self.persist.raw.get(&id))
+                let mut tag = crate::game::persist::with_raw(tag, self.persist.raw.get(&id));
+                self.save_portal_cooldown(id, &mut tag);
+                tag
             }
             Target::Dragon(id) => {
                 let d = self.dragon.get(id)?;

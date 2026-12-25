@@ -1445,6 +1445,14 @@ fn a_glide_into_a_wall_hurts_by_the_speed_it_lost() {
         .server_travel()
         .unwrap();
     assert!(
+        player.events.iter().any(|e| matches!(
+            e,
+            MotionEvent::Fall(crate::landing::FallEvent::Sound { .. })
+        )),
+        "{:?}",
+        player.events
+    );
+    assert!(
         player
             .hurt_log
             .last()
@@ -1455,12 +1463,13 @@ fn a_glide_into_a_wall_hurts_by_the_speed_it_lost() {
     assert!(player.health.health() < 20.0, "{}", player.health.health());
 }
 
-/// A client's own glide into a wall plays its fall sound but never hurts
-/// it (`handleFallFlyingCollisions`' playSound runs on both sides, the
-/// hurt is the server's alone), so the glider hears it.
+/// `LivingEntity.travelFallFlying` guards `handleFallFlyingCollisions` with
+/// `!this.level().isClientSide()`: a client's own glide into a wall neither
+/// emits a local fall-damage sound (even when a firework keeps pushing it
+/// against the wall every tick) nor hurts it.
 #[test]
 #[ignore = "daily"]
-fn a_clients_own_glide_into_a_wall_plays_the_fall_sound_and_does_not_hurt_it() {
+fn a_clients_own_glide_into_a_wall_does_not_play_fall_sound_or_hurt() {
     let Some(v) = crate::test_fixtures::vanilla() else {
         return;
     };
@@ -1496,16 +1505,16 @@ fn a_clients_own_glide_into_a_wall_plays_the_fall_sound_and_does_not_hurt_it() {
         health: &resources.health,
     };
     w.travel_fall_flying(&mut MoveGate::new()).unwrap();
+    // Simulate a firework boost re-accelerating the player into the wall on the next tick.
+    w.player.velocity = Vec3::new(0.85, 0.0, 0.0);
+    w.travel_fall_flying(&mut MoveGate::new()).unwrap();
     let is_fall = |e: &_| {
         matches!(
             e,
             MotionEvent::Fall(crate::landing::FallEvent::Sound { .. })
         )
     };
-    assert_eq!(w.player.events.iter().filter(|e| is_fall(e)).count(), 1);
-    // The sound must play only once on impact, not repeat on subsequent ticks (#12304):
-    w.travel_fall_flying(&mut MoveGate::new()).unwrap();
-    assert_eq!(w.player.events.iter().filter(|e| is_fall(e)).count(), 1);
+    assert_eq!(w.player.events.iter().filter(|e| is_fall(e)).count(), 0);
     assert!(
         !w.player
             .hurt_log

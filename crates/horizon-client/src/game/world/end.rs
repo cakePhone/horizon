@@ -1040,7 +1040,6 @@ impl Game<'_> {
         // a mod that cancels one keeps its fire out too.
         self.native_joins_flush(false, 0);
         self.tick_crystals();
-        self.count_down_crystal_portal_cooldowns();
         self.tick_eyes();
         self.tick_pending_gateways()?;
         if self.dimension_type().has_ender_dragon_fight {

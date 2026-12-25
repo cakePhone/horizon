@@ -199,6 +199,7 @@ fn run_in_tree(
         owners: rules.owners,
         can_harm_player: &(),
         border: rules.border,
+        portals: None,
     };
     let mut p = Projectile::new(
         ProjectileKind::Arrow {

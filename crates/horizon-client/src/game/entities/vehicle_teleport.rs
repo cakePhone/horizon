@@ -134,6 +134,7 @@ impl Game<'_> {
         let (stand_width, stand_height, _) = rider.dims_in_pose(mod_api::Pose::Standing);
         let (position, standing) = horizon_gameplay::vehicle_teleport::cart_dismount(
             cart,
+            self.minecart_improvements(),
             stand_width,
             stand_height,
             |pos| self.block_collision_shape(pos),

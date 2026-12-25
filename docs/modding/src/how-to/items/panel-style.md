@@ -34,7 +34,7 @@ game lays out each `RecipeView` with its own slots, arrow, flame, fluid wells an
 pages the recipes to the panel's height. Build a view with `RecipeView::new(layout, slots, results)`,
 then set `width` and `height` for a `Grid`, a `note` (a cooking time) or an `action` (a viewer's
 "+": `Some(true)` enabled, `Some(false)` greyed). Each slot and result cycles through its stacks, one
-a second. At most 256 recipes and 16 tabs are shown; an empty list of views shows the items again.
+a second. At most 4096 recipes and 16 tabs are shown; an empty list of views shows the items again.
 
 The player's clicks come back as `panel_event`: `SlotClicked` (the recipe, the slot, results after
 the slots, and the stack shown), `Action`, `Back`, `Tab` and `Page`. Sending the same title and tab

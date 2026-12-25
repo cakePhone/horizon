@@ -824,24 +824,30 @@ pub fn anim(
     y = y.to_radians();
     p.yrot("head", y);
     p.xrot("head", x.to_radians());
-    let prefix = if m.is_baby() {
-        "CamelBabyAnimation.CAMEL_BABY_"
-    } else {
-        "CamelAnimation.CAMEL_"
-    };
-    let get = |n: &str| animations.get(&format!("{prefix}{n}"));
-    if let Some(walk) = get("WALK") {
+    let baby = m.is_baby();
+    macro_rules! name {
+        ($n:literal) => {
+            if baby {
+                concat!("CamelBabyAnimation.CAMEL_BABY_", $n)
+            } else {
+                concat!("CamelAnimation.CAMEL_", $n)
+            }
+        };
+    }
+    if let Some(walk) = animations.get(name!("WALK")) {
         walk.apply_walk(s.pos, s.speed, 2.0, 2.5, p);
     }
     let age = s.age;
     for (state, name) in [
-        (&m.anim.states[0], "SIT"),
-        (&m.anim.states[1], "SIT_POSE"),
-        (&m.anim.states[2], "STANDUP"),
-        (&m.anim.states[3], "IDLE"),
-        (&m.anim.states[4], "DASH"),
+        (&m.anim.states[0], name!("SIT")),
+        (&m.anim.states[1], name!("SIT_POSE")),
+        (&m.anim.states[2], name!("STANDUP")),
+        (&m.anim.states[3], name!("IDLE")),
+        (&m.anim.states[4], name!("DASH")),
     ] {
-        if let (Some(ms), Some(a)) = (state.millis(age), get(name)) {
+        if let Some(ms) = state.millis(age)
+            && let Some(a) = animations.get(name)
+        {
             a.apply(ms, 1.0, p);
         }
     }

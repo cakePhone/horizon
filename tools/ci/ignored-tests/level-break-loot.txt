@@ -1,0 +1,2 @@
+horizon-client game::spill::level_break_loot_tests::a_level_break_copies_the_block_entity_as_a_player_break_does lib daily resources
+horizon-client game::spill::level_break_loot_tests::a_level_break_copies_what_a_mods_block_entity_adds lib daily resources

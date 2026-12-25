@@ -352,6 +352,10 @@ impl Game<'_> {
             } else {
                 to_world * native_hooks::hand_pose_matrix(pose)
             };
+            // SwingAnimationType.NONE: the hand stays where it is.
+            let none = (self.swing.current).is_some_and(|c| c.animation.kind == 0);
+            let progress = attack;
+            let attack = if none { 0.0 } else { attack };
             // The main hand on its arm, the off hand on the other one.
             let left = self.settings.main_hand_left != (hand == Hand::Off);
             // A Legacy sword held up hides the off hand's shield.
@@ -440,8 +444,9 @@ impl Game<'_> {
                     ItemPose::Crossbow {
                         ticks_used: (using && !charged).then_some(ticks_used),
                         charge_duration: owner.crossbow_charge_duration as f32,
-                        // Only the main hand turns a charged crossbow aside.
-                        charged: charged && hand == Hand::Main,
+                        // Only the main hand turns a charged crossbow aside, and only while
+                        // nothing swings, whatever the swing's type.
+                        charged: charged && hand == Hand::Main && progress < 0.001,
                     }
                 }
                 Some(ItemUseState::Other(UseAnimation::Trident)) => {
@@ -913,6 +918,52 @@ mod crack_sprite_tests {
 }
 
 #[cfg(test)]
+mod none_swing_tests {
+    use super::*;
+    use horizon_client::first_person::{SwingAnimation, SwingDescription, SwingState};
+
+    /// `SwingAnimationType.NONE` moves neither the hand nor the item. A charged crossbow is turned
+    /// aside only while nothing swings, and there this swing counts like any other.
+    #[test]
+    #[ignore = "daily"]
+    fn a_none_swing_only_straightens_a_charged_crossbow() {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            super::legacy_block_tests::setup_sword_player(game);
+            let mut moves = |stack: ItemStack| {
+                game.inventory[0] = Some(stack.clone());
+                game.visible_hands[0] = (0, Some(stack));
+                let none = SwingDescription {
+                    hand: Hand::Main,
+                    animation: SwingAnimation {
+                        kind: 0,
+                        duration: 6,
+                    },
+                    duration_ticks: 6,
+                };
+                let halfway = SwingState {
+                    current: Some(none),
+                    ticks: 4,
+                    old_animation: 0.5,
+                    animation: 0.5,
+                };
+                let [rest, swung] = [SwingState::default(), halfway].map(|swing| {
+                    game.swing = swing;
+                    let (vertices, _) = game.hand_geometry(0.0);
+                    vertices.iter().map(|v| v.pos).collect::<Vec<_>>()
+                });
+                assert!(!rest.is_empty());
+                rest != swung
+            };
+            assert!(!moves(ItemStack::new("minecraft:iron_sword", 1)));
+            let mut crossbow = ItemStack::new("minecraft:crossbow", 1);
+            let arrow = ItemStack::new("minecraft:arrow", 1);
+            crossbow.data_mut().charged.push(arrow);
+            assert!(moves(crossbow));
+        });
+    }
+}
+
+#[cfg(test)]
 mod legacy_block_tests {
     use super::*;
     use horizon_client::mobs::anim;
@@ -931,7 +982,7 @@ mod legacy_block_tests {
         }
     }
 
-    fn setup_sword_player(game: &mut Game<'_>) {
+    pub(super) fn setup_sword_player(game: &mut Game<'_>) {
         game.world.chunks.insert(
             (0, 0),
             std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),

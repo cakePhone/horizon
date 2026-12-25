@@ -1,14 +1,14 @@
 //! UUIDs as vanilla's four-int form, to and from their text form.
 
 pub fn uuid_text(u: [i32; 4]) -> String {
-    let hex: String = u.iter().map(|v| format!("{:08x}", *v as u32)).collect();
+    let [a, b, c, d] = u.map(|v| v as u32);
+    // One allocation: name tags and team lookups ask this of each entity every frame.
     format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
+        "{a:08x}-{:04x}-{:04x}-{:04x}-{:04x}{d:08x}",
+        b >> 16,
+        b & 0xffff,
+        c >> 16,
+        c & 0xffff
     )
 }
 pub fn uuid_from_text(s: &str) -> Option<[i32; 4]> {
@@ -52,6 +52,7 @@ mod tests {
     fn uuid_from_text_parses_hex_and_dashes() {
         let u = [0x01234567, -0x76543211, 0x01234567, -0x76543211];
         let text = uuid_text(u);
+        assert_eq!(text, "01234567-89ab-cdef-0123-456789abcdef");
         assert_eq!(uuid_from_text(&text), Some(u));
         let undashed: String = text.chars().filter(|c| *c != '-').collect();
         assert_eq!(uuid_from_text(&undashed), Some(u));

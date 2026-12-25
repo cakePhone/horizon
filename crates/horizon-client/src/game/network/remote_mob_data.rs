@@ -535,8 +535,8 @@ fn swirls(list: &[Particle], builtin: &Builtin) -> Vec<ParticleOptions> {
 use super::villager_client::villager_data;
 
 impl Game<'_> {
-    /// SetEntityData for a mob of the server's.
-    pub(super) fn remote_mob_data(&mut self, id: i32, values: &[(u8, i32, Value)]) {
+    /// SetEntityData for a mob of the server's, at `mob_at` in `mobs`.
+    pub(super) fn remote_mob_data(&mut self, mob_at: Option<usize>, values: &[(u8, i32, Value)]) {
         let Some(r) = &self.remote else {
             return;
         };
@@ -547,7 +547,7 @@ impl Game<'_> {
             _ => None,
         });
         let professions = r.professions.clone();
-        if let Some(m) = self.mob_index.get_mut(&mut self.mobs, id as u32) {
+        if let Some(m) = mob_at.map(|i| &mut self.mobs[i]) {
             let stare_sound =
                 super::villager_client::receive(m, values, &r.builtin, r.entity_id, &professions);
             apply_registry_data(m, values, &r.registries, self.world.game_time);

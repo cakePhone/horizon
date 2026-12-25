@@ -1426,8 +1426,9 @@ impl Game<'_> {
                 }
             }
             EffectAction::Hurt(source, amount) => {
-                let mut canceled = false;
-                if let Some(id) = self.motion.health.damage.id(source)
+                let events_before = p.events.len();
+                let source_id = self.motion.health.damage.id(source);
+                if let Some(id) = source_id
                     && let Ok(o) = p.hurt_caused_by(
                         crate::game::entity::damage_level_of!(self, scoped on player),
                         &self.motion.health,
@@ -1440,11 +1441,11 @@ impl Game<'_> {
                         false,
                     )
                 {
-                    canceled = o.canceled;
                     shoulders_to_remove = o.shoulders_to_remove;
                 }
-
-                self.combat.forget_noted(canceled);
+                let recorded =
+                    super::combat::hit_recorded(p.events.get(events_before..), source_id);
+                self.combat.finish_hit(source, recorded);
             }
             EffectAction::Poison => {
                 if p.health.health() > 1.0

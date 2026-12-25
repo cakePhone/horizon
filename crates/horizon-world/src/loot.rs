@@ -346,6 +346,8 @@ pub struct ExplorationMap {
     pub zoom: u8,
     pub search_radius: i32,
     pub skip_existing_chunks: bool,
+    /// A later `filtered` discards the stack when the search finds nothing.
+    pub required: bool,
 }
 impl ExplorationMap {
     /// The function's fields with their codec defaults (`DEFAULT_DESTINATION`
@@ -365,6 +367,7 @@ impl ExplorationMap {
             zoom: f["zoom"].as_u64().unwrap_or(2) as u8,
             search_radius: f["search_radius"].as_i64().unwrap_or(50) as i32,
             skip_existing_chunks: f["skip_existing_chunks"].as_bool().unwrap_or(true),
+            required: false,
         }
     }
 }
@@ -659,10 +662,26 @@ pub fn level_value(v: &Value, level: i32) -> f32 {
                 let value = level_value(&v["value"], level);
                 let min = v["min"].as_f64().unwrap_or(0.) as f32;
                 let max = v["max"].as_f64().unwrap_or(0.) as f32;
-                value.clamp(min, max)
+                // Math.clamp: a NaN stays NaN. Unlike `f32::clamp`, min > max does not panic.
+                if value < min {
+                    min
+                } else if value > max {
+                    max
+                } else {
+                    value
+                }
             }
             "minecraft:fraction" => {
-                level_value(&v["numerator"], level) / level_value(&v["denominator"], level)
+                let denominator = level_value(&v["denominator"], level);
+                if denominator == 0. {
+                    0.
+                } else {
+                    level_value(&v["numerator"], level) / denominator
+                }
+            }
+            "minecraft:exponent" => {
+                let base = f64::from(level_value(&v["base"], level));
+                horizon_core::jmath::pow(base, f64::from(level_value(&v["power"], level))) as f32
             }
             "minecraft:levels_squared" => {
                 (level * level) as f32 + v["added"].as_f64().unwrap_or(0.) as f32
@@ -825,6 +844,20 @@ pub fn list_operation_capped<T: Clone>(
         // `replace_all`, and a mode the codec refuses
         _ => values,
     }
+}
+
+/// `LimitCount.run`: `count` kept in `limit`, which is one number (both
+/// bounds) or a `min` and a `max`, each a number provider `int` draws.
+/// Shared with the items engine.
+pub fn limited_count(limit: &Value, count: i32, mut int: impl FnMut(&Value) -> i32) -> i32 {
+    if limit.is_number() || limit.get("type").is_some() {
+        return int(limit);
+    }
+    let mut bound = |key: &str| (!limit[key].is_null()).then(|| int(&limit[key]));
+    let min = bound("min").unwrap_or(i32::MIN);
+    // `IntLimit.clamp`: bounds that cross meet at the minimum.
+    let max = bound("max").unwrap_or(i32::MAX).max(min);
+    count.clamp(min, max)
 }
 
 /// `DyeColor.getTextureDiffuseColor` in `DyeColor.VALUES` order (white to
@@ -1306,6 +1339,25 @@ fn nbt_path_edit(node: &mut Tag, segs: &[PathSeg], leaf: &mut dyn FnMut(&mut Tag
     }
 }
 
+/// Whether the provider `value` is in `range`: one number provider it must
+/// equal, or a `min` and a `max`, each a provider `draw` reads. With neither
+/// bound the value is not drawn. Shared with the items engine.
+pub fn value_in_range<T: PartialOrd>(
+    range: &Value,
+    value: &Value,
+    mut draw: impl FnMut(&Value) -> T,
+) -> bool {
+    if range.is_number() || range.get("type").is_some() {
+        return draw(value) == draw(range);
+    }
+    if range["min"].is_null() && range["max"].is_null() {
+        return true;
+    }
+    let value = draw(value);
+    (range["min"].is_null() || value >= draw(&range["min"]))
+        && (range["max"].is_null() || value <= draw(&range["max"]))
+}
+
 /// `CompoundTag.merge` on tags: a nested compound on both sides merges key
 /// by key, any other value replaces the one the target had.
 fn tag_merge_into(target: &mut horizon_core::nbt::Compound, source: &horizon_core::nbt::Compound) {
@@ -1391,77 +1443,9 @@ pub fn apply_copy_ops(target: &mut horizon_core::nbt::Compound, source: &Tag, op
 /// A generated stack as an `ItemStackTemplate` tag, for the container
 /// components `set_contents`/`modify_contents` carry: the modelled fields
 /// in their saved component forms, then the stack's component patch in
-/// order over them (the order the item layer applies them back).
+/// order over them ([`LootStack::patch`]).
 fn loot_stack_template(stack: &LootStack) -> Tag {
-    let mut components = horizon_core::nbt::Compound::new();
-    let put = |components: &mut horizon_core::nbt::Compound, id: &str, tag: Tag| {
-        components.insert(id.into(), tag);
-    };
-    if stack.damage != 0 {
-        put(&mut components, "minecraft:damage", Tag::Int(stack.damage));
-    }
-    if !stack.enchantments.is_empty() {
-        let levels = Tag::compound([("levels", levels_tag(&stack.enchantments))]);
-        put(&mut components, stack.enchantments_id(), levels);
-    }
-    if let Some(potion) = &stack.potion {
-        put(
-            &mut components,
-            "minecraft:potion_contents",
-            Tag::compound([("potion", Tag::String(potion.as_str().into()))]),
-        );
-    }
-    if let Some(amplifier) = stack.ominous_amplifier.filter(|a| *a > 0) {
-        put(
-            &mut components,
-            "minecraft:ominous_bottle_amplifier",
-            Tag::Int(amplifier),
-        );
-    }
-    if !stack.stew_effects.is_empty() {
-        let effects = stack
-            .stew_effects
-            .iter()
-            .map(|(id, duration)| {
-                let mut fields = vec![("id", Tag::String(id.as_str().into()))];
-                if *duration != 160 {
-                    fields.push(("duration", Tag::Int(*duration)));
-                }
-                Tag::compound(fields)
-            })
-            .collect();
-        put(
-            &mut components,
-            "minecraft:suspicious_stew_effects",
-            Tag::List(effects),
-        );
-    }
-    for (id, text) in &stack.names {
-        put(
-            &mut components,
-            id,
-            horizon_core::json_nbt::json_to_tag(text).unwrap_or(Tag::End),
-        );
-    }
-    for (id, value) in &stack.components {
-        match value {
-            Some(tag) => {
-                let removed: horizon_core::nbt::JavaString = format!("!{id}").as_str().into();
-                components.remove(&removed);
-                put(&mut components, id, tag.clone());
-            }
-            None => {
-                // A removal is a `!`-prefixed empty-compound patch entry,
-                // as the item layer reads them, so a template keeps the
-                // removal instead of merely dropping the modelled entry:
-                // a plain absence would read back as the item's default.
-                let key: horizon_core::nbt::JavaString = id.as_str().into();
-                components.remove(&key);
-                let removed: horizon_core::nbt::JavaString = format!("!{id}").as_str().into();
-                components.insert(removed, Tag::Compound(Default::default()));
-            }
-        }
-    }
+    let components = stack.patch();
     let mut fields = vec![("id", Tag::String(stack.item.as_str().into()))];
     if stack.count != 1 {
         fields.push(("count", Tag::Int(stack.count)));
@@ -1472,10 +1456,86 @@ fn loot_stack_template(stack: &LootStack) -> Tag {
     Tag::compound(fields)
 }
 
+impl LootStack {
+    /// The stack's component patch as saved: the modelled fields, then the patch over them.
+    pub fn patch(&self) -> horizon_core::nbt::Compound {
+        let mut components = horizon_core::nbt::Compound::new();
+        let put = |components: &mut horizon_core::nbt::Compound, id: &str, tag: Tag| {
+            components.insert(id.into(), tag);
+        };
+        if self.damage != 0 {
+            put(&mut components, "minecraft:damage", Tag::Int(self.damage));
+        }
+        if !self.enchantments.is_empty() {
+            let levels = Tag::compound([("levels", levels_tag(&self.enchantments))]);
+            put(&mut components, self.enchantments_id(), levels);
+        }
+        if let Some(potion) = &self.potion {
+            put(
+                &mut components,
+                "minecraft:potion_contents",
+                Tag::compound([("potion", Tag::String(potion.as_str().into()))]),
+            );
+        }
+        if let Some(amplifier) = self.ominous_amplifier.filter(|a| *a > 0) {
+            put(
+                &mut components,
+                "minecraft:ominous_bottle_amplifier",
+                Tag::Int(amplifier),
+            );
+        }
+        if !self.stew_effects.is_empty() {
+            let effects = self
+                .stew_effects
+                .iter()
+                .map(|(id, duration)| {
+                    let mut fields = vec![("id", Tag::String(id.as_str().into()))];
+                    if *duration != 160 {
+                        fields.push(("duration", Tag::Int(*duration)));
+                    }
+                    Tag::compound(fields)
+                })
+                .collect();
+            put(
+                &mut components,
+                "minecraft:suspicious_stew_effects",
+                Tag::List(effects),
+            );
+        }
+        for (id, text) in &self.names {
+            put(
+                &mut components,
+                id,
+                horizon_core::json_nbt::json_to_tag(text).unwrap_or(Tag::End),
+            );
+        }
+        for (id, value) in &self.components {
+            match value {
+                Some(tag) => {
+                    let removed: horizon_core::nbt::JavaString = format!("!{id}").as_str().into();
+                    components.remove(&removed);
+                    put(&mut components, id, tag.clone());
+                }
+                None => {
+                    // A removal is a `!`-prefixed empty-compound patch entry,
+                    // as the item layer reads them, so a template keeps the
+                    // removal instead of merely dropping the modelled entry:
+                    // a plain absence would read back as the item's default.
+                    let key: horizon_core::nbt::JavaString = id.as_str().into();
+                    components.remove(&key);
+                    let removed: horizon_core::nbt::JavaString = format!("!{id}").as_str().into();
+                    components.insert(removed, Tag::Compound(Default::default()));
+                }
+            }
+        }
+        components
+    }
+}
+
 impl LootData {
     /// A stack from its saved template, as `PatchedDataComponentMap.fromPatch` reads it:
     /// what the item's defaults make redundant is dropped.
-    fn stack_from_template(&self, tag: &Tag) -> Option<LootStack> {
+    pub fn stack_from_template(&self, tag: &Tag) -> Option<LootStack> {
         let Some(Tag::String(item)) = tag.get("id") else {
             return None;
         };
@@ -1493,7 +1553,9 @@ impl LootData {
             }
             let id = loot_id(&id);
             match id.as_str() {
-                id if id == stack.enchantments_id() => {
+                id if id == stack.enchantments_id()
+                    && !stack_components::levels(value).is_empty() =>
+                {
                     stack.enchantments = stack_components::levels(value);
                 }
                 "minecraft:damage" | "minecraft:ominous_bottle_amplifier" => {
@@ -1667,6 +1729,7 @@ mod load_resources;
 mod stack_components;
 use crate::item_predicate::{ItemLookup, int_of, matches_stack, tag_str, unsigned_byte_of};
 pub mod nesting;
+pub mod number_math;
 #[cfg(test)]
 mod roll_depth_tests;
 use load_resources::{hash_files, load_kind};
@@ -1913,7 +1976,7 @@ impl LootData {
         let mut c = Context {
             query: query::current_query(),
             data: self,
-            random: LegacyRandom::new(0),
+            random: &mut LegacyRandom::new(0),
             biome: None,
             visited: Vec::new(),
             luck: 0.0,
@@ -2015,7 +2078,7 @@ impl LootData {
         let mut c = Context {
             query: query::current_query(),
             data: self,
-            random: random.clone(),
+            random,
             biome: None,
             visited: Vec::new(),
             luck: params.luck,
@@ -2029,7 +2092,6 @@ impl LootData {
         let mut items = Vec::new();
         c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));
         c.finish_root(Some(table), &mut items);
-        *random = c.random;
         items
     }
     /// LootTable.getRandomItems with an empty context (a trial spawner's
@@ -2042,6 +2104,83 @@ impl LootData {
     ) -> Vec<LootStack> {
         self.roll_container_with(table, random, ContainerLootContext::default())
             .unwrap_or_default()
+    }
+    /// The function `f` on one stack, its `condition` already tested: for the items engine,
+    /// which runs its own conditions and its own `sequence`, `filtered` and `discard`.
+    pub fn run_function<R: RandomSource>(
+        &self,
+        f: &Value,
+        stack: LootStack,
+        random: &mut R,
+    ) -> LootStack {
+        let mut c = Context {
+            query: query::current_query(),
+            data: self,
+            random,
+            biome: None,
+            visited: Vec::new(),
+            luck: 0.0,
+            open_water: None,
+            entity: None,
+            enchanted_level: None,
+            origin: None,
+            enchant_level: 0,
+            thrown: false,
+        };
+        c.run(f, stack)
+    }
+    /// The item modifiers a `modifier` string names (`HolderSet`): an id, or a tag's in order.
+    /// The caller guards each id with [`nesting::follow`].
+    pub fn named_modifiers(&self, name: &Value) -> Vec<(String, &Value)> {
+        let ids = self.holder_set("item_modifier", name).into_iter();
+        ids.filter_map(|id| self.modifiers.get(&id).map(|f| (id, f)))
+            .collect()
+    }
+    /// `FilteredFunction.run`: the function `stack` goes on to. A map still to be searched
+    /// counts as found, and is `required` when not finding it would discard the stack.
+    pub fn filtered_branch<'f>(&self, f: &'f Value, stack: &mut LootStack) -> &'f Value {
+        let branch = |pass| if pass { &f["on_pass"] } else { &f["on_fail"] };
+        let pass = self.item_matches(&f["item_filter"], stack);
+        if let Some(search) = stack.exploration.take() {
+            stack.map = false;
+            let unfound = self.item_matches(&f["item_filter"], stack);
+            let required = search.required
+                || unfound != pass && self.discards(branch(unfound), &mut HashMap::new());
+            stack.map = true;
+            stack.exploration = Some(Box::new(ExplorationMap {
+                required,
+                ..*search
+            }));
+        }
+        branch(pass)
+    }
+    /// Whether the `modifier` `m` discards every stack. `known` holds the answers for the named
+    /// ones, which can name each other over and over.
+    fn discards(&self, m: &Value, known: &mut HashMap<String, bool>) -> bool {
+        let Some(_level) = nesting::enter() else {
+            return false;
+        };
+        match m {
+            Value::String(_) => self.named_modifiers(m).into_iter().any(|(id, f)| {
+                if let Some(answer) = known.get(&id) {
+                    return *answer;
+                }
+                let answer =
+                    nesting::follow("modifier", &id).is_some_and(|_active| self.discards(f, known));
+                known.insert(id, answer);
+                answer
+            }),
+            Value::Array(list) => list.iter().any(|f| self.discards(f, known)),
+            _ if !m["condition"].is_null() => false,
+            _ => match m["type"].as_str() {
+                Some("minecraft:discard") => true,
+                Some("minecraft:sequence") => self.discards(&m["functions"], known),
+                Some("minecraft:filtered") => {
+                    self.discards(&m["on_pass"], known) && self.discards(&m["on_fail"], known)
+                }
+                _ => false,
+            },
+        }
     }
     /// `ItemStack.getMaxStackSize` of a rolled stack: its last `max_stack_size`
     /// patch, 1 when that patch removes it (`getOrDefault(MAX_STACK_SIZE, 1)`;
@@ -2225,10 +2364,10 @@ fn shuffle_and_split(result: &mut Vec<LootStack>, slots: usize, random: &mut imp
     shuffle(result, random);
 }
 
-struct Context<'a, R> {
+struct Context<'a, 'r, R> {
     query: std::rc::Rc<query::LootQuery>,
     data: &'a LootData,
-    random: R,
+    random: &'r mut R,
     biome: Option<&'a str>,
     visited: Vec<String>,
     /// LootContext.getLuck.
@@ -2258,7 +2397,7 @@ struct Context<'a, R> {
     /// throwing draw itself).
     thrown: bool,
 }
-type Sink<'s, R> = dyn FnMut(&mut Context<'_, R>, LootStack) + 's;
+type Sink<'s, R> = dyn FnMut(&mut Context<'_, '_, R>, LootStack) + 's;
 
 /// `LocationCheck.test` / `LocationPredicate.matches` against a captured
 /// [`LootPlace`]: the predicate at `ORIGIN + offset`. A field whose data the
@@ -2516,7 +2655,7 @@ pub fn block_predicate_matches(
         .is_some_and(|p| !p.is_empty())
 }
 
-impl<R: RandomSource> Context<'_, R> {
+impl<R: RandomSource> Context<'_, '_, R> {
     /// A `LootContext.EntityTarget` parameter.
     fn target(&self, name: &str) -> Option<&LootEntity> {
         let p = self.entity?;
@@ -2542,7 +2681,7 @@ impl<R: RandomSource> Context<'_, R> {
             .living_attacker()
             .map_or(0, |a| data.enchantment_level(enchantment, a));
         let level = match &mut self.enchanted_level {
-            Some(ask) => ask(&mut self.random, enchantment, level),
+            Some(ask) => ask(self.random, enchantment, level),
             None => level,
         };
         level.min(MAX_LOOT_LEVEL)
@@ -2623,26 +2762,74 @@ impl<R: RandomSource> Context<'_, R> {
         match v {
             Value::Number(_) => int_value(v).unwrap_or(0) as i32,
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
+                "minecraft:conditional"
+                | "minecraft:number_dispatcher"
+                | "minecraft:weighted_list" => {
+                    self.chosen_number(v).map_or(0, |(_level, v)| self.int(v))
+                }
                 "minecraft:constant" => self.int(&v["value"]),
                 "minecraft:uniform" => {
                     let min = self.int(&v["min"]);
                     let max = self.int(&v["max"]);
-                    next_int(&mut self.random, min, max)
+                    next_int(self.random, min, max)
                 }
                 "minecraft:binomial" => {
                     let n = self.int(&v["n"]);
                     let p = self.float(&v["p"]);
                     (0..n).filter(|_| self.random.next_float() < p).count() as i32
                 }
-                _ => 0,
+                "minecraft:from_float" => number_math::from_float(self.float(&v["input"])),
+                _ => number_math::int(v, |x| self.int(x)).unwrap_or(0),
             },
             _ => 0,
         }
+    }
+    /// The provider a `conditional`, a `number_dispatcher` or a
+    /// `weighted_list` picks; none reads as 0. The level is held while the
+    /// chosen provider is read, which may choose again.
+    fn chosen_number<'v>(&mut self, v: &'v Value) -> Option<(nesting::Level, &'v Value)> {
+        let level = nesting::enter()?;
+        let chosen = match v["type"].as_str()? {
+            "minecraft:conditional" if self.condition(&v["condition"]) => v.get("on_true"),
+            "minecraft:conditional" => v.get("on_false"),
+            "minecraft:number_dispatcher" => v["cases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|case| self.condition(&case["condition"]))
+                .map_or(v.get("default"), |case| case.get("value")),
+            _ => {
+                let entries = v["distribution"].as_array()?;
+                // Codec.INT cuts a decimal weight, so 0.5 is 0.
+                let weight = |e: &Value| match &e["weight"] {
+                    Value::Null => 1,
+                    weight => int_value(weight).unwrap_or(0).max(0),
+                };
+                // `WeightedRandom.getTotalWeight` refuses a total past an int.
+                let total =
+                    i32::try_from(entries.iter().map(weight).fold(0, i64::saturating_add)).ok()?;
+                if total == 0 {
+                    return None;
+                }
+                let mut pick = i64::from(self.random.next_int_bound(total).unwrap_or(0));
+                let chosen = entries.iter().find(|e| {
+                    pick -= weight(e);
+                    pick < 0
+                })?;
+                chosen.get("data")
+            }
+        }?;
+        Some((level, chosen))
     }
     fn float(&mut self, v: &Value) -> f32 {
         match v {
             Value::Number(n) => n.as_f64().unwrap_or(0.) as f32,
             Value::Object(_) => match v["type"].as_str().unwrap_or("") {
+                "minecraft:conditional"
+                | "minecraft:number_dispatcher"
+                | "minecraft:weighted_list" => self
+                    .chosen_number(v)
+                    .map_or(0., |(_level, v)| self.float(v)),
                 "minecraft:constant" => self.float(&v["value"]),
                 "minecraft:uniform" => {
                     let min = self.float(&v["min"]);
@@ -2656,7 +2843,8 @@ impl<R: RandomSource> Context<'_, R> {
                 // `EnchantmentLevelProvider`: its amount at the level the
                 // evaluated enchantment carries as ENCHANTMENT_LEVEL.
                 "minecraft:enchantment_level" => level_value(&v["amount"], self.enchant_level),
-                _ => 0.,
+                "minecraft:from_int" => self.int(&v["input"]) as f32,
+                _ => number_math::float(v, |x| self.float(x)).unwrap_or(0.),
             },
             _ => 0.,
         }
@@ -2749,10 +2937,21 @@ impl<R: RandomSource> Context<'_, R> {
                             direct == want
                         })
                 }
+                // IntValueCheck and FloatValueCheck: the value drawn first,
+                // then the bounds it is tested against.
+                "minecraft:int_value_check" => {
+                    value_in_range(&c["test"], &c["value"], |v| self.int(v))
+                }
+                "minecraft:float_value_check" => {
+                    value_in_range(&c["test"], &c["value"], |v| self.float(v))
+                }
                 "minecraft:random_chance" => {
                     let chance = self.float(&c["chance"]);
                     self.random.next_float() < chance
                 }
+                // ExplosionCondition: no roll of this engine carries an
+                // EXPLOSION_RADIUS, and without one it always holds.
+                "minecraft:survives_explosion" => true,
                 "minecraft:location_check" => self.location_matches(c),
                 // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
                 // parameter, absent from every loot context vanilla builds
@@ -2792,10 +2991,8 @@ impl<R: RandomSource> Context<'_, R> {
             // `HolderSet`: a tag, one function or a list.
             Value::String(_) => {
                 let mut stack = stack;
-                for id in data.holder_set("item_modifier", m) {
-                    if let Some(f) = data.modifiers.get(&id)
-                        && let Some(_active) = nesting::follow("modifier", &id)
-                    {
+                for (id, f) in data.named_modifiers(m) {
+                    if let Some(_active) = nesting::follow("modifier", &id) {
                         stack = self.modify(f, stack);
                     }
                 }
@@ -2823,15 +3020,7 @@ impl<R: RandomSource> Context<'_, R> {
                 stack.count = base + self.int(&f["count"]);
             }
             "minecraft:limit_count" => {
-                let limit = &f["limit"];
-                let mut count = stack.get_count();
-                if let Some(min) = int_value(&limit["min"]) {
-                    count = count.max(min as i32);
-                }
-                if let Some(max) = int_value(&limit["max"]) {
-                    count = count.min(max as i32);
-                }
-                stack.count = count;
+                stack.count = limited_count(&f["limit"], stack.get_count(), |v| self.int(v));
             }
             "minecraft:set_damage" => {
                 let read = |id| data.component(&stack, id);
@@ -2875,7 +3064,7 @@ impl<R: RandomSource> Context<'_, R> {
                         .next_int_bound(options.len() as i32)
                         .unwrap_or(0) as usize;
                     let e = &data.enchantments[options[pick]];
-                    let level = next_int(&mut self.random, 1, e.max_level);
+                    let level = next_int(self.random, 1, e.max_level);
                     // A new book: the count and components don't carry over.
                     if book {
                         stack = LootStack::new("minecraft:enchanted_book");
@@ -2998,8 +3187,7 @@ impl<R: RandomSource> Context<'_, R> {
                 }
             }
             "minecraft:filtered" => {
-                let pass = self.item_matches(&f["item_filter"], &stack);
-                let branch = if pass { &f["on_pass"] } else { &f["on_fail"] };
+                let branch = data.filtered_branch(f, &mut stack);
                 stack = self.modify(branch, stack);
             }
             "minecraft:discard" => stack = LootStack::empty(),
@@ -3669,9 +3857,6 @@ impl<R: RandomSource> Context<'_, R> {
         }
         stack
     }
-    fn item_matches(&self, p: &Value, stack: &LootStack) -> bool {
-        self.data.item_matches(p, stack)
-    }
     /// EnchantmentHelper.selectEnchantment.
     fn select_enchantments(
         &mut self,
@@ -3709,7 +3894,7 @@ impl<R: RandomSource> Context<'_, R> {
         let pick = |random: &mut R, list: &[(usize, i32)]| weighted_enchantment(data, random, list);
         // A `WeightedRandom` throw discards the picks made so far and
         // propagates out of the roll (see `Context::thrown`).
-        match pick(&mut self.random, &available) {
+        match pick(self.random, &available) {
             Ok(one) => results.extend(one),
             Err(_) => {
                 self.thrown = true;
@@ -3723,7 +3908,7 @@ impl<R: RandomSource> Context<'_, R> {
             if available.is_empty() {
                 break;
             }
-            match pick(&mut self.random, &available) {
+            match pick(self.random, &available) {
                 Ok(one) => results.extend(one),
                 Err(_) => {
                     self.thrown = true;
@@ -3980,7 +4165,7 @@ impl<R: RandomSource> Context<'_, R> {
     fn create(&mut self, choice: &Choice<'_>, sink: &mut Sink<'_, R>) {
         let entry = choice.entry;
         let modifier = &entry["modifier"];
-        let mut out = |c: &mut Context<'_, R>, stack: LootStack| {
+        let mut out = |c: &mut Context<'_, '_, R>, stack: LootStack| {
             if c.thrown {
                 return;
             }
@@ -5575,6 +5760,92 @@ mod native_kinds_tests {
         assert_eq!(counts, [64, 64, 2]);
     }
 
+    /// A count picked by a condition, by the first case that holds, or by
+    /// weight.
+    #[test]
+    fn a_count_reads_a_choosing_provider() {
+        let chance = |n: i32| format!(r#"{{"type":"minecraft:random_chance","chance":{n}}}"#);
+        let (never, always) = (chance(0), chance(1));
+        for (provider, expected) in [
+            (
+                format!(
+                    r#"{{"type":"minecraft:conditional","condition":{always},"on_true":5,"on_false":2}}"#
+                ),
+                5,
+            ),
+            (
+                format!(
+                    r#"{{"type":"minecraft:conditional","condition":{never},"on_true":5,"on_false":2}}"#
+                ),
+                2,
+            ),
+            (
+                format!(
+                    r#"{{"type":"minecraft:number_dispatcher","default":9,"cases":[
+                    {{"condition":{never},"value":3}},{{"condition":{always},"value":4}}]}}"#
+                ),
+                4,
+            ),
+            (
+                format!(
+                    r#"{{"type":"minecraft:number_dispatcher","default":9,"cases":[
+                    {{"condition":{never},"value":3}}]}}"#
+                ),
+                9,
+            ),
+            (
+                r#"{"type":"minecraft:weighted_list","distribution":[
+                    {"data":3,"weight":0},{"data":7,"weight":2}]}"#
+                    .to_owned(),
+                7,
+            ),
+            // A decimal weight is cut to an int, so 0.5 is never picked.
+            (
+                r#"{"type":"minecraft:weighted_list","distribution":[
+                    {"data":3,"weight":0.5},{"data":7,"weight":1}]}"#
+                    .to_owned(),
+                7,
+            ),
+        ] {
+            let data = table(
+                "choice_numbers",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:stick",
+                        "modifier":{{"type":"minecraft:set_count","count":{provider}}}}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items[0].count, expected, "{provider}");
+        }
+    }
+
+    /// Choosing providers nested past the depth limit read as 0, and a weight
+    /// past an int picks nothing.
+    #[test]
+    fn choosing_providers_stop_at_their_limits() {
+        let data = table("choice_limits", "{}");
+        let count = |links: u32, weight: i64| {
+            let mut count = serde_json::json!(5);
+            for _ in 0..links {
+                count = serde_json::json!({"type":"minecraft:weighted_list",
+                    "distribution":[{"data":count,"weight":weight}]});
+            }
+            let table = serde_json::json!({"pools":[{"rolls":count,
+                "entries":[{"type":"minecraft:item","name":"minecraft:stick"}]}]});
+            let mut random = LegacyRandom::new(1);
+            data.roll_inline(&table, &mut random).len()
+        };
+        assert_eq!(count(10, 1), 5);
+        assert_eq!(count(1, i64::from(i32::MAX) + 1), 0);
+        // The server thread's stack is larger than a test's.
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new().stack_size(8 << 20);
+            let deep = thread.spawn_scoped(scope, || count(nesting::MAX_DEPTH + 1, 1));
+            assert_eq!(deep.unwrap().join().unwrap(), 0);
+        });
+    }
+
     /// `SetAttributesFunction`: a modifier replaces the entry with its
     /// attribute and id, other entries stay, and `replace` starts empty.
     #[test]
@@ -5711,6 +5982,46 @@ mod native_kinds_tests {
             ]
         );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// `LimitCount`: one number is both bounds, and a bound may be a provider.
+    #[test]
+    fn limit_count_reads_exact_and_provider_bounds() {
+        for (limit, expected) in [
+            ("3", 3),
+            (r#"{"max":{"type":"minecraft:constant","value":4}}"#, 4),
+        ] {
+            let data = table(
+                "limit_count",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"entries":[{{"type":"minecraft:item","name":"minecraft:stick","modifier":[
+                        {{"type":"minecraft:set_count","count":10}},
+                        {{"type":"minecraft:limit_count","limit":{limit}}}]}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items[0].count, expected, "{limit}");
+        }
+        // Bounds that cross once drawn meet at the minimum: vanilla 26.4.1 gives 13
+        // for each of these seeds.
+        let limit: Value = serde_json::from_str(
+            r#"{"min":{"type":"minecraft:uniform","min":11,"max":14},
+                "max":{"type":"minecraft:uniform","min":2,"max":4}}"#,
+        )
+        .unwrap();
+        for seed in [1, 17, 1234] {
+            let mut random = LegacyRandom::new(seed);
+            let count = limited_count(&limit, 10, |v| match v["type"].as_str() {
+                Some(_) => next_int(
+                    &mut random,
+                    v["min"].as_i64().unwrap() as i32,
+                    v["max"].as_i64().unwrap() as i32,
+                ),
+                None => 0,
+            });
+            assert_eq!(count, 13, "seed {seed}");
+        }
     }
 
     /// `CopyNameFunction` from the entity and from the block entity; an
@@ -6230,6 +6541,22 @@ mod native_kinds_tests {
         );
     }
 
+    /// `ExplosionCondition` holds where no explosion decays the loot.
+    #[test]
+    fn survives_explosion_holds_without_an_explosion() {
+        let data = table(
+            "survives",
+            r#"{"pools":[{"rolls":1,"condition":{"type":"minecraft:survives_explosion"},
+                "entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+        );
+        let mut random = LegacyRandom::new(1);
+        assert_eq!(
+            data.roll("minecraft:test", &mut random, 0.0, None, None)
+                .len(),
+            1
+        );
+    }
+
     /// `EnchantmentActiveCheck`: with no ENCHANTMENT_ACTIVE parameter in
     /// a loot context the check fails either way round.
     #[test]
@@ -6248,6 +6575,21 @@ mod native_kinds_tests {
                 "active={active}"
             );
         }
+    }
+
+    /// A count may be computed from other providers.
+    #[test]
+    fn a_count_reads_an_arithmetic_provider() {
+        let data = table(
+            "number_math",
+            r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stick",
+                "modifier":{"type":"minecraft:set_count","count":
+                    {"type":"minecraft:add","inputs":[2,{"type":"minecraft:from_float","input":
+                        {"type":"minecraft:mul","inputs":[1.5,3.0]}}]}}}]}]}"#,
+        );
+        let mut random = LegacyRandom::new(1);
+        let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+        assert_eq!(items[0].count, 6);
     }
 
     /// An unclaimed condition fails (the pool drops nothing) and an
@@ -6272,6 +6614,40 @@ mod native_kinds_tests {
         let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].count, 1);
+    }
+
+    /// `IntValueCheck` and `FloatValueCheck` test a number against a range.
+    #[test]
+    fn value_checks_test_their_range() {
+        for (condition, count) in [
+            (
+                r#"{"type":"minecraft:int_value_check","value":3,"test":{"min":1,"max":3}}"#,
+                1,
+            ),
+            (
+                r#"{"type":"minecraft:int_value_check","value":3,"test":2}"#,
+                0,
+            ),
+            (
+                r#"{"type":"minecraft:float_value_check","value":0.5,"test":{"min":0.25}}"#,
+                1,
+            ),
+            (
+                r#"{"type":"minecraft:float_value_check","value":0.5,"test":{"min":0.75}}"#,
+                0,
+            ),
+        ] {
+            let data = table(
+                "value_checks",
+                &format!(
+                    r#"{{"pools":[{{"rolls":1,"condition":{condition},
+                        "entries":[{{"type":"minecraft:item","name":"minecraft:stone"}}]}}]}}"#
+                ),
+            );
+            let mut random = LegacyRandom::new(1);
+            let items = data.roll("minecraft:test", &mut random, 0.0, None, None);
+            assert_eq!(items.len(), count, "{condition}");
+        }
     }
 
     /// A table without a mod's kind doesn't shift the random; one with a
@@ -7090,6 +7466,32 @@ mod enchanted_level_tests {
         assert_eq!(count(&bonus, 1), 1);
     }
 
+    /// `LevelBasedValue`: an exponent, a fraction over 0 and a clamp whose
+    /// bounds are the wrong way round (which used to stop the game).
+    #[test]
+    fn level_values_cover_exponents_and_bad_bounds() {
+        let value = |json: &str| level_value(&serde_json::from_str(json).unwrap(), 3);
+        assert_eq!(
+            value(
+                r#"{"type":"minecraft:exponent","base":2.0,
+                "power":{"type":"minecraft:linear","base":1.0,"per_level_above_first":1.0}}"#
+            ),
+            8.0
+        );
+        assert_eq!(
+            value(r#"{"type":"minecraft:fraction","numerator":1.0,"denominator":0.0}"#),
+            0.0
+        );
+        assert_eq!(
+            value(r#"{"type":"minecraft:clamped","value":3.0,"min":5.0,"max":1.0}"#),
+            5.0
+        );
+        let root = r#"{"type":"minecraft:exponent","base":-1.0,"power":0.5}"#;
+        let clamped =
+            format!(r#"{{"type":"minecraft:clamped","value":{root},"min":0.0,"max":1.0}}"#);
+        assert!(value(&clamped).is_nan(), "a NaN is not clamped");
+    }
+
     /// A mod may answer any level, and it counts as [`MAX_LOOT_LEVEL`]: the
     /// stack, which splits one stack at a time, stays small, and the square
     /// doesn't overflow. Below that, the level counts in full.
@@ -7556,7 +7958,7 @@ impl LootData {
         })
     }
     /// `ItemPredicate.test`.
-    fn item_matches(&self, p: &Value, stack: &LootStack) -> bool {
+    pub fn item_matches(&self, p: &Value, stack: &LootStack) -> bool {
         p.is_null()
             || (p["items"].is_null() || self.item_in(stack.item(), &p["items"]))
                 && matches!(json_tag(p), Some(Tag::Compound(p)) if matches_stack(self, &p, stack, 0))

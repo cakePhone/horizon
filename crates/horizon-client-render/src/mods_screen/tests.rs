@@ -756,3 +756,150 @@ fn keybind_only_native_mod_enables_config_button() {
         "native mod with neither settings nor mappings has no Config"
     );
 }
+
+#[test]
+fn items_height_matches_the_built_items_at_every_width() {
+    let atlas = atlas();
+    let m = Measure(&atlas.font);
+    let mut screen = ModsScreen::new(427, 240, false, &mods(&[installed("zoom", "Zoom", None)]));
+    screen.select(
+        screen
+            .entries
+            .iter()
+            .position(|entry| entry.id == "zoom")
+            .unwrap(),
+    );
+    for len in [0usize, 10, 40, 200, 500, 2000] {
+        let mut e = screen.current().unwrap().clone();
+        e.description = desc_text(len).plain();
+        e.status = Some(Text::literal(
+            "A status that may wrap across the panel width.",
+        ));
+        e.note = Some(Text::literal(
+            "A warning note that also wraps.\n\nSecond note.",
+        ));
+        for width in [0i32, 20, 50, 100, 123, 250] {
+            let (_, content, _) = screen.items(&m, &e, width);
+            assert_eq!(
+                screen.items_height(&m, &e, width),
+                content,
+                "len={len} width={width}"
+            );
+        }
+    }
+}
+
+fn desc_text(len: usize) -> Text {
+    let words = [
+        "the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "pack", "with", "many",
+        "features", "and", "options",
+    ];
+    let mut s = String::new();
+    let mut i = 0usize;
+    while s.len() < len {
+        if i > 0 {
+            s.push(' ');
+        }
+        s.push_str(words[i % words.len()]);
+        i += 1;
+    }
+    s.truncate(len);
+    Text::literal(s)
+}
+
+fn screen_with_description(len: usize) -> ModsScreen {
+    let atlas = atlas();
+    let m = Measure(&atlas.font);
+    let mut list = ModList::default();
+    let id = "zoom".to_string();
+    list.installed.push(Installed {
+        id: id.clone(),
+        title: "Zoom 1.0".into(),
+        description: desc_text(len).plain(),
+        problem: None,
+        dev: false,
+        native: None,
+    });
+    list.info.insert(
+        id,
+        ModInfo {
+            name: "Zoom".into(),
+            version: "1.0".into(),
+            ..ModInfo::default()
+        },
+    );
+    let mut screen = ModsScreen::new(427, 240, false, &list);
+    screen.click(&m, 59.0, 16.0);
+    screen.type_text(&m, "Zoom");
+    screen
+}
+
+#[test]
+fn culling_keeps_underlined_text_at_the_scissors_top_edge() {
+    let atlas = atlas();
+    // The underline's shadow reaches one pixel below the nine-pixel row.
+    assert!(!line_outside(
+        &atlas.font,
+        &Text::legacy("§nunderlined"),
+        100,
+        109,
+        150
+    ));
+    assert!(line_outside(
+        &atlas.font,
+        &Text::literal("plain"),
+        100,
+        109,
+        150
+    ));
+}
+
+#[test]
+fn mods_screen_draw_hashes_and_culls_offscreen_lines() {
+    use crate::screen_draw::test_hash::{hash_draws, test_language};
+    let atlas = atlas();
+    let m = Measure(&atlas.font);
+    let mods_prefix = concat!("horizon", ".mods.");
+    let _ = crate::lang::scoped(test_language(), || {
+        let expected = [
+            (40usize, 49usize, 0x42ba_3da0_62cd_d5f2u64),
+            (500, 61, 0x23b2_aff5_d1ac_ae67),
+            (8000, 61, 0x6174_8819_2b3f_f979),
+        ];
+        for (len, draws_len, hash) in expected {
+            let screen = screen_with_description(len);
+            let draws = screen.draw(&m, (0, 0), 0, 0);
+            assert_eq!(draws.len(), draws_len, "desc_len {len}");
+            assert_eq!(hash_draws(&draws), hash, "desc_len {len}");
+            if len < 500 {
+                continue;
+            }
+            let [px, py, pw, view] = screen.geo().panel;
+            for draw in &draws {
+                let Draw::Text { text, x, y, .. } = draw else {
+                    continue;
+                };
+                if *x + 1 >= px && *x <= px + pw && *y >= py + view {
+                    let plain = text.plain();
+                    assert!(
+                        plain.starts_with(mods_prefix) || plain == "gui.back",
+                        "offscreen panel line {plain:?} at {y}"
+                    );
+                }
+            }
+        }
+        let mut screen = screen_with_description(8000);
+        let before = screen.draw(&m, (0, 0), 0, 0);
+        let content = screen.panel_content.get();
+        let pinned = screen.panel_pinned.get();
+        assert!(content > screen.geo().panel[3]);
+        assert!(pinned > 0);
+        screen.scroll(300.0, 120.0, -20.0);
+        let after = screen.draw(&m, (0, 0), 0, 0);
+        assert_eq!(screen.panel_content.get(), content);
+        assert_eq!(screen.panel_pinned.get(), pinned);
+        assert_ne!(hash_draws(&before), hash_draws(&after));
+        assert_eq!(after.len(), 63);
+        assert_eq!(hash_draws(&after), 0xd167_2a2b_174a_f35c);
+    });
+}

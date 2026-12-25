@@ -417,18 +417,19 @@ pub fn player_is_stuck(m: &mut Mob, eyes: &[[f64; 3]]) -> bool {
 pub fn anim(m: &Mob, s: &State, p: &mut Poses, animations: &HashMap<String, Animation>) {
     p.xrot("head", s.x_rot.to_radians());
     p.yrot("head", s.y_rot.to_radians());
-    let get = |n: &str| animations.get(&format!("CreakingAnimation.CREAKING_{n}"));
     if can_move(m)
-        && let Some(walk) = get("WALK")
+        && let Some(walk) = animations.get("CreakingAnimation.CREAKING_WALK")
     {
         walk.apply_walk(s.pos, s.speed, 1.0, 1.0, p);
     }
     for (state, name) in [
-        (&m.anim.states[0], "ATTACK"),
-        (&m.anim.states[1], "INVULNERABLE"),
-        (&m.anim.states[2], "DEATH"),
+        (&m.anim.states[0], "CreakingAnimation.CREAKING_ATTACK"),
+        (&m.anim.states[1], "CreakingAnimation.CREAKING_INVULNERABLE"),
+        (&m.anim.states[2], "CreakingAnimation.CREAKING_DEATH"),
     ] {
-        if let (Some(ms), Some(a)) = (state.millis(s.age), get(name)) {
+        if let Some(ms) = state.millis(s.age)
+            && let Some(a) = animations.get(name)
+        {
             a.apply(ms, 1.0, p);
         }
     }

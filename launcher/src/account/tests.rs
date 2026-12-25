@@ -3064,8 +3064,17 @@ fn a_refresh_saves_a_renewed_profile_and_leaves_an_unchanged_one() {
     let file = dir.join("accounts.json");
     accounts.save_to(&file).unwrap();
     // The services' profile has a skin and a cape now; the saved one has neither.
-    let status = session::refresh_with(&ep, Some("test-client"), &store, &notch(), &file);
-    assert_eq!(status.state, session::State::Ready);
+    let refreshed = session::refresh_account_tracked(
+        &ep,
+        Some("test-client"),
+        &store,
+        &notch(),
+        &file,
+        true,
+        &|_| {},
+    );
+    assert_eq!(refreshed.status.state, session::State::Ready);
+    assert!(refreshed.profile_changed, "the saved profile changed");
     let saved = Accounts::load_from(&file);
     let account = saved.find(UUID).unwrap();
     assert!(account.skin.is_some() && account.cape.is_some());
@@ -3074,8 +3083,56 @@ fn a_refresh_saves_a_renewed_profile_and_leaves_an_unchanged_one() {
     let text = serde_json::to_string(&saved).unwrap();
     std::fs::write(&file, &text).unwrap();
     let renewed = saved.find(UUID).unwrap().clone();
-    session::refresh_with(&ep, Some("test-client"), &store, &renewed, &file);
+    let unchanged = session::refresh_account_tracked(
+        &ep,
+        Some("test-client"),
+        &store,
+        &renewed,
+        &file,
+        false,
+        &|_| {},
+    );
+    assert_eq!(unchanged.status.state, session::State::Ready);
+    assert!(
+        !unchanged.profile_changed,
+        "an unchanged profile does not reload accounts"
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refresh_that_cannot_save_its_profile_does_not_report_a_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let store = MemoryStore::default();
+    let accounts = signed_in(&store, &secrets("original-minecraft", true));
+    let (_, ep) = mock(|_| {});
+    let dir = std::env::temp_dir().join(format!(
+        "horizon-launcher-refresh-fail-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let file = dir.join("accounts.json");
+    accounts.save_to(&file).unwrap();
+    let saved = Accounts::load_from(&file);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refreshed = session::refresh_account_tracked(
+        &ep,
+        Some("test-client"),
+        &store,
+        &notch(),
+        &file,
+        true,
+        &|_| {},
+    );
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(refreshed.status.state, session::State::Ready);
+    assert!(
+        !refreshed.profile_changed,
+        "a failed save leaves the profile as it was"
+    );
+    assert_eq!(Accounts::load_from(&file), saved);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

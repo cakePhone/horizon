@@ -77,7 +77,7 @@ pub(super) struct Pads {
     pub(super) edges: Edges,
     activity: gamepad::Activity,
     context: Option<Context>,
-    blocked_sticks: [bool; 2],
+    blocked_sticks: [StickBlock; 2],
     /// Releases use the action that received the press, even after a rebind.
     actions: [Vec<&'static str>; Button::ALL.len()],
     /// The game tick each button went down in, and releases held back until
@@ -166,6 +166,7 @@ struct StickSample {
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Context {
     screen: u64,
+    inventory: bool,
     focus_navigation: bool,
     focused: bool,
     osk: bool,
@@ -182,7 +183,9 @@ mod parity_tests;
 mod radial_play;
 #[cfg(test)]
 mod source_tests;
+mod stick_block;
 pub(super) use hardware::{PadId, PadRouter};
+use stick_block::StickBlock;
 
 /// How many of the radial menu's last actions `pad status` lists.
 const RADIAL_RUNS_KEPT: usize = 16;
@@ -431,11 +434,15 @@ impl Game<'_> {
     }
 
     fn pad_context(&self) -> Context {
+        let screen = self.key_screen();
         Context {
-            screen: self.key_screen(),
+            screen,
+            inventory: matches!(self.screen, Screen::Inventory | Screen::Creative),
             focus_navigation: self.pad_navigation_mode(),
             focused: self.focused,
-            osk: self.pad_keyboard_captures(),
+            // A server close can leave the old screen's keyboard up until pad_menu_frame.
+            // Its cleanup must not cancel the inventory handoff again on the next poll.
+            osk: self.pad_keyboard_captures() && self.pad.menu.osk_screen == screen,
             dialog: self.dialog_open() || self.code_of_conduct.is_some(),
             enabled: self.settings.controller.enabled,
         }
@@ -448,10 +455,7 @@ impl Game<'_> {
         self.pad_source_lost(event_loop);
         let context = self.pad_context();
         if let Some(old) = self.pad.context.filter(|old| *old != context) {
-            if old.screen != context.screen {
-                self.pad_remember_focus(old.screen);
-            }
-            self.pad_cancel_inputs(event_loop);
+            self.pad_change_context(event_loop, old, context);
         }
         self.pad.context = Some(context);
         // A registered input source drives in the pad modules' place: they read no pad and act on
@@ -547,10 +551,8 @@ impl Game<'_> {
         .into_iter()
         .enumerate()
         {
-            if !self.pad_stick_held(i, *stick, deadzone) {
-                self.pad.blocked_sticks[i] = false;
-            }
-            if self.pad.blocked_sticks[i] || !self.pad_focused() {
+            let held = self.pad_stick_held(i, *stick, deadzone);
+            if self.pad.blocked_sticks[i].blocks(*stick, held) || !self.pad_focused() {
                 *stick = [0.0; 2];
                 self.pad.peaks[i] = [0.0; 2];
             }
@@ -598,10 +600,7 @@ impl Game<'_> {
             }
             let context = self.pad_context();
             if let Some(old) = self.pad.context.filter(|old| *old != context) {
-                if old.screen != context.screen {
-                    self.pad_remember_focus(old.screen);
-                }
-                self.pad_cancel_inputs(event_loop);
+                self.pad_change_context(event_loop, old, context);
                 self.pad.context = Some(context);
                 break;
             }
@@ -637,6 +636,29 @@ impl Game<'_> {
         hook_active && axes != [0.0; 2]
     }
 
+    fn pad_change_context(&mut self, event_loop: &dyn EventLoopCtl, old: Context, new: Context) {
+        if old.screen != new.screen {
+            self.pad_remember_focus(old.screen);
+        }
+        // A quick open and close can carry the same hold across both changes.
+        let left = match self.pad.blocked_sticks[0] {
+            StickBlock::Screen(axes) => axes,
+            _ => self.pad.state.left,
+        };
+        // Walking and inventory pointing share the left stick. Keep the old
+        // tilt suppressed, but let a new direction drive the new screen.
+        let handoff = old.inventory != new.inventory
+            && old.focused == new.focused
+            && old.enabled
+            && new.enabled
+            && !self.pad_radial_captures()
+            && self.pad_stick_held(0, left, self.settings.controller.move_deadzone);
+        self.pad_cancel_inputs(event_loop);
+        if handoff {
+            self.pad.blocked_sticks[0] = StickBlock::Screen(left);
+        }
+    }
+
     /// End held actions and captures before another context receives input.
     fn pad_cancel_inputs(&mut self, event_loop: &dyn EventLoopCtl) {
         // Before the releases below: a cancelled press must not click, a cancelled trigger
@@ -659,7 +681,9 @@ impl Game<'_> {
             ),
         ];
         for (blocked, held) in self.pad.blocked_sticks.iter_mut().zip(held_sticks) {
-            *blocked |= held;
+            if held || matches!(blocked, StickBlock::Screen(_)) {
+                *blocked = StickBlock::UntilNeutral;
+            }
         }
         self.pad.state.left = [0.0; 2];
         self.pad.state.right = [0.0; 2];

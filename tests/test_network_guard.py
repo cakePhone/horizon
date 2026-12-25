@@ -23,7 +23,9 @@ class NetworkGuard(unittest.TestCase):
         cls.probe = Path(cls.scratch.name, "tests-probe")
         source = Path(cls.scratch.name, "probe.rs")
         source.write_text('#[test] fn green() { assert_eq!(2 + 2, 4); }\n'
-                          '#[test] fn swallowed() { let _ = std::net::TcpListener::bind("127.0.0.1:0"); }\n')
+                          '#[test] fn swallowed() { let _ = std::net::TcpListener::bind("127.0.0.1:0"); }\n'
+                          '#[test] #[ignore = "daily"] fn ignored_green() {}\n'
+                          '#[test] #[ignore = "daily"] fn ignored_swallowed() { let _ = std::net::TcpListener::bind("127.0.0.1:0"); }\n')
         subprocess.run(["rustc", "--edition", "2024", "--test", str(source), "-o", str(cls.probe)], check=True)
 
     @classmethod
@@ -102,6 +104,39 @@ class NetworkGuard(unittest.TestCase):
                 self.assertNotEqual(result["status"], "ok")
                 result["output"].seek(0)
                 self.assertIn("probe: swallowed", result["output"].read())
+
+    def test_explicit_ignored_selection_names_its_violations(self):
+        binary = {"executable": str(self.probe), "cwd": self.scratch.name, "env": {}, "label": "probe"}
+        for timed, args, expected in (
+            (False, ["--ignored"], ["ignored_swallowed"]),
+            (False, ["--include-ignored"], ["ignored_swallowed", "swallowed"]),
+            (False, ["--include-ignored", "--exact", "ignored_swallowed"], ["ignored_swallowed"]),
+            (True, ["--ignored", "--skip", "ignored_green"], ["ignored_swallowed"]),
+        ):
+            with self.subTest(timed=timed, args=args):
+                env = {"RUSTC_BOOTSTRAP": "1"} if timed else {}
+                result = network_guard.run_binary(binary, env, args, timed, self.shim, run_test_binaries.run_one,
+                                                  run_test_binaries.listed_tests)
+                self.addCleanup(result["output"].close)
+                self.assertEqual(result["status"], "network guard: socket")
+                self.assertEqual(sorted(result["network_tests"]), expected)
+                result["output"].seek(0)
+                output = result["output"].read()
+                self.assertNotIn("cannot list tests", output)
+                for name in expected:
+                    self.assertIn(f"probe: {name}: socket", output)
+
+    def test_explicit_ignored_green_selection_does_not_isolate(self):
+        binary = {"executable": str(self.probe), "cwd": self.scratch.name, "env": {}, "label": "probe"}
+        for flag in ("--ignored", "--include-ignored"):
+            with self.subTest(flag=flag):
+                def unexpected_listing(*args):
+                    self.fail("a green binary must not be isolated")
+                result = network_guard.run_binary(binary, {}, [flag, "--exact", "ignored_green"], False, self.shim,
+                                                  run_test_binaries.run_one, unexpected_listing)
+                self.addCleanup(result["output"].close)
+                self.assertEqual(result["status"], "ok")
+                self.assertNotIn("network_tests", result)
 
     def test_unreproduced_violation_still_fails_the_binary(self):
         binary = {"executable": sys.executable, "cwd": self.scratch.name, "env": {}, "label": "shared-state"}

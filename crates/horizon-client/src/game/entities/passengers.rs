@@ -53,6 +53,101 @@ impl Game<'_> {
         }
     }
 
+    /// `LivingEntity.stopRiding` for an armor stand: off the vehicle's list,
+    /// then `dismountVehicle`. A stand on a removed vehicle, or on one in a
+    /// portal block, goes to the free position nearest to its own; one on a
+    /// live vehicle goes where the vehicle lets its passengers off. `cart` is
+    /// the vehicle when a minecart tick has lent it out, and `removed_y` the
+    /// height of one that is already gone.
+    pub(in crate::game) fn dismount_stand(
+        &mut self,
+        id: u32,
+        cart: Option<&super::minecarts::Minecart>,
+        removed_y: Option<f64>,
+    ) {
+        let vehicle_of = |game: &Self| {
+            let stand = game.armor_stands.iter().find(|stand| stand.id == id)?;
+            stand.vehicle
+        };
+        let Some(vehicle) = vehicle_of(self) else {
+            return;
+        };
+        // A mod can keep the stand on, or move it while it hears of this.
+        if !self.native_mob_may_ride(id, vehicle, false) || vehicle_of(self) != Some(vehicle) {
+            return;
+        }
+        let Some(stand) = self.armor_stands.iter().find(|stand| stand.id == id) else {
+            return;
+        };
+        let removed_y = removed_y.or_else(|| {
+            cart.is_none()
+                .then(|| self.removed_vehicle_y(vehicle))
+                .flatten()
+        });
+        let in_portal = || {
+            let at = match cart {
+                Some(cart) => cart.position,
+                None => {
+                    let target = self.level_entity(vehicle as i32)?;
+                    let [x, y, z] = self.target_position(target)?;
+                    Vec3::new(x, y, z)
+                }
+            };
+            let pos = [at.x, at.y, at.z].map(|v| v.floor() as i32);
+            self.named_block_in_tag("minecraft:portals", &self.block_name(pos))
+                .then_some(at.y)
+        };
+        let at = if let Some(y) = removed_y.or_else(in_portal) {
+            let [width, height, _] = stand.dims().map(f64::from);
+            self.removed_vehicle_dismount_point(stand.position, width, height, y)
+        } else {
+            self.stand_dismount_location(stand, vehicle, cart)
+                .unwrap_or(stand.position)
+        };
+        self.unlink_passenger(id);
+        // `HappyGhast.removePassenger` for the rider getting off.
+        self.happy_ghast_passenger_left(vehicle);
+        if let Some(stand) = self.armor_stands.iter_mut().find(|stand| stand.id == id) {
+            stand.position = at;
+            stand.previous = at;
+        }
+        // `Entity.teleportTo` takes the stand's own passengers along.
+        self.position_stand_riders(&[id]);
+    }
+
+    /// The height of a vehicle that is removed but still has passengers.
+    pub(in crate::game) fn removed_vehicle_y(&self, vehicle: u32) -> Option<f64> {
+        use super::commands::Target;
+        if let Some(mob) = self.mob_object(vehicle).filter(|mob| mob.removed) {
+            return Some(mob.position.y);
+        }
+        if let Some(removed) = self.persist.removed_vehicles.get(&vehicle) {
+            return Some(removed.position().y);
+        }
+        self.persist
+            .removals
+            .iter()
+            .chain(self.persist.destroying_vehicles.iter())
+            .find_map(|target| match *target {
+                Target::Boat(id) if id == vehicle => {
+                    self.boats.iter().find(|b| b.id == id).map(|b| b.position.y)
+                }
+                Target::Cart(id) if id == vehicle => {
+                    self.carts.iter().find(|c| c.id == id).map(|c| c.position.y)
+                }
+                _ => None,
+            })
+    }
+
+    /// The armor stands on `vehicle`, which the seat list leaves out.
+    pub(in crate::game) fn stands_riding(&self, vehicle: u32) -> Vec<u32> {
+        self.armor_stands
+            .iter()
+            .filter(|stand| stand.vehicle == Some(vehicle))
+            .map(|stand| stand.id)
+            .collect()
+    }
+
     /// Keep the actual removed object only while a passenger still refers to it.
     pub(super) fn retain_removed_vehicle(
         &mut self,

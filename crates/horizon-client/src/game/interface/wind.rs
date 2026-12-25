@@ -2,6 +2,7 @@
 //! breezes shoot, and the burst they make (`ServerExplosion` with
 //! `TRIGGER_BLOCK`: no damage, only knockback and the blocks that react).
 use super::Game;
+use super::dragon::{CRYSTAL_IDS, Crystal};
 use super::entity::{Blast, Entity as _, finite_velocity_add, for_each_entity_mut};
 use horizon_client::advancements::EntityView;
 use horizon_client::chunk::LevelShape;
@@ -63,30 +64,50 @@ fn exposure_region(center: [f64; 3], radius: f32) -> impl Iterator<Item = [i32; 
 }
 
 /// The wind charges that met a boat or a minecart in a tick's projectile pass,
-/// as they were before it: one whose vehicle an earlier charge of the tick
-/// breaks ticks again without it (`Game::broken_vehicle_retick`).
+/// and the pearls that met an End crystal, as they were before it: one whose
+/// target an earlier hit of the tick breaks ticks again without it
+/// (`Game::broken_vehicle_retick`).
 pub(super) struct VehicleWinds {
     vehicles: Vec<u32>,
     before: Vec<Projectile>,
+    /// Each projectile that met a crystal, and that crystal's own id: the
+    /// hit names its slot, which moves when an earlier hit destroys one.
+    crystals: Vec<(u32, u32)>,
 }
 impl VehicleWinds {
     /// `p` before its tick, when it may come to need a second one.
-    pub(super) fn before(&self, p: &Projectile) -> Option<Projectile> {
+    pub(super) fn before(&self, p: &Projectile, crystals: &[Crystal]) -> Option<Projectile> {
         let wind = matches!(
             p.kind,
             ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
         );
-        (wind && p.guest.is_none() && !self.vehicles.is_empty()).then(|| p.clone())
+        let pearl = matches!(p.kind, ProjectileKind::EnderPearl);
+        (wind && p.guest.is_none() && !self.vehicles.is_empty() || pearl && !crystals.is_empty())
+            .then(|| p.clone())
     }
-    /// Keeps `before` when the tick's `hit` is a boat or a minecart.
-    pub(super) fn met(&mut self, before: Option<Projectile>, hit: Hit) {
-        if let Hit::Entity {
+    /// Keeps `before` when the `hit` of `projectile`'s tick is a boat, a
+    /// minecart or a crystal.
+    pub(super) fn met(
+        &mut self,
+        projectile: u32,
+        before: Option<Projectile>,
+        hit: Hit,
+        crystals: &[Crystal],
+    ) {
+        let Hit::Entity {
             who: Who::Mob(id), ..
         } = hit
-            && self.vehicles.contains(&id)
-            && let Some(before) = before
-        {
-            self.before.push(before);
+        else {
+            return;
+        };
+        let crystal = id
+            .checked_sub(CRYSTAL_IDS)
+            .and_then(|slot| crystals.get(slot as usize));
+        if let Some(crystal) = crystal {
+            self.crystals.push((projectile, crystal.id));
+        }
+        if crystal.is_some() || self.vehicles.contains(&id) {
+            self.before.extend(before);
         }
     }
 }
@@ -419,6 +440,7 @@ impl Game<'_> {
                 .chain(self.carts.iter().map(|c| c.id))
                 .collect(),
             before: Vec::new(),
+            crystals: Vec::new(),
         }
     }
     /// The hit to resolve for `p`. Vanilla ticks its entities one after the
@@ -427,19 +449,30 @@ impl Game<'_> {
     /// it flies on to the next one in its way, or past. Here the tick's hits
     /// were all found first, so such a charge (`winds` holds it as it was
     /// before the tick) ticks again now, without the broken vehicle. None: it
-    /// met nothing this time and flies on.
+    /// met nothing this time and flies on. A pearl and an End crystal are the
+    /// same; any other projectile on a crystal that is gone hits nothing there.
     pub(super) fn broken_vehicle_retick(
         &mut self,
         p: Projectile,
-        hit: Hit,
+        mut hit: Hit,
         winds: &mut VehicleWinds,
     ) -> Option<(Projectile, Hit)> {
         let Hit::Entity {
-            who: Who::Mob(id), ..
+            who: Who::Mob(id),
+            at,
         } = hit
         else {
             return Some((p, hit));
         };
+        if let Some(&(_, crystal)) = winds.crystals.iter().find(|(met, _)| *met == p.id) {
+            let slot = self.crystals.iter().position(|c| c.id == crystal);
+            // A slot no crystal has: `hit_special` refuses it.
+            let who = Who::Mob(slot.map_or(u32::MAX, |slot| CRYSTAL_IDS + slot as u32));
+            hit = Hit::Entity { who, at };
+            if slot.is_some() {
+                return Some((p, hit));
+            }
+        }
         let Some(k) = winds.before.iter().position(|w| w.id == p.id) else {
             return Some((p, hit));
         };
@@ -465,7 +498,10 @@ impl Game<'_> {
         again.take_shoot_event();
         again.bubble_surfaces.clear();
         // AbstractWindCharge.tick: above the world's top it bursts.
-        if keep && above_the_top(self.world.shape, again.position.y) {
+        if keep
+            && !matches!(again.kind, ProjectileKind::EnderPearl)
+            && above_the_top(self.world.shape, again.position.y)
+        {
             keep = false;
             hit = Hit::Block {
                 pos: [0; 3],

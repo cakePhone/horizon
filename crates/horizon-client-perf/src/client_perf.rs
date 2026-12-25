@@ -154,11 +154,16 @@ impl ClientPerf {
         let connection = self.connection.as_deref();
         self.perf
             .tick(t, wall_ms, detail, world, || wire_of(connection));
-        if let Some((end, reason)) = self.window
-            && t >= end
+        if let Some((_, reason)) = self.window
+            && self.window_over(t)
         {
             self.stop_with_gpu(t, reason, gpu());
         }
+    }
+
+    /// Whether a frame ending at `t` closes the running capture's window.
+    pub fn window_over(&self, t: f64) -> bool {
+        self.window.is_some_and(|(end, _)| t >= end)
     }
 
     /// The GPU frames timed since the last frame, with this frame's CPU ms, for a capture that times the GPU.

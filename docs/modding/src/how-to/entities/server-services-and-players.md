@@ -395,10 +395,24 @@ hook is asked once for each placed receiver, the sender included, before any of 
 `sender`, `sender_name`, the `message` players see and the `recipient`. Set `hidden` and that one receiver is sent
 nothing, no chat index and no pending acknowledgement; the others still get the line signed as it was sent, so its
 signature verifies for them. It covers a player's chat after `server_chat` let it through and `/say` and `/me`, signed
-or not; whispers (`/msg`) are not public and are not asked. It is not a second `server_chat`: that hook is heard once
+or not; whispers (`/msg`) are not public and are not asked here. It is not a second `server_chat`: that hook is heard once
 for a typed line and cancels it for everyone, while this one is per receiver and also covers `/say` and `/me`. With no
 listener nothing is asked or allocated. A wasm listener's fault or timeout answers nothing, so the line is sent. The
 server's log keeps every line, hidden or not.
+
+Keeping one player's whisper from one recipient (an ignore list that also covers `/msg`, a mute, a channel that
+restricts who may whisper whom): the `whisper_recipient` hook is asked once per target, before that target's incoming
+line is sent, with the `sender`, `sender_name`, the `message` the recipient would see and the `recipient`. Set `hidden`
+and that one target is not sent the incoming line; the sender's outgoing line is still sent, once per target, and the
+command result is unchanged, so an ignored sender cannot probe whether they are being ignored. It covers every
+player-to-player path: a guest's packet, a command, captured command output, region roster targets, and a command
+another region forwarded for its targets. Console, command-block,
+and other non-player whispers are not asked and are always delivered. It composes with
+`player_hide_messages` of `PlayerMessageKind::Whisper`: either control hiding the line is enough, and neither changes
+the other's state. With no listener nothing is asked or allocated. A wasm listener's fault or timeout answers nothing,
+so the line is sent. The sender's state may be swapped in: a guest's packet and command paths ask inside that guest's
+turn, so work that must run outside every player's hook (respawning, say) has to be deferred, to `server_tick` for
+example.
 
 `player.respawn(host)` presses the Respawn button for a dead player, as their client's does (`PERFORM_RESPAWN`): they
 are placed at their respawn point or the world spawn and `player_respawned` is heard. Call it outside every player's

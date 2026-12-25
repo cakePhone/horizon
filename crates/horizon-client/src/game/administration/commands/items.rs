@@ -1,6 +1,7 @@
 //! `/item` (ItemCommands) and `if items`/`if slots`: addressing the item
 //! slots of the player, mobs, armor stands, item frames and containers.
 use super::{Arg, Context, Game, R, Target, err};
+use crate::game::mount_menu;
 use horizon_client::{
     command::{
         CommandError,
@@ -9,6 +10,7 @@ use horizon_client::{
     containers::{BlockEntity, HOPPER_SLOTS},
     furnace::FurnaceCooking,
     items::ItemStack,
+    mobs::equine,
     scoreboard_cmd::{Holder, Tracker},
     text::Text,
 };
@@ -34,6 +36,10 @@ pub(in crate::game) enum Slot {
     Ender(usize),
     /// A mob's equipment by name (`mainhand`, `offhand`, `head`, ...).
     Mob(u32, &'static str),
+    /// Whether a donkey, mule or llama wears its chest (`horse.chest`).
+    MountChest(u32),
+    /// A slot of that chest (`horse.N`).
+    Mount(u32, usize),
     /// An armor stand's equipment (`EquipmentSlot` ordinal).
     Stand(u32, usize),
     /// The ender dragon's equipment (`EquipmentSlot` ordinal).
@@ -108,6 +114,19 @@ fn mob_slot(name: &str) -> Option<usize> {
         "saddle" => 7,
         _ => return None,
     })
+}
+
+/// `AbstractChestedHorse.getSlot` (499, the chest itself) and
+/// `AbstractHorse.getSlot` (500 and up, below the inventory's `size`): whether
+/// `name` reaches the chest, and the inventory slots it reaches.
+fn mount_slots(name: &str, size: usize) -> (bool, Vec<usize>) {
+    let ids = slot_range_ids(name).unwrap_or_default();
+    let slots = ids
+        .iter()
+        .filter_map(|id| usize::try_from(id - 500).ok())
+        .filter(|&i| i < size)
+        .collect();
+    (ids.contains(&499), slots)
 }
 
 /// The player's slot names and the inventory index each addresses.
@@ -250,6 +269,17 @@ impl Game<'_> {
                 ] {
                     if matches_name(name, n) {
                         add(Slot::Mob(*id, key));
+                    }
+                }
+                if let Some(m) = self.mobs.iter().find(|m| m.id == *id)
+                    && equine::is_chested(m.species())
+                {
+                    let (chest, slots) = mount_slots(name, mount_menu::mount_columns(m) * 3);
+                    if chest {
+                        add(Slot::MountChest(*id));
+                    }
+                    for i in slots {
+                        add(Slot::Mount(*id, i));
                     }
                 }
             }
@@ -531,6 +561,16 @@ impl Game<'_> {
                 let m = self.mobs.iter().find(|m| m.id == *id)?;
                 m.equipment_stacks()[mob_slot(key)?].clone()
             }
+            Slot::MountChest(id) => self
+                .mobs
+                .iter()
+                .find(|m| m.id == *id)?
+                .extra
+                .chested
+                .then(|| ItemStack::new("minecraft:chest", 1)),
+            Slot::Mount(id, i) => self
+                .edit_entity_slots(*id, |slots, _| slots.get(*i).cloned().flatten())
+                .flatten(),
             Slot::Stand(id, i) => self
                 .armor_stands
                 .iter()
@@ -1016,6 +1056,39 @@ impl Game<'_> {
                     self.mob_equip_event(*id, at, equippable);
                 }
                 changed
+            }
+            // `AbstractChestedHorse.getSlot`'s access: empty takes the chest
+            // off with what it holds, a chest puts an empty one on.
+            Slot::MountChest(id) => {
+                let chested = match &stack {
+                    None => false,
+                    Some(s) if &*s.item == "minecraft:chest" => true,
+                    Some(_) => return false,
+                };
+                let Some(m) = self.mobs.iter_mut().find(|m| m.id == *id) else {
+                    return false;
+                };
+                if m.extra.chested != chested {
+                    m.extra.chested = chested;
+                    // createInventory: open menus of the old one close.
+                    m.extra.items.clear();
+                    self.invalidate_mount_windows(*id);
+                    self.mount_menu_written(*id, true);
+                }
+                true
+            }
+            Slot::Mount(id, i) => {
+                let set = self
+                    .edit_entity_slots(*id, |slots, _| match slots.get_mut(*i) {
+                        Some(slot) => {
+                            *slot = stack;
+                            true
+                        }
+                        None => false,
+                    })
+                    .unwrap_or(false);
+                self.mount_menu_written(*id, false);
+                set
             }
             Slot::Stand(id, i) => {
                 // LivingEntity.onEquipItem: all stand slots emit; the new
@@ -3885,3 +3958,6 @@ mod container_slots_tests {
         assert!(slots("weapon.mainhand", 27).is_empty());
     }
 }
+
+#[cfg(test)]
+mod mount_chest_tests;

@@ -361,3 +361,176 @@ fn the_throwers_region_honors_pearl_cancellation_and_redirect() {
         });
     });
 }
+
+/// A destroyed crystal's collision slot can resolve to a different live crystal.
+/// The local teleport event must keep the original impact's entity id.
+#[test]
+#[ignore = "daily"]
+fn a_local_pearl_reports_the_crystal_it_destroyed() {
+    use horizon_client::motion::PlayerMotion;
+
+    type Heard = Arc<Mutex<Vec<(u32, u32, Option<u32>, [i32; 3], [i32; 3], [f64; 3])>>>;
+    struct Probe(Heard);
+    #[mod_api::__subscriptions]
+    impl Hooks for Probe {
+        fn ender_pearl_teleport(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut EnderPearlTeleportEvent<'_>,
+        ) -> Flow {
+            self.0.lock().unwrap().push((
+                event.owner.id(),
+                event.pearl,
+                event.hit_entity,
+                event.hit_block,
+                event.hit_face,
+                event.hit_at,
+            ));
+            Flow::Cancel
+        }
+    }
+
+    let from = Vec3::new(0.0, 65.0, 0.0);
+    let at = Vec3::new(40.0, 75.0, 40.0);
+    let prepare = |game: &mut crate::game::Game<'_>| {
+        game.player = Some(PlayerMotion::new(game.motion, from).unwrap());
+        game.lan_acting = Some(12);
+        game.lan_acting_uuid = Some(7);
+        crate::game::native_entity_refs::tests::bind_local_player(game, 2, 7);
+        game.lan_acting_name = Some("PearlTest".into());
+        game.lan_acting_permission = Some(4);
+        game.lan_acting_entity = Some(2);
+        crate::game::native_entity_refs::tests::bind_acting_guest(game);
+        game.ui.difficulty = 0;
+        game.crystals
+            .push(crate::game::dragon::Crystal::new(111, at, false, 0));
+        game.crystals.push(crate::game::dragon::Crystal::new(
+            222,
+            Vec3::new(70.0, 75.0, 70.0),
+            false,
+            0,
+        ));
+    };
+    let hit = Hit::Entity {
+        who: Who::Mob(crate::game::dragon::CRYSTAL_IDS),
+        at,
+    };
+    let heard = Heard::default();
+    let mods: mod_api::Mods = vec![ModEntry::new(
+        "local-crystal-pearl",
+        Box::new(Probe(heard.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            prepare(game);
+            let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
+            pearl.id = 70;
+            let health = game.player.as_ref().unwrap().health.health();
+            game.projectile_hit(&pearl, hit).unwrap();
+            assert_eq!(
+                game.crystals.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [222]
+            );
+            assert_eq!(game.player.as_ref().unwrap().position, from);
+            assert_eq!(game.player.as_ref().unwrap().health.health(), health);
+        });
+        with_game(|game| {
+            prepare(game);
+            game.options.dedicated = Some(Vec::new());
+            let ty = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let mob = Mob::new(40, ty, from, 0.0);
+            let health = mob.health;
+            game.mobs.push(mob);
+            let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Mob(40)));
+            pearl.id = 71;
+            game.projectile_hit(&pearl, hit).unwrap();
+            assert_eq!(
+                game.crystals.iter().map(|c| c.id).collect::<Vec<_>>(),
+                [222]
+            );
+            let owner = game.mobs.iter().find(|m| m.id == 40).unwrap();
+            assert_eq!(owner.position, from);
+            assert_eq!(owner.health, health);
+        });
+    });
+    assert_eq!(
+        *heard.lock().unwrap(),
+        [
+            (2, 70, Some(111), [40, 75, 40], [0; 3], [40.0, 75.0, 40.0]),
+            (40, 71, Some(111), [40, 75, 40], [0; 3], [40.0, 75.0, 40.0]),
+        ],
+        "both local owners' hooks name the struck crystal, not the next slot",
+    );
+
+    // Without a listener the ordinary impact and teleport still happen.
+    with_game(|game| {
+        prepare(game);
+        let mut pearl = Projectile::new(ProjectileKind::EnderPearl, at, Some(Who::Player));
+        pearl.id = 72;
+        game.projectile_hit(&pearl, hit).unwrap();
+        assert_eq!(
+            game.crystals.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [222]
+        );
+        assert_eq!(game.player.as_ref().unwrap().position, pearl.previous);
+    });
+}
+
+/// Vanilla ticks its entities one after the other and `EndCrystal.hurtServer` removes the
+/// crystal at once, so the second pearl of a tick never meets it (`Entity.canBeHitByProjectile`):
+/// it flies on, and the crystal that takes over the slot is not hit.
+#[test]
+#[ignore = "daily"]
+fn two_pearls_on_one_crystal_in_a_tick_destroy_only_that_one() {
+    struct Probe(Arc<Mutex<Vec<(u32, Option<u32>)>>>);
+    #[mod_api::__subscriptions]
+    impl Hooks for Probe {
+        fn ender_pearl_teleport(
+            &self,
+            _: &mut dyn ServerHost,
+            event: &mut EnderPearlTeleportEvent<'_>,
+        ) -> Flow {
+            self.0.lock().unwrap().push((event.pearl, event.hit_entity));
+            Flow::Cancel
+        }
+    }
+
+    let heard = Arc::default();
+    let mods: mod_api::Mods = vec![ModEntry::new(
+        "two-pearls",
+        Box::new(Probe(Arc::clone(&heard))),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            for x in 0..2 {
+                let chunk = horizon_client::chunk::Chunk::empty(x, 0);
+                game.world.chunks.insert((x, 0), Arc::new(chunk));
+            }
+            let ty = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let owner = Vec3::new(2.5, 100.0, 12.5);
+            game.mobs.push(Mob::new(40, ty, owner, 0.0));
+            for (id, x) in [(111, 8.5), (222, 24.5)] {
+                let at = Vec3::new(x, 75.0, 8.5);
+                game.crystals
+                    .push(crate::game::dragon::Crystal::new(id, at, false, 0));
+            }
+            for id in [70, 71] {
+                let from = Vec3::new(5.5, 76.0, 8.5);
+                let mut pearl =
+                    Projectile::new(ProjectileKind::EnderPearl, from, Some(Who::Mob(40)));
+                pearl.id = id;
+                pearl.velocity = Vec3::new(3.0, 0.0, 0.0);
+                game.creatures.projectiles.push(pearl);
+            }
+            game.tick_projectiles().unwrap();
+            let crystals: Vec<_> = game.crystals.iter().map(|c| c.id).collect();
+            assert_eq!(crystals, [222]);
+            let flying: Vec<_> = game.creatures.projectiles.iter().map(|p| p.id).collect();
+            assert_eq!(flying, [71], "the second pearl flies on");
+        });
+    });
+    assert_eq!(*heard.lock().unwrap(), [(70, Some(111))]);
+}

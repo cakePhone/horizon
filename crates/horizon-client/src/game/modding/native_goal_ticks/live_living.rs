@@ -62,7 +62,7 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_living_is_sleeping(&self, living: LivingRef) -> Option<bool> {
-        Some(villager::sleeping(self.live_living_mob(living)?))
+        Some(self.live_living_mob(living)?.is_sleeping())
     }
 
     pub(super) fn r_living_sleeping_pos(&self, living: LivingRef) -> Option<[i32; 3]> {
@@ -74,7 +74,7 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_living_baby(&self, living: LivingRef) -> Option<bool> {
-        Some(self.live_living_mob(living)?.extra.age < 0)
+        Some(self.live_living_mob(living)?.is_baby())
     }
 
     pub(super) fn r_living_equipment(
@@ -135,8 +135,8 @@ impl GoalCx<'_, '_> {
     }
 
     pub(super) fn r_living_can_breathe_underwater(&self, living: LivingRef) -> Option<bool> {
-        Some(horizon_client::mobs::ai::type_breathes_under_water(
-            &self.live_living_mob(living)?.kind,
+        Some(horizon_client::mobs::ai::can_breathe_under_water(
+            self.live_living_mob(living)?,
             self.w.entity_type_tags(),
         ))
     }
@@ -166,6 +166,15 @@ impl GoalCx<'_, '_> {
         };
         let from = read_eye(from_entity)?;
         let to = read_eye(target)?;
+        let blind = match self.resolve(from_entity) {
+            Some(Resolved::Seen(seen)) => seen.blind,
+            _ => self
+                .live_living_mob(living)
+                .is_some_and(horizon_client::mobs::ravager::blind),
+        };
+        if blind {
+            return Some(false);
+        }
         Some(self.w.line_of_sight_for(
             Some(feet[1]),
             horizon_core::geometry::Vec3::new(from[0], from[1], from[2]),

@@ -56,8 +56,8 @@ impl End { fn remote_eye_motion(&mut self, _id: u32, _v: [f64; 3]) {} }
 #[derive(Default)]
 struct MobIndex;
 impl MobIndex {
-    fn get_mut<'a>(&mut self, mobs: &'a mut [Entity], id: u32) -> Option<&'a mut Entity> {
-        mobs.iter_mut().find(|m| m.id == id)
+    fn find(&mut self, mobs: &[Entity], id: u32) -> Option<usize> {
+        mobs.iter().position(|m| m.id == id)
     }
 }
 // mob_index::IdIndex for the item / falling-block / TNT / orb lists: the
@@ -87,6 +87,7 @@ fn tracked_entity_kind(&self, id: i32) -> TrackedKind {
     else if self.orbs.iter().any(|o| o.id == id as u32) { TrackedKind::ExperienceOrb }
     else { TrackedKind::Other }
 }
+fn remote_mob_slot(&mut self, id: i32) -> Option<usize> { self.mob_index.find(&self.mobs, id as u32) }
 fn remote_dragon_motion(&mut self, _id: i32, _velocity: [f64; 3]) {}
 fn remote_hook_motion(&mut self, _id: u32, _v: Vec3) -> bool { false }
 METHOD

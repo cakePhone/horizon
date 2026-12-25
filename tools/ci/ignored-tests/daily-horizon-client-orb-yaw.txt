@@ -1,0 +1,2 @@
+horizon-client game::orb_data_tests::a_dropped_orb_faces_a_random_way lib daily resources
+horizon-client game::orb_data_tests::a_remote_orb_keeps_the_spawn_rotation lib daily resources

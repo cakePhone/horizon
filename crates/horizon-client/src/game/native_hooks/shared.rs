@@ -3179,7 +3179,7 @@ impl Game<'_> {
     }
     /// Shows these recipes in the panel instead of its items, as many as
     /// fit a page, under `title` and a back button, with a row of `tabs`
-    /// (each an icon; `tab` is the selected one) between them. At most 256
+    /// (each an icon; `tab` is the selected one) between them. At most 4096
     /// recipes and 64 tabs; no recipes shows the items again. The same title
     /// and tab again keep the page the player turned to.
     pub(super) fn native_panel_recipes(
@@ -3761,7 +3761,16 @@ impl Game<'_> {
         &mut self,
         state: BlockStateId,
     ) -> Option<BlockEntity> {
-        self.with_level(|_, level, _| level.new_block_entity_for_state(state))
+        self.ensure_stateful_entity_table();
+        if self.world.block_entities.stateful_entity(state.0) {
+            return self.with_level(|_, level, _| level.new_block_entity_for_state(state));
+        }
+        // Only a mod's block entity needs the level. Its view lists every player,
+        // cart, arrow and open menu, and this runs for every block a packet writes.
+        let info = self.pack.assets.registry.state(state)?;
+        let mut entity = self.new_block_entity(&info.name)?;
+        entity.apply_state_mode(info.properties.get("mode").map(String::as_str));
+        Some(entity)
     }
     /// The tables of the mod blocks' block entities of one kind, by block state: `table` of each
     /// mod block, made once, shared by its states. A table with a `facing` property (given the

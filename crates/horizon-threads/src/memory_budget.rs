@@ -17,8 +17,13 @@
 //! - `HORIZON_MEMORY_BUDGET_MB`, when set: that many MiB for this process's own anonymous memory and
 //!   swap (`/proc/self/status`), for a machine whose real limit is not visible to it, and for tests.
 //!
+//! On Windows, the machine is `GlobalMemoryStatusEx`'s physical memory and what is available of it, and
+//! the budget counts this process's private commit, which includes what Windows moved out of RAM and
+//! pages not touched yet. Other systems are not read: the pressure there is always
+//! [`Pressure::Normal`].
+//!
 //! The reading is cached for [`REFRESH`], so [`pressure`] is an atomic load on the caller's thread and
-//! one thread in a second reads three small files.
+//! one thread in a second reads three small files (on Windows, makes two system calls).
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -218,13 +223,28 @@ fn read() -> Option<Reading> {
     tightest(readings)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// The memory left now, the tighter of the machine and the budget variable.
+#[cfg(windows)]
+fn read() -> Option<Reading> {
+    let machine =
+        crate::process_memory::machine().map(|[total, available]| Reading { total, available });
+    let budget = budget_mb().and_then(|budget| {
+        Some(Reading {
+            total: budget << 20,
+            available: (budget << 20).saturating_sub(crate::process_memory::committed()?),
+        })
+    });
+    tightest(machine.into_iter().chain(budget))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", windows)))]
 fn read() -> Option<Reading> {
     None
 }
 
-/// `HORIZON_MEMORY_BUDGET_MB`: the MiB this process may hold, anonymous memory and swap.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// `HORIZON_MEMORY_BUDGET_MB`: the MiB this process may hold, anonymous memory and swap (on Windows,
+/// its private commit).
+#[cfg(any(target_os = "linux", target_os = "android", windows))]
 fn budget_mb() -> Option<u64> {
     static BUDGET: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *BUDGET.get_or_init(|| {
@@ -390,12 +410,13 @@ mod tests {
 
     #[test]
     fn the_budget_variable_and_the_machine_are_read_without_failing() {
-        // On a build machine the reading exists on Linux and is a share between 0 and 1.
+        // On a build machine the reading exists on Linux and Windows.
         let _ = pressure();
         let status = status();
-        if cfg!(any(target_os = "linux", target_os = "android")) {
+        if cfg!(any(target_os = "linux", target_os = "android", windows)) {
             assert!(status.readings >= 1);
             assert!(status.total_mb > 0);
+            assert!(status.available_mb.is_some_and(|mb| mb <= status.total_mb));
         }
     }
 }

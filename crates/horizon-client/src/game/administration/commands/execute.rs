@@ -461,10 +461,14 @@ impl Game<'_> {
     }
     /// EntityAnchorArgument.Anchor.apply.
     pub(super) fn anchor_position(&self, s: &Source) -> [f64; 3] {
-        match s.entity {
-            Some(t) if s.eyes => [s.pos[0], s.pos[1] + self.target_eye_height(t), s.pos[2]],
-            _ => s.pos,
-        }
+        let Some(t) = s.entity.filter(|_| s.eyes) else {
+            return s.pos;
+        };
+        let height = match self.command_source_eyes {
+            Some((of, height)) if of == t => height,
+            _ => self.target_eye_height(t),
+        };
+        [s.pos[0], s.pos[1] + height, s.pos[2]]
     }
     /// Evaluate `f` with `source` as the command source, in the source's
     /// level (`CommandSourceStack.getLevel`): a server puts that level in
@@ -474,6 +478,12 @@ impl Game<'_> {
         source: Source,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        // The anchor's entity can be in another level than the source.
+        let eyes = source.entity.filter(|_| source.eyes).and_then(|t| {
+            let height = self.beside(t, |g| g.target_eye_height(t))?;
+            Some((t, height))
+        });
+        let previous_eyes = std::mem::replace(&mut self.command_source_eyes, eyes);
         let previous = self.command_source.replace(source);
         // Opening a level can call mods after the swap, before it returns.
         let mut back = Some(self.dim);
@@ -485,6 +495,7 @@ impl Game<'_> {
             self.enter_command_level(back);
         }
         self.command_source = previous;
+        self.command_source_eyes = previous_eyes;
         out.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
     /// `CommandSourceStack.getLevel`: the source's own level (`execute in`,
@@ -1027,12 +1038,19 @@ impl Game<'_> {
                 .into_iter()
                 .filter_map(|t| {
                     // CommandSourceStack.withLevel(entity.level()).
-                    let level = self.target_level(t);
+                    let (level, pos, rot) = self.beside(t, |g| {
+                        (
+                            g.target_level(t),
+                            g.target_position(t),
+                            g.target_rotation(t),
+                        )
+                    })?;
                     Some(Source {
-                        pos: self.target_position(t)?,
-                        rot: self.target_rotation(t),
+                        pos: pos?,
+                        rot,
                         dimension: level,
-                        level: (level != self.dim).then_some(level),
+                        // A second `at` in the level the first one named stays there.
+                        level: (level != self.dim || s.level == Some(level)).then_some(level),
                         ..s
                     })
                 })
@@ -1043,7 +1061,7 @@ impl Game<'_> {
                     // withPosition keeps the anchor (only `positioned <pos>`
                     // resets it to the feet).
                     Some(Source {
-                        pos: self.target_position(t)?,
+                        pos: self.beside(t, |g| g.target_position(t))??,
                         ..s
                     })
                 })
@@ -1074,9 +1092,9 @@ impl Game<'_> {
             }
             "rotated" if c.has("as") => targets(self)?
                 .into_iter()
-                .map(|t| Source {
-                    rot: self.target_rotation(t),
-                    ..s
+                .filter_map(|t| {
+                    let rot = self.beside(t, |g| g.target_rotation(t))?;
+                    Some(Source { rot, ..s })
                 })
                 .collect(),
             "rotated" => {
@@ -1091,13 +1109,11 @@ impl Game<'_> {
                 targets(self)?
                     .into_iter()
                     .filter_map(|t| {
-                        let p = self.target_position(t)?;
-                        let y = if eyes {
-                            p[1] + self.target_eye_height(t)
-                        } else {
-                            p[1]
-                        };
-                        Some(self.facing(s, [p[0], y, p[2]]))
+                        let (p, eye_height) =
+                            self.beside(t, |g| (g.target_position(t), g.target_eye_height(t)))?;
+                        let [x, y, z] = p?;
+                        let y = if eyes { y + eye_height } else { y };
+                        Some(self.facing(s, [x, y, z]))
                     })
                     .collect()
             }
@@ -1154,10 +1170,33 @@ impl Game<'_> {
                     ..s
                 }]
             }
-            "on" => self.relation(c, s),
+            "on" => {
+                let Some(t) = s.entity else {
+                    return Ok(Vec::new());
+                };
+                // A guest is known in every level; what it rides is only in its own.
+                let back = self.enter_command_level(self.target_level(t));
+                let found = self.beside(t, |g| g.relation(c, s));
+                if let Some(back) = back {
+                    self.enter_command_level(back);
+                }
+                found.unwrap_or_default()
+            }
             "store" => vec![self.store_source(c, s)?],
             _ => return Err(err("command.unknown.command", &[])),
         })
+    }
+    /// Evaluate `f` where `t` is (`Entity.level()`): the level in place, or the other loaded
+    /// one a selector found it in. None when no level holds it.
+    pub(in crate::game) fn beside<T>(
+        &mut self,
+        t: Target,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> Option<T> {
+        if self.target_position(t).is_some() {
+            return Some(f(self));
+        }
+        self.in_target_level(t, f)
     }
     /// `ExecuteCommand.createRelationOperations`: the entities `on <relation>` reaches.
     fn relation(&mut self, c: &Context, s: Source) -> Vec<Source> {
@@ -1875,6 +1914,10 @@ fn is_player_in_place(
 #[cfg(test)]
 #[path = "execute_facing_tests.rs"]
 mod execute_facing_tests;
+
+#[cfg(test)]
+#[path = "execute_levels_tests.rs"]
+mod execute_levels_tests;
 
 #[cfg(test)]
 #[path = "execute_relation_tests.rs"]

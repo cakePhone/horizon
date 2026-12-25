@@ -77,6 +77,45 @@ pub fn experimental_features() -> wgpu::ExperimentalFeatures {
     unsafe { wgpu::ExperimentalFeatures::enabled() }
 }
 
+/// While this is held, Metal compiles shaders on every core. On its own it keeps to a few compilers
+/// at a time (two on a 20-thread iMac Pro) and leaves the rest to the app. That suits a game in
+/// play, but a first start waits for a few hundred shaders before the window shows anything. Hold it
+/// only while there is nothing to draw, and one at a time: a GPU has a single switch for this, and the
+/// first guard to go turns it off. Does nothing before macOS 13.3 or on another system.
+#[must_use = "Metal goes back to a few compilers when this is dropped"]
+pub struct CompileOnAllCores(Option<wgpu::Device>);
+impl CompileOnAllCores {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self(maximize_compilation(device, true).then(|| device.clone()))
+    }
+}
+impl Drop for CompileOnAllCores {
+    fn drop(&mut self) {
+        if let Some(device) = &self.0 {
+            maximize_compilation(device, false);
+        }
+    }
+}
+
+/// Sets `MTLDevice.shouldMaximizeConcurrentCompilation`, and says whether there is one to set.
+#[cfg(target_os = "macos")]
+fn maximize_compilation(device: &wgpu::Device, on: bool) -> bool {
+    use objc2_metal::MTLDevice as _;
+    if !objc2::available!(macos = 13.3) {
+        return false;
+    }
+    // Safety: wgpu keeps the device alive while this guard lives, and only the switch is set.
+    let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    hal.raw_device().setShouldMaximizeConcurrentCompilation(on);
+    true
+}
+#[cfg(not(target_os = "macos"))]
+fn maximize_compilation(_: &wgpu::Device, _: bool) -> bool {
+    false
+}
+
 /// Tells the compositor, through `VK_EXT_hdr_metadata`, that the swapchain's
 /// content is BT.709, peaks at `peak` nits and is no darker than `black`. Needs a
 /// device from `open_vulkan_device` and a configured surface; does nothing otherwise.

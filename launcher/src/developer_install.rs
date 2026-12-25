@@ -324,23 +324,8 @@ mod tests {
         fs::write(checkout.join("exporters/manifest.json"), "{}").unwrap();
         let bin = folder.path().join("bin");
         fs::create_dir(&bin).unwrap();
-        let magic: &[u8] = if cfg!(windows) {
-            b"MZ"
-        } else if cfg!(target_os = "macos") {
-            &[0xcf, 0xfa, 0xed, 0xfe]
-        } else {
-            b"ELF"
-        };
         let program = bin.join(backend::CLIENT);
-        fs::write(
-            &program,
-            [
-                magic,
-                &horizon_platform::mod_package::game_identity::MARK[..],
-            ]
-            .concat(),
-        )
-        .unwrap();
+        fs::write(&program, crate::test_support::game_program::program(b"")).unwrap();
         for name in companions {
             fs::write(
                 bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),

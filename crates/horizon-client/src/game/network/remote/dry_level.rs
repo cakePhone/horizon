@@ -66,6 +66,9 @@ impl horizon_world::level::LevelAccess for DryLevel<'_> {
     fn has_water_ticket(&self, pos: horizon_core::position::BlockPos) -> bool {
         self.base.has_water_ticket(pos)
     }
+    fn has_signal_source_hook(&self) -> bool {
+        self.base.has_signal_source_hook()
+    }
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         self.base.adjust_signal_source(state, vanilla)
     }

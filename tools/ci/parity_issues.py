@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -124,7 +125,10 @@ def first_errors(lines=40):
 
 
 def log_tail(harness, lines=60):
-    logs = sorted(LOGS.glob(f"{harness}*.log"))
+    # The runner writes NAME.log, NAME#N.log, and their .first-run.log retry witnesses.
+    # A name prefix alone also matches unrelated harnesses (food and food_properties).
+    filename = re.compile(re.escape(harness) + r"(?:#[1-9][0-9]*)?(?:\.first-run)?\.log")
+    logs = sorted(path for path in LOGS.glob("*.log") if filename.fullmatch(path.name))
     text = "\n".join(path.read_text(errors="replace") for path in logs)
     return "\n".join(text.splitlines()[-lines:])
 

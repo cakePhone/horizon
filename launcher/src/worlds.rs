@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The lock a running game holds on a world; vanilla's backups leave it out.
-const LOCK: &str = "session.lock";
+pub(crate) const LOCK: &str = "session.lock";
 
 pub(crate) struct WorldLock(fs::File);
 
@@ -62,15 +62,52 @@ pub(crate) fn try_lock_world(path: &Path) -> Result<Option<WorldLock>, String> {
         .truncate(false)
         .open(path.join(LOCK))
         .map_err(|e| format!("{}: {e}", path.join(LOCK).display()))?;
+    try_lock_file(lock, true)
+}
+
+/// An import must leave the other launcher's world untouched, even when
+/// it has never been opened and has no session.lock yet.
+pub(crate) fn lock_existing_world(path: &Path) -> std::io::Result<Option<WorldLock>> {
+    use std::io::{Error, ErrorKind};
+    let file = path.join(LOCK);
+    match fs::symlink_metadata(&file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+        Ok(meta) if !meta.is_file() => return Err(ErrorKind::InvalidInput.into()),
+        Ok(_) => {}
+    }
+    // A shared lock excludes the game's writer even on a read-only source.
+    let lock = fs::File::open(file)?;
+    match try_lock_file(lock, false).map_err(Error::other)? {
+        Some(lock) => Ok(Some(lock)),
+        None => Err(Error::new(
+            ErrorKind::WouldBlock,
+            crate::i18n::tr("it is open in the game"),
+        )),
+    }
+}
+
+fn try_lock_file(lock: fs::File, exclusive: bool) -> Result<Option<WorldLock>, String> {
     // Java's lock first, then the `flock`; a refusal releases the one just taken.
     #[cfg(target_os = "linux")]
-    if let Err(e) = whole_file_lock(&lock, libc::F_WRLCK) {
+    let kind = if exclusive {
+        libc::F_WRLCK
+    } else {
+        libc::F_RDLCK
+    };
+    #[cfg(target_os = "linux")]
+    if let Err(e) = whole_file_lock(&lock, kind) {
         return match e.kind() {
             std::io::ErrorKind::WouldBlock => Ok(None),
             _ => Err(e.to_string()),
         };
     }
-    if let Err(e) = lock.try_lock() {
+    let result = if exclusive {
+        lock.try_lock()
+    } else {
+        lock.try_lock_shared()
+    };
+    if let Err(e) = result {
         #[cfg(target_os = "linux")]
         let _ = whole_file_lock(&lock, libc::F_UNLCK);
         return match e {

@@ -96,6 +96,9 @@ impl Game<'_> {
             return false;
         }
         let kind = match rider {
+            Some(id) if self.armor_stands.iter().any(|a| a.id == id) => {
+                self.target_type(Target::Stand(id))
+            }
             Some(id) => self
                 .mob_object(id)
                 .map_or_else(|| self.target_type(Target::General(id)), mob_kind),

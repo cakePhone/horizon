@@ -190,6 +190,8 @@ pub(super) struct Options<'a> {
     pub adapter: &'a Path,
     pub diagnostics: super::Diagnostics,
     pub on_timings: &'a dyn Fn(Option<PathBuf>),
+    /// Told cargo's units done and in all, as its progress bar counts them.
+    pub on_units: &'a dyn Fn(usize, usize),
     /// Gets the mods that take the game's versions of crates they locked at others.
     pub moved: &'a std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
@@ -701,6 +703,10 @@ pub(super) fn compile(
     if options.diagnostics.timings {
         clear_stale_timing_report(target_dir);
     }
+    // Cargo draws its bar only on a terminal unless told to; into a pipe it needs a width too.
+    command
+        .env("CARGO_TERM_PROGRESS_WHEN", "always")
+        .env("CARGO_TERM_PROGRESS_WIDTH", "80");
     let wrapper = compiler_plan(rust, game, bindings);
     wrapper.configure(&mut command, &out.join("rustc-plan.json"), options.adapter)?;
     let messages = out.join("cargo-messages.jsonl");
@@ -711,7 +717,13 @@ pub(super) fn compile(
         command,
         tr("Compiling registry mod libraries"),
         verbose,
-        |_| {},
+        |line| {
+            for event in super::parse_cargo(line) {
+                if let super::Cargo::Progress(done, total) = event {
+                    (options.on_units)(done, total);
+                }
+            }
+        },
         |stdout| {
             streamed = Some(super::registry_runtime::Outputs::stream(
                 std::io::BufReader::new(stdout),
@@ -1290,6 +1302,7 @@ mod tests {
                 adapter: &adapter,
                 diagnostics: super::super::Diagnostics::default(),
                 on_timings: &|_| {},
+                on_units: &|_, _| {},
                 moved: &Default::default(),
             },
         );

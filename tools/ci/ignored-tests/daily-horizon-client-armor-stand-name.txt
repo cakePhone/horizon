@@ -1,0 +1,2 @@
+# Naming a summoned stand uses prepared command and entity data.
+horizon-client game::commands::armor_stand_name_tests::a_name_tag_renames_a_summoned_stand_for_commands_and_the_save lib daily resources

@@ -1085,7 +1085,7 @@ impl Game<'_> {
             std::mem::replace(&mut self.command_block_screen, host_command_block).map(|s| s.pos());
         // A mount inventory the guest's action opened (shift + use, or the
         // inventory key while riding).
-        let guest_mount = std::mem::replace(&mut self.mount_menu, host_mount_menu).opened_mob();
+        let mut guest_mount_menu = std::mem::replace(&mut self.mount_menu, host_mount_menu);
         self.keys = host_keys;
         let new_mode = self.mode_id();
         let turn_previous = std::mem::replace(&mut self.previous_mode, outer_previous);
@@ -1382,7 +1382,10 @@ impl Game<'_> {
         if let Some(pos) = opened_table {
             self.lan_open_crafting(conn, pos);
         }
-        if let Some(mob) = guest_mount {
+        for (mob, replaced) in guest_mount_menu.take_written() {
+            self.mount_menu_written(mob, replaced);
+        }
+        if let Some(mob) = guest_mount_menu.opened_mob() {
             self.lan_open_mount(conn, mob);
         }
         // The turn's teleports are in the hub now: the mods hear them.

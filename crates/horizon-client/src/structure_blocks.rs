@@ -1,7 +1,11 @@
 //! Block entities placed by world generation (structure chests, barrels and
 //! template containers): turned into client containers, with loot tables
 //! unpacked as `RandomizableContainer.unpackLootTable` would on first open.
-use crate::{containers::BlockEntity, items::ItemStack};
+pub use crate::items::{has_pending_map, take_pending_map};
+use crate::{
+    containers::BlockEntity,
+    items::{ItemStack, put_pending_map},
+};
 use std::{
     cell::RefCell,
     path::Path,
@@ -12,42 +16,20 @@ use {
     horizon_world::{item_defaults::ItemDefaults, loot::LootData, worldgen::generator::ProtoChunk},
 };
 
-/// The `custom_data` key holding an exploration map's search until the game
-/// runs it (vanilla runs `ExplorationMapFunction` when the chest is unpacked,
-/// on first access; the search is deferred until the game can resolve it).
-const PENDING_MAP: &str = "horizon:exploration_map";
-const CUSTOM_DATA: &str = "minecraft:custom_data";
-
-/// A generated chest's item, with its exploration map search kept in
-/// `minecraft:custom_data` (which vanilla loads as is).
+/// A rolled stack's item, count and damage.
 fn loot_item(s: &horizon_world::loot::LootStack) -> ItemStack {
-    let mut item = ItemStack {
+    ItemStack {
         stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(s.item.as_str()),
         count: s.count.max(0) as u32,
         damage: s.damage.max(0) as u32,
         extra: None,
-    };
-    if let Some(map) = &s.exploration {
-        let search = Tag::compound([
-            ("destination", Tag::String(map.destination.as_str().into())),
-            ("decoration", Tag::String(map.decoration.as_str().into())),
-            ("zoom", Tag::Byte(map.zoom as i8)),
-            ("search_radius", Tag::Int(map.search_radius)),
-            (
-                "skip_existing_chunks",
-                Tag::Byte(i8::from(map.skip_existing_chunks)),
-            ),
-        ]);
-        item.data_mut()
-            .other
-            .push((CUSTOM_DATA.into(), Tag::compound([(PENDING_MAP, search)])));
     }
-    item
 }
 
 /// A rolled stack as an item with its enchantments (stored ones on a
-/// book), potion and ominous bottle level.
+/// book), potion, ominous bottle level and components, and its exploration
+/// map search kept in `minecraft:custom_data` (which vanilla loads as is).
 pub fn loot_item_with_components(s: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = loot_item(s);
     for (id, level) in &s.enchantments {
@@ -76,49 +58,11 @@ pub fn loot_item_with_components(s: &horizon_world::loot::LootStack) -> ItemStac
     for (id, value) in &s.components {
         item.data_mut().set_loot_component(id, value);
     }
-    item
-}
-
-/// The exploration map search an item still waits for, removed from it.
-pub fn take_pending_map(item: &mut ItemStack) -> Option<horizon_world::loot::ExplorationMap> {
-    let data = item.extra.as_mut().map(std::sync::Arc::make_mut)?;
-    let i = data
-        .other
-        .iter()
-        .position(|(k, t)| k == CUSTOM_DATA && t.get(PENDING_MAP).is_some())?;
-    let (_, mut custom) = data.other.remove(i);
-    let search = match &mut custom {
-        Tag::Compound(c) => c.remove(&JavaString::from(PENDING_MAP))?,
-        _ => return None,
-    };
-    if matches!(&custom, Tag::Compound(c) if !c.is_empty()) {
-        data.other.insert(i, (CUSTOM_DATA.into(), custom));
+    // After the components: the search shares `custom_data` with the stack's own.
+    if let Some(search) = &s.exploration {
+        put_pending_map(&mut item, search);
     }
-    let text = |k: &str| match search.get(k) {
-        Some(Tag::String(s)) => Some(s.to_string_lossy()),
-        _ => None,
-    };
-    let int = |k: &str| match search.get(k) {
-        Some(Tag::Int(v)) => Some(*v),
-        Some(Tag::Byte(v)) => Some(i32::from(*v)),
-        _ => None,
-    };
-    Some(horizon_world::loot::ExplorationMap {
-        destination: text("destination")?,
-        decoration: text("decoration")?,
-        zoom: int("zoom").unwrap_or(2).clamp(0, 4) as u8,
-        search_radius: int("search_radius").unwrap_or(50),
-        skip_existing_chunks: int("skip_existing_chunks").unwrap_or(1) != 0,
-    })
-}
-
-/// Whether an item still waits for its exploration map search.
-pub fn has_pending_map(item: &ItemStack) -> bool {
-    item.data().is_some_and(|d| {
-        d.other
-            .iter()
-            .any(|(k, t)| k == CUSTOM_DATA && t.get(PENDING_MAP).is_some())
-    })
+    item
 }
 
 /// The loot data and the [`loot_key`] it was loaded for; None until
@@ -567,14 +511,14 @@ mod tests {
             names: Vec::new(),
             components: Vec::new(),
         };
-        let mut item = loot_item(&stack);
+        let mut item = loot_item_with_components(&stack);
         assert!(has_pending_map(&item));
         // The rest of custom_data stays.
         if let Some(Tag::Compound(c)) = item
             .data_mut()
             .other
             .iter_mut()
-            .find(|(k, _)| k == CUSTOM_DATA)
+            .find(|(k, _)| k == "minecraft:custom_data")
             .map(|(_, t)| t)
         {
             c.insert("note".into(), Tag::Int(7));
@@ -588,6 +532,7 @@ mod tests {
                 zoom: 1,
                 search_radius: 50,
                 skip_existing_chunks: false,
+                required: false,
             }
         );
         assert!(!has_pending_map(&item));
@@ -597,12 +542,12 @@ mod tests {
         assert_eq!(custom[0].1.get("note"), Some(&Tag::Int(7)));
         // Only the search: the component goes away with it.
         stack.item = "minecraft:abandoned_camp_map".into();
-        let mut item = loot_item(&stack);
+        let mut item = loot_item_with_components(&stack);
         take_pending_map(&mut item).unwrap();
         assert!(item.data().unwrap().other.is_empty());
         // A plain item has nothing pending.
         stack.exploration = None;
-        assert!(!has_pending_map(&loot_item(&stack)));
+        assert!(!has_pending_map(&loot_item_with_components(&stack)));
     }
 
     /// The End cities' tower tops save their banners' patterns in the

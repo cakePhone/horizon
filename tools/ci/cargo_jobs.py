@@ -12,10 +12,14 @@ there would split the runners' compiler cache from the boxes'.
 """
 import argparse
 import os
+import re
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 FLOOR = 4
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+PROC_CGROUP = Path("/proc/self/cgroup")
+PROC_MOUNTINFO = Path("/proc/self/mountinfo")
 
 
 def read(path: Path) -> str | None:
@@ -52,29 +56,109 @@ def machine_memory() -> int:
     return 0
 
 
-def limits(cgroup: Path) -> tuple[int, int]:
+def absolute_path(value: str) -> PurePosixPath | None:
+    """Paths from procfs must be absolute and never escape their mount."""
+    if not value.startswith("/") or value.startswith("//") or "\0" in value or any(
+            part in (".", "..") for part in value.split("/")):
+        return None
+    return PurePosixPath(value)
+
+
+def mount_path(value: str) -> PurePosixPath | None:
+    # mountinfo escapes whitespace and literal backslashes; cgroup membership does not.
+    value = re.sub(r"\\(040|011|012|134)", lambda match: chr(int(match[1], 8)), value)
+    return absolute_path(value)
+
+
+def accessible_directory(path: Path) -> bool:
+    """An inaccessible cgroup mapping is not a usable directory."""
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def cgroup_v2_dirs() -> list[Path]:
+    """The process's own cgroup and all visible ancestors, on its cgroup2 mount(s)."""
+    try:
+        # Keep spaces in cgroup names, unlike the scalar controller files.
+        membership, mountinfo = PROC_CGROUP.read_text(), PROC_MOUNTINFO.read_text()
+    except (OSError, UnicodeError):
+        return []
+    members = [line[3:] for line in membership.split("\n") if line.startswith("0::")]
+    member = absolute_path(members[0]) if len(members) == 1 else None
+    if member is None:
+        return []
+    exact, relative = [], []
+    for line in mountinfo.split("\n"):
+        before, separator, after = line.partition(" - ")
+        fields, filesystem = before.split(), after.split()
+        if not separator or len(fields) < 6 or not filesystem or filesystem[0] != "cgroup2":
+            continue
+        root, mount = mount_path(fields[3]), mount_path(fields[4])
+        if root is None or mount is None:
+            continue
+        mount = Path(mount)
+        if member.is_relative_to(root):
+            leaf = mount / member.relative_to(root)
+            if accessible_directory(leaf):
+                exact.append((leaf, mount))
+        elif mount == CGROUP_ROOT:
+            # A cgroup namespace can report membership relative to its main mount root.
+            # Don't guess that a bind mount of an unrelated subtree is our cgroup.
+            leaf = mount / member.relative_to("/")
+            if accessible_directory(leaf):
+                relative.append((leaf, mount))
+    relative = list(dict.fromkeys(relative))
+    matches = exact or (relative if len(relative) == 1 else [])
+    directories = []
+    for leaf, mount in matches:
+        while True:
+            directories.append(leaf)
+            if leaf == mount:
+                break
+            leaf = leaf.parent
+    return list(dict.fromkeys(directories))
+
+
+def limits(cgroup: Path | None = None) -> tuple[int, int]:
     """The runner's available CPUs and memory, bounded by its cgroup limits (v2, else v1).
 
     A quota limits CPU time and cannot grant more CPUs than the process can run on. Without a
-    cgroup limit, use the machine's CPU affinity and physical memory.
+    cgroup limit, use the machine's CPU affinity and physical memory. The default discovers Linux
+    cgroup v2 membership and honors tighter visible ancestors; an explicit directory is read as-is.
     """
+    directories = ([cgroup] if cgroup is not None else
+                   (cgroup_v2_dirs() if sys.platform == "linux" else []) or [CGROUP_ROOT])
     cpus = machine_cpus()
-    v2 = read(cgroup / "cpu.max")
-    if v2 is not None:
-        quota, period = v2.split()
-        if quota != "max":
-            cpus = min(cpus, max(1, int(quota) // int(period)))
-    else:
-        quota, period = read(cgroup / "cpu/cpu.cfs_quota_us"), read(cgroup / "cpu/cpu.cfs_period_us")
+    total = machine_memory() or None
+    v1 = cgroup if cgroup is not None else CGROUP_ROOT
+    cpu_v2 = memory_v2 = False
+    for directory in directories:
+        v2 = read(directory / "cpu.max")
+        if v2 is not None:
+            cpu_v2 = True
+            quota, period = v2.split()
+            if quota != "max":
+                cpus = min(cpus, max(1, int(quota) // int(period)))
+        memory = read(directory / "memory.max")
+        if memory:
+            memory_v2 = True
+            if memory != "max":
+                total = int(memory) if total is None else min(total, int(memory))
+    # Hybrid layouts may mount a v2 hierarchy without one or both controllers.
+    # Fall back to the original v1 controller paths only when the v2 controller was absent.
+    if not cpu_v2:
+        quota, period = read(v1 / "cpu/cpu.cfs_quota_us"), read(v1 / "cpu/cpu.cfs_period_us")
         if quota is not None and period is not None and int(quota) > 0:
             cpus = min(cpus, max(1, int(quota) // int(period)))
-    total = machine_memory()
-    memory = read(cgroup / "memory.max") or read(cgroup / "memory/memory.limit_in_bytes")
-    # cgroup v1 writes "no limit" as a huge number; neither layout can grant more than the machine has.
-    # A total of 0 means the host could not say (machine_memory), so the cgroup limit stands alone.
-    if memory is not None and memory != "max":
-        total = int(memory) if total == 0 else min(total, int(memory))
-    return cpus, total
+    if not memory_v2:
+        memory = read(v1 / "memory/memory.limit_in_bytes")
+        # cgroup v1 writes "no limit" as a huge number; it cannot grant more than the machine has.
+        # An unknown host memory (None) lets the first numeric cgroup limit stand alone.
+        if memory is not None and memory != "max":
+            total = int(memory) if total is None else min(total, int(memory))
+    return cpus, 0 if total is None else total
 
 
 def jobs(cpus: int, memory: int, job_mib: int) -> int:
@@ -97,7 +181,7 @@ def cap(chosen: int, cpus: int, workspace: Path, env_file: Path) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--job-mib", type=int, required=True, help="memory one concurrent rustc may need")
-    parser.add_argument("--cgroup", type=Path, default=Path("/sys/fs/cgroup"))
+    parser.add_argument("--cgroup", type=Path, help="read this cgroup directory instead of discovering the runner's")
     parser.add_argument("--cap", action="store_true", help="apply the answer to every build and test of this job")
     args = parser.parse_args()
     if args.job_mib <= 0:

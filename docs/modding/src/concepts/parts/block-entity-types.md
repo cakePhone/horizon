@@ -203,8 +203,7 @@ fn block_entity_collect_components(
 }
 ```
 
-A block destroyed without a loot roll that names its block entity (`/setblock ... destroy`, a piston,
-`/loot ... mine`) does not ask yet.
+`/loot ... mine` does not ask yet.
 
 ## Transform saved data with a structure
 

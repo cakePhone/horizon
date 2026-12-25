@@ -49,6 +49,24 @@ class RunTestBinariesTests(unittest.TestCase):
         self.assertEqual(binaries[0]["env"]["CARGO_PKG_NAME"], "horizon-world")
         self.assertEqual(binaries[0]["env"]["CARGO_CRATE_NAME"], "horizon_world")
 
+    def test_cargo_records_keep_literal_unicode_line_separators(self):
+        for separator in ("\u2028", "\u2029", "\x85"):
+            for newline in ("\n", "\r\n"):
+                for escaped in (False, True):
+                    with self.subTest(separator=repr(separator), newline=repr(newline), escaped=escaped):
+                        executable = f"/t/before{separator}after"
+                        diagnostic = {"reason": "compiler-message",
+                                      "message": {"rendered": f"before{separator}after"}}
+                        records = [diagnostic, json.loads(artifact(executable)),
+                                   {"reason": "build-finished", "success": True}]
+                        messages = newline.join(json.dumps(row, ensure_ascii=escaped) for row in records)
+                        binaries = runner.test_binaries(messages)
+                        self.assertEqual([binary["executable"] for binary in binaries], [executable])
+
+    def test_a_malformed_artifact_remains_an_error(self):
+        with self.assertRaises(json.JSONDecodeError):
+            runner.test_binaries(artifact("/t/a")[:-1])
+
     def fake_toolchain(self, root: Path, binaries: list[Path]) -> Path:
         """A cargo that lists `binaries` (and records its arguments) and a rustc beside it."""
         listing = [artifact(str(binary)).replace("/repo", str(root)) for binary in binaries]
@@ -338,6 +356,29 @@ printf 'ok a::slow <7.500s>\\nok a::fast <0.001s>\\n' > "$log"
         with self.assertRaises(ValueError):
             runner.auto_jobs(4, 8 * gib, 0)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux cgroup limits")
+    def test_runner_limits_uses_shared_default_discovery(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            mount = root / "cgroup"
+            leaf = mount / "slice/job"
+            leaf.mkdir(parents=True)
+            (mount / "cpu.max").write_text("800000 100000")
+            (mount / "memory.max").write_text(str(8 << 30))
+            (leaf.parent / "cpu.max").write_text("200000 100000")
+            (leaf / "memory.max").write_text(str(1 << 30))
+            proc = root / "cgroup-membership"
+            proc.write_text("0::/slice/job\n")
+            info = root / "mountinfo"
+            info.write_text(f"11 1 0:42 / {mount} rw - cgroup2 cgroup rw\n")
+            with unittest.mock.patch.object(runner.cargo_jobs, "CGROUP_ROOT", mount), \
+                    unittest.mock.patch.object(runner.cargo_jobs, "PROC_CGROUP", proc), \
+                    unittest.mock.patch.object(runner.cargo_jobs, "PROC_MOUNTINFO", info), \
+                    unittest.mock.patch.object(runner.cargo_jobs, "machine_cpus", return_value=12), \
+                    unittest.mock.patch.object(runner.cargo_jobs, "machine_memory", return_value=32 << 30):
+                self.assertEqual(runner.runner_limits(), (2, 1 << 30))
+                self.assertEqual(runner.auto_jobs(*runner.runner_limits()), 1)
+
     def test_runner_limits_are_positive_on_any_host(self):
         cpus, memory = runner.runner_limits()
         self.assertGreaterEqual(cpus, 1)
@@ -385,6 +426,36 @@ printf 'ok a::slow <7.500s>\\nok a::fast <0.001s>\\n' > "$log"
             self.assertFalse((root / "cargo-args").exists(), "the listing pass must not run")
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX shell")
+    def test_prebuilt_messages_with_literal_unicode_diagnostics_run_the_binary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / "crates/horizon-world").mkdir(parents=True)
+            passing = root / "passing"
+            passing.write_text('#!/bin/sh\necho "TEST EXECUTED"\n')
+            passing.chmod(0o755)
+            cargo = self.fake_toolchain(root, [passing])
+            messages = root / "messages.json"
+            record = json.loads(artifact(str(passing)).replace("/repo", str(root)))
+            succeeded = {"reason": "build-finished", "success": True}
+            for separator in ("\u2028", "\u2029", "\x85"):
+                for newline in ("\n", "\r\n"):
+                    for escaped in (False, True):
+                        with self.subTest(separator=repr(separator), newline=repr(newline), escaped=escaped):
+                            diagnostic = {"reason": "compiler-message",
+                                          "message": {"rendered": f"before{separator}after"}}
+                            lines = [json.dumps(row, ensure_ascii=escaped)
+                                     for row in (diagnostic, record, succeeded)]
+                            messages.write_bytes((newline.join(lines) + newline).encode("utf-8"))
+                            result = subprocess.run(
+                                [sys.executable, runner.__file__, "--jobs", "1", "--from-messages",
+                                 str(messages), "--", str(cargo), "test", "--workspace"],
+                                capture_output=True, text=True,
+                            )
+                            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                            self.assertIn("TEST EXECUTED", result.stdout)
+                            self.assertFalse((root / "cargo-args").exists(), "the listing pass must not run")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "requires a POSIX shell")
     def test_incomplete_or_failed_prebuilt_builds_do_not_run_any_test_binaries(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -406,6 +477,7 @@ printf 'ok a::slow <7.500s>\\nok a::fast <0.001s>\\n' > "$log"
                 "failed then succeeded": [record, failed, succeeded],
                 "record after footer": [record, succeeded, record],
                 "malformed JSON": [record, '{"reason":"build-finished","success":'],
+                "malformed artifact before success": [record[:-1], succeeded],
                 "malformed JSON after footer": [record, succeeded, '{"reason":'],
             }
             for case, lines in cases.items():

@@ -188,7 +188,7 @@ fn parse(
     })
 }
 
-impl<R: RandomSource> Context<'_, R> {
+impl<R: RandomSource> Context<'_, '_, R> {
     /// The end of a root roll (`LootTable.getRandomItems`): its table id is
     /// known, and the global modifiers run on what it dropped. A roll that
     /// threw keeps its stacks and runs no further modifier.

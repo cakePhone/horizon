@@ -189,15 +189,19 @@ impl RouteFacts {
 }
 
 /// The share of a whole build each stage covers, for the one percentage the card and the Play
-/// button both show.
-pub(super) fn percent(progress: Option<native_mods::Progress>) -> u32 {
-    let Some(p) = progress else { return 0 };
+/// button both show. `None` while the mods compile and nothing says how far: a number standing
+/// still there reads as a frozen build (#28585).
+pub(super) fn percent(progress: Option<native_mods::Progress>) -> Option<u32> {
+    let Some(p) = progress else { return Some(0) };
+    if p.stage == Stage::Compile && p.fraction.is_none() {
+        return None;
+    }
     let (from, span) = match p.stage {
         Stage::Prepare => (0., 0.15),
         Stage::Compile => (0.15, 0.8),
         Stage::Install => (0.95, 0.05),
     };
-    ((from + span * p.fraction.unwrap_or(0.).clamp(0., 1.)) * 100.).round() as u32
+    Some(((from + span * p.fraction.unwrap_or(0.).clamp(0., 1.)) * 100.).round() as u32)
 }
 
 impl Launcher {
@@ -1070,14 +1074,17 @@ impl Launcher {
                         })),
                 }
             });
-        let bar = div().h(px(6.)).w_full().rounded_full().bg(pal.faint).child(
-            div()
-                .h_full()
-                .rounded_full()
-                .w(gpui::relative(percent as f32 / 100.))
-                .when(percent > 0, |d| d.min_w(px(6.)))
-                .bg(pal.accent),
-        );
+        let bar = match percent {
+            Some(percent) => div().h(px(6.)).w_full().rounded_full().bg(pal.faint).child(
+                div()
+                    .h_full()
+                    .rounded_full()
+                    .w(gpui::relative(percent as f32 / 100.))
+                    .when(percent > 0, |d| d.min_w(px(6.)))
+                    .bg(pal.accent),
+            ),
+            None => div().flex().w_full().child(progress_bar(None, &t)),
+        };
         div()
             .flex()
             .flex_col()
@@ -1088,17 +1095,19 @@ impl Launcher {
                     .items_center()
                     .justify_between()
                     .gap(px(12.))
+                    // The number's height, so the card keeps its size without one.
+                    .min_h(px(36.))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(12.))
-                            .child(
+                            .children(percent.map(|percent| {
                                 ui::tabular(text_in(34., pal.ink))
                                     .line_height(px(36.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("{percent}%")),
-                            )
+                                    .child(format!("{percent}%"))
+                            }))
                             .child(pills),
                     )
                     .child(icons),
@@ -1616,6 +1625,29 @@ fn remove_mod_file(home: &std::path::Path, path: &std::path::Path) -> Result<(),
 #[cfg(test)]
 mod native_state_tests {
     use super::*;
+
+    /// #28585: the card said "Preparing your mods" at 15% for the whole compile.
+    #[test]
+    fn compiling_mods_says_so_and_moves_with_cargo() {
+        let bar = |line: &str| match native_mods::parse_cargo(line)[..] {
+            [native_mods::Cargo::Progress(done, total)] => {
+                native_mods::Step::PrebuiltMods(Some((done, total)))
+            }
+            ref other => panic!("{other:?}"),
+        };
+        let steps = [
+            native_mods::Step::PrebuiltMods(None),
+            bar("    Building [       ] 0/4: a"),
+            bar("    Building [===>   ] 2/4: b, c"),
+            bar("    Building [======>] 4/4"),
+        ];
+        assert!(steps.iter().all(|step| step.shown() == "Building mods"));
+        // No number before cargo gives one, then its share of the Build stage.
+        assert_eq!(
+            steps.map(|step| percent(Some(step.progress()))),
+            [None, Some(15), Some(55), Some(95)]
+        );
+    }
 
     #[test]
     fn a_late_build_status_cannot_replace_the_selected_instances_status() {

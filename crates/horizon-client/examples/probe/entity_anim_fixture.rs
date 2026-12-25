@@ -152,6 +152,10 @@ fn entity_state(mob: &mut Mob, species: Species, case: &Value) {
             if flag("isHoldingBow") {
                 mob.extra.set_main_hand(Some("minecraft:bow".into()));
             }
+            if let Some(kind) = case["@swingType"].as_u64() {
+                mob.anim.swing_animation.kind = kind as u8;
+                mob.extra.swing_stab = kind == 2;
+            }
         }
         Species::IronGolem => {
             mob.extra.anim_ticks = num("attackTicksRemaining") as i32;

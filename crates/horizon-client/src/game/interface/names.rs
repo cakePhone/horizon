@@ -519,7 +519,7 @@ impl Game<'_> {
                 ) {
                     continue;
                 }
-                let team = self.mob_team(a.id);
+                let team = self.stand_team(a.id);
                 // `ArmorStandRenderer.shouldShowName` overrides the living
                 // entity's rule with `isCustomNameVisible` alone: no team
                 // visibility, no F1, no invisibility.

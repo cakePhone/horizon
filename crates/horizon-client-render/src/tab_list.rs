@@ -352,6 +352,18 @@ pub struct TabInputs<'a> {
     /// A mark after the player's head, or none: an extension point for what lives above the
     /// engine (Horizon's mark, `horizon_cosmetics::mark`). Vanilla draws none.
     pub mark: &'a dyn Fn(u128) -> Option<NameMark>,
+    /// What to draw instead of [`TabList::texts`], in the same order; `None` draws those.
+    pub replaced: Option<&'a TabTexts>,
+}
+
+/// Every text the list draws, hearts aside.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabTexts {
+    /// Each listed player's name and `list` objective number, in the order shown.
+    pub rows: Vec<(Text, Option<Text>)>,
+    /// Before they are wrapped.
+    pub header: Option<Text>,
+    pub footer: Option<Text>,
 }
 
 /// The vanilla width allotted to the ping icon, including padding.
@@ -408,6 +420,7 @@ struct LayoutCache {
     dimensions: (i32, bool, u32, u64),
     latency: (i32, bool),
     flags: Vec<bool>,
+    replaced: Option<TabTexts>,
     draws: Vec<GuiDraw>,
     insertions: Vec<(usize, Insertion)>,
 }
@@ -489,6 +502,7 @@ impl TabList {
                 && c.dimensions == dimensions
                 && c.latency == latency
                 && c.flags == flags
+                && c.replaced.as_ref() == i.replaced
                 && match (&c.language, &language) {
                     (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
                     (None, None) => true,
@@ -512,6 +526,7 @@ impl TabList {
                 dimensions,
                 latency,
                 flags,
+                replaced: i.replaced.cloned(),
                 draws,
                 insertions,
             });
@@ -545,6 +560,34 @@ impl TabList {
         self.cache = Some(cache);
         out
     }
+    /// The texts [`Self::layout`] draws for `i`.
+    pub fn texts(&mut self, i: &TabInputs) -> TabTexts {
+        let ids = self.displayed_ids(i.players, i.board);
+        let by_id: HashMap<_, _> = i.players.iter().map(|p| (p.uuid, p)).collect();
+        let rows = ids
+            .iter()
+            .map(|id| {
+                let p = by_id[id];
+                let name = name_for_display(p, i.board).resolve_legacy();
+                let number = i
+                    .objective
+                    .filter(|o| o.render_type != RenderType::Hearts)
+                    .and_then(|objective| {
+                        let s = i.board.score(&p.name, &objective.name)?;
+                        let default =
+                            objective.format_or_default(NumberFormat::player_list_default());
+                        let format = s.number_format.as_ref().unwrap_or(&default);
+                        Some(format.format(s.value).resolve_legacy())
+                    });
+                (name, number)
+            })
+            .collect();
+        TabTexts {
+            rows,
+            header: self.header.as_ref().map(Text::resolve_legacy),
+            footer: self.footer.as_ref().map(Text::resolve_legacy),
+        }
+    }
     fn build_layout<const COLLECT_SLOTS: bool>(
         &mut self,
         i: &TabInputs,
@@ -553,6 +596,7 @@ impl TabList {
         insertions: &mut Vec<(usize, Insertion)>,
     ) -> Vec<GuiDraw> {
         let width = |t: &Text| font.width_text(t) as i32;
+        let texts = i.replaced.cloned().unwrap_or_else(|| self.texts(i));
         let ids = self.displayed_ids(i.players, i.board);
         let by_id: HashMap<_, _> = i
             .players
@@ -565,8 +609,7 @@ impl TabList {
         let mut max_name = 0;
         let mut max_score = 0;
         let mut entries = Vec::with_capacity(players.len());
-        for p in &players {
-            let name = name_for_display(p, i.board).resolve_legacy();
+        for (p, (name, number)) in players.iter().zip(texts.rows) {
             max_name = max_name.max(width(&name));
             let mut entry = Entry {
                 name,
@@ -580,15 +623,7 @@ impl TabList {
                     entry.score = s.value;
                 }
                 if objective.render_type != RenderType::Hearts {
-                    if let Some(s) = info {
-                        let default =
-                            objective.format_or_default(NumberFormat::player_list_default());
-                        let text = s
-                            .number_format
-                            .as_ref()
-                            .unwrap_or(&default)
-                            .format(s.value)
-                            .resolve_legacy();
+                    if let Some(text) = number {
                         entry.score_width = width(&text);
                         entry.formatted = Some(text);
                     }
@@ -636,14 +671,14 @@ impl TabList {
         let mut max_line = slot_width * cols + (cols - 1) * 5;
         let split = |t: &Option<Text>| {
             t.as_ref().map(|t| {
-                font.split_lines(&t.resolve_legacy(), (sw - 50) as f32)
+                font.split_lines(t, (sw - 50) as f32)
                     .into_iter()
                     .map(|(line, _)| line)
                     .collect::<Vec<_>>()
             })
         };
-        let header = split(&self.header);
-        let footer = split(&self.footer);
+        let header = split(&texts.header);
+        let footer = split(&texts.footer);
         for line in header.iter().chain(footer.iter()).flatten() {
             max_line = max_line.max(width(line));
         }
@@ -889,6 +924,46 @@ mod tests {
         assert!(list.set_visible(true));
     }
 
+    /// Replaced texts are what the columns are measured from, and a new answer lays out again.
+    #[test]
+    fn replaced_texts_size_the_list_and_a_new_answer_lays_it_out_again() {
+        let font = Font::metrics(&horizon_assets::resource_source::ResourceSource::directory(
+            std::path::PathBuf::from("missing-tab-test-resources"),
+        ));
+        let board = Scoreboard::default();
+        let players = [TabPlayer::new(1, "Al")];
+        let mut list = TabList::default();
+        let mut inputs = TabInputs {
+            replaced: None,
+            players: &players,
+            board: &board,
+            objective: None,
+            screen_width: 400,
+            online_mode: false,
+            gui_ticks: 0,
+            background: 0x20ffffff,
+            upside_down: &|_| false,
+            mark: &|_| None,
+        };
+        let row = |draws: &[GuiDraw]| {
+            let widths = draws.iter().filter_map(|d| match d {
+                GuiDraw::Fill { x0, x1, color, .. } if *color == 0x20ffffff => Some(x1 - x0),
+                _ => None,
+            });
+            widths.max().unwrap()
+        };
+        let stock = list.layout(&inputs, &font);
+        let mut texts = list.texts(&inputs);
+        assert_eq!(texts.rows[0].0.plain(), "Al");
+        texts.rows[0].0 = Text::literal("A much longer name");
+        inputs.replaced = Some(&texts);
+        let wide = list.layout(&inputs, &font);
+        let grown = font.width("A much longer name") as i32 - font.width("Al") as i32;
+        assert_eq!(row(&wide), row(&stock) + grown);
+        inputs.replaced = None;
+        assert_eq!(list.layout(&inputs, &font), stock);
+    }
+
     #[test]
     fn cached_tab_layout_matches_rebuilt_layout_and_animated_health() {
         let font = Font::metrics(&horizon_assets::resource_source::ResourceSource::directory(
@@ -926,6 +1001,7 @@ mod tests {
                 _ => {}
             }
             let inputs = TabInputs {
+                replaced: None,
                 players: &players,
                 board: &board,
                 objective: board.objective("hp"),

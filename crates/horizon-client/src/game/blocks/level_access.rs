@@ -455,6 +455,10 @@ impl LevelAccess for GameLevel<'_> {
     ) {
         self.piston_moved(piston, direction, extending, push, destroy);
     }
+    fn has_signal_source_hook(&self) -> bool {
+        self.native_authoritative
+            && mod_api::__private::has_scoped_hook(mod_api::HookId::IsSignalSource)
+    }
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         let mut source = vanilla;
         if self.native_authoritative {

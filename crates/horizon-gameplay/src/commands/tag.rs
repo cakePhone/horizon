@@ -13,11 +13,11 @@ pub trait TagHost: CommandHost {
     /// `skip_knots` a natural leash knot is left out (and a selector that found only knots
     /// fails). Returns how many there are.
     fn select_targets(&mut self, ctx: &Context, skip_knots: bool) -> R<usize>;
-    /// `Entity.getTags` of the `index`th target.
-    fn tags_of(&self, index: usize) -> Vec<String>;
+    /// `Entity.getTags` of the `index`th target, in the level it is in.
+    fn tags_of(&mut self, index: usize) -> Vec<String>;
     /// The name of the `index`th target.
-    fn target_name(&self, index: usize) -> Text;
-    /// Writes the tags of the `index`th target.
+    fn target_name(&mut self, index: usize) -> Text;
+    /// Writes the tags of the `index`th target, in the level it is in.
     fn set_tags(&mut self, index: usize, tags: &[String]);
 }
 

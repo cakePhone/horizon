@@ -118,14 +118,17 @@ def blocks(world, chunks):
             bits = max(4, (len(palette) - 1).bit_length())
             per = 64 // bits
             mask = (1 << bits) - 1
-            for i in range(4096):
-                if data:
-                    word = data[i // per] & ((1 << 64) - 1)
-                    index = (word >> ((i % per) * bits)) & mask
-                else:
-                    index = 0
-                y = sy * 16 + (i >> 8)
-                column.setdefault(y, [None] * 256)[i & 255] = palette[index]
+            # Allocate at most one default row per height, not one per block.
+            for relative_y in range(16):
+                row = column.setdefault(sy * 16 + relative_y, [None] * 256)
+                for xz in range(256):
+                    i = relative_y * 256 + xz
+                    if data:
+                        word = data[i // per] & ((1 << 64) - 1)
+                        index = (word >> ((i % per) * bits)) & mask
+                    else:
+                        index = 0
+                    row[xz] = palette[index]
         out[(cx, cz)] = (status, column)
     return out
 

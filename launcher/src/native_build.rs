@@ -675,7 +675,7 @@ mod tests {
         sample.download = Some((4, 5));
         let (label, progress) = waiting_status(sample, "26.3", Some(&checking));
         assert_eq!(label, "Downloading from Mojang · 4 of 5 files");
-        assert_eq!(build_mode::percent(Some(progress)), 12);
+        assert_eq!(build_mode::percent(Some(progress)), Some(12));
 
         sample.step = PrepareStep::Sounds;
         sample.download = None;

@@ -1280,6 +1280,20 @@ fn registry_versions_run_when_made_for_this_game() {
 }
 
 #[test]
+fn the_hidden_mod_count_excludes_incompatible_shaders() {
+    let mut index = sample();
+    let mut old = index.project("coords_hud").unwrap().clone();
+    old.versions[0].game = GAME.into();
+    old.versions[0].capabilities = vec!["game-read".to_string()].into();
+    let mut shader = old.clone();
+    shader.id = "old_shader".into();
+    shader.kind = index::Kind::Shader;
+    index.projects = vec![old, shader];
+    index.left_out.clear();
+    with_game(&[], || assert_eq!(mods_left_out(&index), 1));
+}
+
+#[test]
 fn a_project_made_for_the_earlier_mod_system_says_it_cant_be_installed() {
     let mut index = sample();
     let hud = index

@@ -142,6 +142,7 @@ pub fn main() -> Result<()> {
                             owners: &(),
                             can_harm_player: &(),
                             border: None,
+                            portals: None,
                         };
                         let targets: Vec<_> =
                             members.iter().map(|m| (Who::Mob(m.id), m.bounds)).collect();

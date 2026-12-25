@@ -2,6 +2,7 @@
 //! running Drop (in particular, without draining either writer). The parent
 //! opens both dimensions from disk, never from the writer's pending map.
 use super::backend_tests::{biomes, registry};
+use super::together::{EntityEdit, Together, faults};
 use super::*;
 use std::process::{Command, exit};
 
@@ -220,4 +221,75 @@ fn autosave_across_dimensions() {
             "{cut}"
         );
     }
+}
+
+fn queue_cross_file_move(save: &SaveDir, entities: HashMap<(i32, i32), EntityEdit>, apart: bool) {
+    save.save_together(
+        Together {
+            entities,
+            apart,
+            done: None,
+        },
+        None,
+    )
+    .unwrap();
+}
+
+/// A server killed between the two region files of a moved cart leaves the move half done: the source file no
+/// longer has it and the destination file never got it. Reopening the files shows readable regions, the staying cart
+/// with its rider still attached, and neither the moved cart nor its rider (#25473).
+#[test]
+fn an_interrupted_move_between_region_files_loses_the_cart_and_rider_on_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), LevelShape::OVERWORLD);
+    let (from, to) = ((31, 0), (32, 0));
+    let rider = |id| {
+        Tag::compound([
+            ("id", Tag::String("minecraft:pig".into())),
+            ("UUID", uuid_tag([0, 0, 0, id])),
+        ])
+    };
+    let cart = |id, name: &str, count, rider_id| {
+        Tag::compound([
+            ("id", Tag::String("minecraft:chest_minecart".into())),
+            ("UUID", uuid_tag([0, 0, 0, id])),
+            ("CustomName", Tag::String(name.into())),
+            (
+                "Items",
+                Tag::List(vec![Tag::compound([
+                    ("id", Tag::String("stone".into())),
+                    ("count", Tag::Int(count)),
+                ])]),
+            ),
+            ("Passengers", Tag::List(vec![rider(rider_id)])),
+        ])
+    };
+    let stays = cart(10, "stays", 3, 11);
+    let moved = cart(1, "moved", 5, 2);
+    save.save_entities_later(vec![(from, vec![stays.clone(), moved.clone()])])
+        .unwrap();
+    save.flush().unwrap();
+    let fault: faults::Fault = Arc::new(|_, kind, region| kind == "entities" && region == (1, 0));
+    faults::set(&level, Some(fault));
+    let left = EntityEdit {
+        remove: HashSet::from([[0, 0, 0, 1], [0, 0, 0, 2]]),
+        add: Vec::new(),
+    };
+    let came = EntityEdit {
+        remove: HashSet::new(),
+        add: vec![moved],
+    };
+    queue_cross_file_move(&save, HashMap::from([(from, left), (to, came)]), true);
+    save.flush().unwrap();
+    faults::set(&level, None);
+    // What a restart reads: the source file committed without it, and the destination file did not get it.
+    let disk = SaveDir::new(level, LevelShape::OVERWORLD);
+    let source = disk.load_entities(from.0, from.1);
+    assert_eq!(source, [stays]);
+    assert_eq!(
+        source[0].get("Passengers"),
+        Some(&Tag::List(vec![rider(11)]))
+    );
+    assert!(disk.load_entities(to.0, to.1).is_empty());
 }

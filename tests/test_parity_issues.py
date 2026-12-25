@@ -1,4 +1,11 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
 from tools.ci import parity_issues as issues
 
@@ -77,6 +84,55 @@ class ParityIssuesTests(unittest.TestCase):
         self.assertFalse(issues.should_close_mass(None, True))
         self.assertFalse(issues.should_close_mass({"a": "fail"}, False))
         self.assertTrue(issues.should_close_mass({"a": "fail"}, True))
+
+
+    def test_log_tail_matches_exact_harness_and_its_shards_and_retries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            logs = Path(folder)
+            for name in ("datafix.log", "datafix.first-run.log", "datafix#1.log",
+                         "datafix#1.first-run.log", "datafix#2.log", "datafix_catalog.log",
+                         "datafix#wrong.log", "datafix#1.extra.log", "datafix#0.log", "datafix#01.log"):
+                (logs / name).write_text(name + "\n")
+            with mock.patch.object(issues, "LOGS", logs):
+                self.assertEqual(issues.log_tail("datafix").splitlines(), [
+                    "datafix#1.first-run.log", "", "datafix#1.log", "", "datafix#2.log", "",
+                    "datafix.first-run.log", "", "datafix.log"])
+                self.assertEqual(issues.log_tail("does_not_exist"), "")
+                # Names are literal, not a glob or regex expression.
+                (logs / "fixture[1].log").write_text("exact")
+                (logs / "fixture1.log").write_text("other")
+                self.assertEqual(issues.log_tail("fixture[1]"), "exact")
+
+    def test_nightly_issue_does_not_replace_failure_with_another_harness_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logs = root / "logs"
+            logs.mkdir()
+            (logs / "food.log").write_text("actual failure\n")
+            (logs / "food.first-run.log").write_text("first failure\n")
+            (logs / "food_properties.log").write_text("unrelated pass\n" * 100)
+            state, audit = root / "state.json", root / "audit.json"
+            since = "2026-10-15T03:00:00"
+            state.write_text(json.dumps({"harnesses": {
+                "food": {"status": "fail", "finished": since},
+                "food_properties": {"status": "pass", "finished": since},
+            }}))
+            audit.write_text(json.dumps({"food": "pass", "food_properties": "pass"}))
+            for listed, action in (([], "create"), ([{"number": 7, "title": "Parity regression: food"}], "comment")):
+                with self.subTest(action=action), mock.patch.object(issues, "LOGS", logs), \
+                        mock.patch.object(issues, "STATE", state), mock.patch.object(issues, "AUDIT", audit), \
+                        mock.patch.object(issues.parity, "harnesses", return_value=["food", "food_properties"]), \
+                        mock.patch.object(issues, "gh", side_effect=[json.dumps(listed), ""]) as gh, \
+                        mock.patch.object(sys, "argv", ["parity_issues.py", "--since", since, "--complete", "--dry-run"]), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(issues.main(), 0)
+                    calls = [call for call in gh.call_args_list if call.args[:2] == ("issue", action)]
+                    self.assertEqual(len(calls), 1)
+                    body = calls[0].args[calls[0].args.index("--body") + 1]
+                    self.assertIn("actual failure", body)
+                    self.assertIn("first failure", body)
+                    self.assertNotIn("unrelated pass", body)
+                    self.assertTrue(calls[0].kwargs["dry_run"])
 
 
 if __name__ == "__main__":

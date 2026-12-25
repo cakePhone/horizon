@@ -10,6 +10,28 @@ from tools.ci import ignored_inventory, ignored_tests
 
 
 class IgnoredInventory(unittest.TestCase):
+    def test_explicit_targets_use_conventional_roots_without_discovery(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            fixtures = {
+                "Cargo.toml": ('[package]\nname = "fixture"\nversion = "0.1.0"\n'
+                               'edition = "2024"\nautotests = false\n'
+                               '[workspace]\nmembers = []\n[[test]]\nname = "smoke"\n'),
+                "launcher/Cargo.toml": '[workspace]\nmembers = []\n',
+                "src/lib.rs": "",
+                "tests/smoke/main.rs": "#[test] fn smoke() {}\n",
+                "tests/undeclared.rs": "#[test] fn undeclared() {}\n",
+            }
+            for path, content in fixtures.items():
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(content, encoding="utf-8")
+
+            self.assertEqual(ignored_inventory.target_roots(root), [
+                ("fixture", "lib", "src/lib.rs", "."),
+                ("fixture", "test:smoke", "tests/smoke/main.rs", "."),
+            ])
+
     @unittest.skipUnless(shutil.which("cargo") or os.environ.get("HORIZON_GAME_DISCOVERY"),
                          "needs cargo, or HORIZON_GAME_DISCOVERY set to a built horizon-game-discovery")
     def test_unselected_descriptive_ignore_and_flattened_daily_selection(self):

@@ -1,2 +1,4 @@
 # #13845: the console's execute on vehicle of a connected guest, with the prepared 26.3 data.
 horizon-client game::commands::world_cmds::guest_vehicle_relation_tests::console_guest_vehicle_relation_uses_the_registered_rider lib daily resources
+# #28171: the same with the guest in another level than the console, with the prepared 26.4 data.
+horizon-client game::commands::world_cmds::guest_vehicle_relation_tests::console_guest_vehicle_relation_reads_the_riders_own_level lib daily resources

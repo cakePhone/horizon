@@ -1,0 +1,2 @@
+horizon-client game::native_goal_ticks::live_read_tests::scoped_host_living_baby_goes_by_the_type_as_well_as_the_age lib daily resources
+horizon-client game::native_living_flags::tests::living_baby_goes_by_the_type_as_well_as_the_age lib daily resources

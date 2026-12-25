@@ -198,6 +198,11 @@ impl Game<'_> {
             self.eject_sulfur_block(index);
             let held = self.held().cloned().map(|s| ItemStack { count: 1, ..s });
             self.mobs[index].extra.set_body_stack(held);
+            // SulfurCube.equipItem: setItemSlotAndDropWhenKilled.
+            horizon_client::mobs::finalize::guarantee_equipped_drop(
+                &mut self.mobs[index],
+                horizon_items::equipment::BODY,
+            );
             self.consume_held_for_transfer();
             self.sulfur_sound(index, "entity.sulfur_cube.absorb");
             // Entity.gameEvent(ENTITY_INTERACT): the cube is the source.
@@ -375,6 +380,11 @@ impl Game<'_> {
             };
             let m = &mut self.mobs[i];
             m.extra.set_body_stack(Some(swallowed));
+            // SulfurCube.pickUpItem: setGuaranteedDrop(BODY).
+            horizon_client::mobs::finalize::guarantee_equipped_drop(
+                m,
+                horizon_items::equipment::BODY,
+            );
             m.extra.point = None;
             self.sulfur_sound(i, "entity.sulfur_cube.absorb");
         }

@@ -59,20 +59,9 @@ fn maker(root: &Path) -> impl Fn(&str) -> Result<Instance, String> + '_ {
 
 const NONE: &dyn Fn(&str, f32) = &|_, _| {};
 
-/// Bytes `build_import::is_game` accepts as a game build: this platform's
-/// executable magic followed by the mod API mark every Horizon program
-/// carries. Not a real program -- `what` only has to recognise one.
+/// A marked header recognized as a game build, not a real program.
 fn fake_program() -> Vec<u8> {
-    let magic: &[u8] = if cfg!(windows) {
-        b"MZ"
-    } else if cfg!(target_os = "macos") {
-        &[0xcf, 0xfa, 0xed, 0xfe]
-    } else {
-        b"ELF"
-    };
-    let mut bytes = magic.to_vec();
-    bytes.extend_from_slice(&horizon_platform::mod_package::game_identity::MARK);
-    bytes
+    crate::test_support::game_program::program(b"")
 }
 
 #[test]

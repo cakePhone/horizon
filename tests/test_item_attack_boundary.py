@@ -42,7 +42,7 @@ impl Game {
  fn native_on_entity_swing(&mut self,_:&Stack,_:Option<i32>,_:Hand,c:&mut bool) { self.calls+=1; *c=self.canceled; }
  fn try_swing_hand(&mut self,h:Hand,_:SwingAnimation)->bool { !self.native_entity_swing_event(h) }
  fn send(&mut self,_:S) { self.packets+=1; }
- fn attack_packet(&mut self) { PACKET }
+ fn attack_packet(&mut self) { let animation=SwingAnimation::DEFAULT; PACKET }
  METHODS
 #[test] fn unrelated_item_never_converts() {
  let mut g=game("unrelated",false);

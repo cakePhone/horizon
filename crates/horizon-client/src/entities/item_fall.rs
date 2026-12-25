@@ -58,8 +58,16 @@ impl ItemEntity {
         } else {
             step.prior_fall
         };
-        if moved.y < 0.0 {
-            self.fall_distance -= moved.y;
+        // `applyEffectsFromBlocks` sums `to.y - from.y` of the move's
+        // `Entity.Movement`: the positions' difference, which rounds at their
+        // height, not the movement itself. A move not applied records none.
+        let fall_dy = if applied {
+            (from.y + moved.y) - from.y
+        } else {
+            0.0
+        };
+        if fall_dy < 0.0 {
+            self.fall_distance -= fall_dy;
         }
         if self.was_touching_water {
             self.fall_distance *= 0.0;
@@ -110,5 +118,35 @@ mod tests {
         });
         assert_eq!(step.landed(), Some((BlockPos::new(0, 0, 0), 2.0)));
         assert_eq!(item.fall_distance, 0.0);
+    }
+
+    /// Vanilla 26.4.1's saved `fall_distance` of an item thrown up at 0.2 from
+    /// y 300, five ticks in (#28720): the movement's own sum ends in `1502`.
+    #[test]
+    fn the_fall_is_the_difference_of_the_positions() {
+        let mut item = ItemEntity::new(
+            1,
+            ItemStack::new("minecraft:stone", 1),
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0.0,
+        );
+        let (mut y, mut velocity) = (300.0, 0.2);
+        for _ in 0..5 {
+            velocity -= 0.04;
+            let moved = Vec3::new(0.0, velocity, 0.0);
+            let mut step = ItemStep {
+                old_velocity: Vec3::ZERO,
+                landed: None,
+                movement: Some(moved),
+                vertical_contact: None,
+                fall_move: Some((Vec3::new(0.5, y, 0.5), moved, true)),
+                prior_fall: item.fall_distance,
+            };
+            item.check_fall(&mut step, |fall, _, _| fall);
+            y += velocity;
+            velocity *= f64::from(0.98_f32);
+        }
+        assert_eq!(item.fall_distance, 0.007_684_767_367_322_82);
     }
 }

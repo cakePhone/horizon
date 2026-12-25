@@ -1,0 +1,4 @@
+horizon-client game::pad::guide::target_tests::an_empty_frame_prompts_only_for_a_stack_off_cooldown lib daily resources
+horizon-client game::pad::guide::target_tests::an_item_on_cooldown_prompts_no_entity_use lib daily resources
+horizon-client game::remote::cooldown_use_tests::a_click_with_an_item_on_cooldown_goes_on_to_the_off_hand lib daily resources
+horizon-client game::remote::cooldown_use_tests::a_guests_item_on_cooldown_feeds_no_cow lib daily resources

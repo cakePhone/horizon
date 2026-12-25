@@ -826,6 +826,8 @@ mod material_animate;
 mod material_animation_tests;
 mod quad_cull;
 pub mod safe_start;
+#[cfg(test)]
+mod screen_blend_tests;
 pub use hdr::{Calibration as HdrCalibration, Output as HdrOutput};
 pub use output::{DisplayReading, EffectiveOutput, FrameConfiguration, FrameRequest};
 
@@ -2346,9 +2348,9 @@ pub struct Renderer {
     border_group: wgpu::BindGroup,
     border_uniform: wgpu::Buffer,
     border_vertices: wgpu::Buffer,
-    /// Screen effects: alpha-blended, then vignette (`dst * (1 - src)`)
-    /// pipelines, each for every sampling (index `blend * 4 + sampling`).
-    screen_pipelines: [wgpu::RenderPipeline; 8],
+    /// Screen effects: a pipeline for each `screen_effects::Blend` and
+    /// sampling (index `blend * 4 + sampling`).
+    screen_pipelines: [wgpu::RenderPipeline; 12],
     screen_buffer: wgpu::Buffer,
     screen_capacity: u64,
     entity_group: wgpu::BindGroup,
@@ -3669,6 +3671,8 @@ impl Renderer {
         if device_lost.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("the graphics device was lost".into());
         }
+        // Nothing is drawn until the renderer is built, so its shaders may take every core.
+        let _compiling = horizon_hdr::CompileOnAllCores::new(&device);
         // The shared atlas is laid out for this device's texture limit from
         // now on, noted before the adapter wait below wakes a load beside
         // this renderer, so that load reads it.
@@ -5418,18 +5422,6 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &screen_attributes,
         })];
-        let vignette_blend = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
         let screen_capacity = 64;
         let screen_buffer = vertex_buffer(
             "Screen effect vertices",
@@ -5549,13 +5541,14 @@ impl Renderer {
         });
         // One per blend and `.png.mcmeta` sampling (screen_effects::SAMPLE_*):
         // the shader is specialised, so a pixel pays for none of the others.
-        let screen_pipelines = reuse::each(parallel, [0_usize, 1, 2, 3, 4, 5, 6, 7], |i| {
+        let screen_pipelines = reuse::each(parallel, std::array::from_fn(|i| i), |i: usize| {
             let blur = i as u32 & crate::screen_effects::SAMPLE_BLUR != 0;
-            let (entry, blend) = match (i & 4 == 0, blur) {
-                (true, false) => ("fs_screen", alpha_blend),
-                (true, true) => ("fs_screen_blur", alpha_blend),
-                (false, false) => ("fs_vignette", vignette_blend),
-                (false, true) => ("fs_vignette_blur", vignette_blend),
+            let blend = crate::screen_effects::Blend::ALL[i / 4];
+            let entry = match (blend == crate::screen_effects::Blend::Vignette, blur) {
+                (false, false) => "fs_screen",
+                (false, true) => "fs_screen_blur",
+                (true, false) => "fs_vignette",
+                (true, true) => "fs_vignette_blur",
             };
             let clamp = i as u32 & crate::screen_effects::SAMPLE_CLAMP != 0;
             let constants = [("CLAMP", f64::from(u8::from(clamp)))];
@@ -5584,7 +5577,7 @@ impl Renderer {
                     compilation_options,
                     targets: &[Some(wgpu::ColorTargetState {
                         format: overlay_format,
-                        blend: Some(blend),
+                        blend: Some(blend.state()),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -14405,11 +14398,8 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.screen_buffer.slice(..));
                     continue;
                 }
-                let blend = match quad.blend {
-                    crate::screen_effects::Blend::Alpha => 0,
-                    crate::screen_effects::Blend::Vignette => 4,
-                };
-                pass.set_pipeline(&self.screen_pipelines[blend + (quad.sampling & 3) as usize]);
+                let pipeline = quad.blend as usize * 4 + (quad.sampling & 3) as usize;
+                pass.set_pipeline(&self.screen_pipelines[pipeline]);
                 pass.draw_indexed(0..6, (i * 4) as i32, 0..1);
             }
         }

@@ -1,0 +1,2 @@
+horizon-client game::native_goal_ticks::live_read_tests::scoped_host_reads_follow_the_types_that_answer_for_themselves lib daily resources
+horizon-client game::native_living_flags::tests::living_reads_follow_the_types_that_answer_for_themselves lib daily resources

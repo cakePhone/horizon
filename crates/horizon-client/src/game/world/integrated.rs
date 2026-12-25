@@ -1001,12 +1001,25 @@ impl Game<'_> {
     }
 
     /// `WorldOpenFlows.openWorldLoadLevelStem`'s failure: the datapack failure screen, or
-    /// its safe mode's own. A world without data packs, or a run without a title, fails with
-    /// `error`.
+    /// its safe mode's own. Any other `error` is told on the title, which stays open; a run
+    /// without a title fails with it.
     fn open_failed(&mut self, failed: Starting, error: OpenFailure) -> Result<()> {
         let offered = failed.safe_mode
             || (failed.offers_safe_mode && matches!(error, OpenFailure::DataPacks(_)));
-        if !offered || (self.title.is_none() && self.window.is_none()) {
+        if !offered {
+            // A harness's `--world` run ends with the error.
+            let harness = self.options.world.is_some() && super::synchronous_startup(&self.options);
+            let Some(title) = self.title.as_mut().filter(|_| !harness) else {
+                return Err(error.into());
+            };
+            log::warn!("The world does not open: {error}");
+            let reason = error.to_string();
+            title.world_failed_to_open(reason.clone());
+            self.world_refused = Some(reason);
+            self.perf.cancel_world_opening();
+            return Ok(());
+        }
+        if self.title.is_none() && self.window.is_none() {
             return Err(error.into());
         }
         log::warn!(
@@ -2195,6 +2208,62 @@ pub(super) mod tests {
             }
         }
         offers
+    }
+
+    /// A world server that refuses to start leaves the game on the title's error screen with the
+    /// reason; without a title, or in a harness's `--world` run, the error ends it.
+    #[test]
+    #[ignore = "daily"]
+    fn a_world_that_fails_to_open_returns_to_the_title() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let root = tempfile::tempdir().unwrap();
+            let fail = |game: &mut crate::game::Game<'_>| {
+                let (ready_tx, ready) = channel();
+                let (tasks, _tasks) = channel();
+                ready_tx
+                    .send(Err(OpenFailure::Other("its high blocks would go".into())))
+                    .unwrap();
+                game.integrated_starting = Some(Starting {
+                    handle: Integrated {
+                        emergency_save: None,
+                        flags: Arc::new(Flags::default()),
+                        thread: None,
+                        tasks,
+                        world_name: String::new(),
+                        save_folder: "World".into(),
+                        rule_registry: Arc::new(crate::game::api_values::game_rule_registry()),
+                    },
+                    ready,
+                    player: "Player".into(),
+                    folder: "World".into(),
+                    new_world: false,
+                    safe_mode: false,
+                    offers_safe_mode: false,
+                });
+                game.poll_integrated_start()
+            };
+            game.title = None;
+            assert!(fail(game).is_err());
+            game.title = Some(horizon_client::title::Title::new(
+                root.path().join("saves"),
+                root.path(),
+                "",
+            ));
+            game.options.world = Some("World".into());
+            game.options.headless = true;
+            assert!(fail(game).is_err(), "a harness's --world run ends");
+            game.options.world = None;
+            fail(game).unwrap();
+            assert!(game.integrated_starting.is_none());
+            let horizon_client::title::Mode::Error {
+                message, return_to, ..
+            } = &game.title.as_ref().unwrap().mode
+            else {
+                panic!("the title does not show the error");
+            };
+            assert_eq!(message, "its high blocks would go");
+            assert!(matches!(**return_to, horizon_client::title::Mode::Main));
+        });
     }
 
     /// `setWorldAllowCommands` sends the owner a tree its new level decides: a path a node grants

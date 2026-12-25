@@ -671,8 +671,9 @@ for a kick, only the reason `multiplayer.disconnect.server_shutdown` is held; ba
 player as they are.
 
 It is not a general proxy: one game, the one this server runs, and no routing (for several servers, see
-[#7484](https://github.com/horizon-rust/horizon/issues/7484)). Clients of an older release (`accept_older_clients`)
-can't join through it. The game's own port is private: a login that doesn't come from the proxy is refused.
+[#7484](https://github.com/horizon-rust/horizon/issues/7484)). With `accept_older_clients` on, the proxy translates
+for clients of an older release and tells the game which release each one is on. The game's own port is private: a
+login that doesn't come from the proxy is refused.
 
 The server restarts the game by itself if it crashes: after 5 s, then waiting longer each time, up to 5
 minutes. It keeps the crash report and gives up after 5 crashes in 10 minutes, and `status` says why.

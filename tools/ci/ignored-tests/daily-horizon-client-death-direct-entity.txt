@@ -1,0 +1,1 @@
+horizon-client game::combat::death_message_tests::a_death_names_the_killing_hits_own_direct_entity lib daily resources

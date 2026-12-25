@@ -398,7 +398,7 @@ impl Game<'_> {
     }
 
     fn take_server_memory_snapshot(&self, state: &mut super::ServerState, label: &str) {
-        let rows = self.capture_memory_rows(None);
+        let rows = self.capture_memory_rows(None, None);
         let t = state.perf_epoch.elapsed().as_secs_f64();
         state.perf.memory_snapshot(t, label, &rows);
     }

@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 use {
@@ -27,6 +27,9 @@ const SECTOR: usize = 4096;
 const ZERO_PAD: [u8; SECTOR] = [0; SECTOR];
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
+/// The `.mcc` removals one handle tries before it lists its folder to learn
+/// which of them have a file: a few cost less than a listing.
+const REMOVALS_BEFORE_LISTING: u32 = 16;
 /// Chunk size for a positioned payload read below.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -208,12 +211,44 @@ impl Seek for Disk {
     }
 }
 
+/// Which chunks a [`RegionFile`] holds, for a reader that must not wait for
+/// the file: the writer keeps that locked through a whole batch and its syncs.
+/// Each slot follows the header in memory, but a cleared one counts as held
+/// until the file's header has it cleared too: until then the clear can still
+/// be dropped ([`RegionFile::discard`]), and a reader must wait to know.
+#[derive(Default)]
+pub struct HeldChunks([AtomicU64; 16]);
+impl HeldChunks {
+    /// Whether the region has a place for `chunk`, which must be one of its own.
+    pub fn holds(&self, chunk: ChunkPos) -> bool {
+        let (x, z) = chunk.region_local();
+        let i = usize::from(x) + usize::from(z) * 32;
+        self.0[i / 64].load(Ordering::Acquire) & (1 << (i % 64)) != 0
+    }
+    fn set(&self, i: usize, held: bool) {
+        let bit = 1 << (i % 64);
+        if held {
+            self.0[i / 64].fetch_or(bit, Ordering::Release);
+        } else {
+            self.0[i / 64].fetch_and(!bit, Ordering::Release);
+        }
+    }
+    fn set_all(&self, offsets: &[u32; 1024]) {
+        for (i, &offset) in offsets.iter().enumerate() {
+            self.set(i, offset != 0);
+        }
+    }
+}
+
 pub struct RegionFile {
     file: Disk,
     path: PathBuf,
     position: ChunkPos,
     offsets: [u32; 1024],
     timestamps: [u32; 1024],
+    /// The slots `offsets` gives a place, and those cleared since the header
+    /// was last written.
+    held: Arc<HeldChunks>,
     /// The sectors in use (`RegionBitmap`): the header's two and every
     /// chunk's, and the old sectors of the chunks written or cleared since
     /// the last `sync` (`pending_free`).
@@ -260,6 +295,12 @@ pub struct RegionFile {
     /// written inline or cleared since the last `sync`, and any whose removal
     /// failed after a header that no longer names it was written.
     pending_removals: Vec<usize>,
+    /// The slots known to have no `c.X.Z.mcc` in the folder, one bit each:
+    /// their removal is done already.
+    without_external: [u64; 16],
+    /// How many removals this handle has tried, its one listing of the folder
+    /// counted too ([`REMOVALS_BEFORE_LISTING`]).
+    removals_tried: u32,
 }
 
 /// The region files and folders `open_writable` created whose names their
@@ -327,6 +368,37 @@ fn position(region: ChunkPos, index: usize) -> ChunkPos {
 }
 fn external_path(directory: &Path, chunk: ChunkPos) -> PathBuf {
     directory.join(format!("c.{}.{}.mcc", chunk.x, chunk.z))
+}
+
+/// The slots of `region` with no `c.X.Z.mcc` in `directory`, one bit each. A
+/// name counts whatever its case and whatever it names (a folder too).
+fn slots_without_external(directory: &Path, region: ChunkPos) -> io::Result<[u64; 16]> {
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    let mut absent = [u64::MAX; 16];
+    for entry in fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        let Some(chunk) = name.to_str().and_then(position_from_external_name) else {
+            continue;
+        };
+        if let Ok(i) = slot(region, chunk) {
+            absent[i / 64] &= !(1u64 << (i % 64));
+        }
+    }
+    Ok(absent)
+}
+/// The chunk of a `c.X.Z.mcc` file name.
+fn position_from_external_name(name: &str) -> Option<ChunkPos> {
+    let mut parts = name.split('.');
+    let mut next = || parts.next();
+    let (c, x, z, mcc) = (next()?, next()?, next()?, next()?);
+    if next().is_some() || !c.eq_ignore_ascii_case("c") || !mcc.eq_ignore_ascii_case("mcc") {
+        return None;
+    }
+    Some(ChunkPos::new(x.parse().ok()?, z.parse().ok()?))
 }
 
 fn write_region_header(
@@ -603,6 +675,10 @@ impl RegionFile {
     pub fn position(&self) -> ChunkPos {
         self.position
     }
+    /// The chunks this handle holds, readable while the handle is in use.
+    pub fn held_chunks(&self) -> Arc<HeldChunks> {
+        Arc::clone(&self.held)
+    }
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_owned();
         let file = File::open(&path)?;
@@ -668,6 +744,7 @@ impl RegionFile {
             position,
             offsets,
             timestamps,
+            held: Arc::default(),
             used: Vec::new(),
             first_free: 0,
             header_staged: false,
@@ -682,6 +759,8 @@ impl RegionFile {
             pending_free: Vec::new(),
             overlaps: false,
             pending_removals: Vec::new(),
+            without_external: [0; 16],
+            removals_tried: 0,
         };
         region.mark_used();
         let left = uncommitted().get(&region.path).cloned();
@@ -699,6 +778,7 @@ impl RegionFile {
                 region.inherited_commit = true;
             }
         }
+        region.held.set_all(&region.offsets);
         Ok(region)
     }
 
@@ -829,6 +909,7 @@ impl RegionFile {
                 return Err(e);
             }
             temporary = Some(path);
+            self.without_external[i / 64] &= !(1u64 << (i % 64));
         }
         // The sectors first, then the `.mcc`: until the rename the chunk's
         // stub in memory still names the `.mcc` it had, so a step that fails
@@ -877,6 +958,7 @@ impl RegionFile {
         }
         let old = self.offsets[i];
         self.offsets[i] = (start as u32) << 8 | sectors as u32;
+        self.held.set(i, true);
         self.timestamps[i] = record.timestamp;
         self.stage_old_sectors(old);
         Ok(())
@@ -1054,6 +1136,7 @@ impl RegionFile {
     fn discard_staged(&mut self) {
         let staged = self.offsets;
         self.offsets = self.durable;
+        self.held.set_all(&self.offsets);
         self.timestamps = self.durable_timestamps;
         self.mark_used();
         self.pending_free.clear();
@@ -1152,6 +1235,7 @@ impl RegionFile {
         self.commit_unfinished = None;
         self.header_staged = false;
         self.durable = self.offsets;
+        self.held.set_all(&self.offsets);
         self.durable_timestamps = self.timestamps;
         let old = std::mem::take(&mut self.pending_free);
         if self.overlaps {
@@ -1167,10 +1251,28 @@ impl RegionFile {
     /// The `.mcc` files that no chunk the file's header names uses any more
     /// removed. One that can't be removed stays queued, with those after it,
     /// for the next `sync` or `flush` to retry.
+    ///
+    /// Vanilla tries the removal at every inline write, as the last stub can't
+    /// tell: a crash between a `.mcc`'s rename and the header, or between the
+    /// header and the removal, leaves a file no stub names. So the folder is
+    /// asked: once it is listed, a slot with no file there needs no removal
+    /// until this handle writes one.
     fn remove_unused_externals(&mut self) -> io::Result<()> {
         let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
         while let Some(&i) = self.pending_removals.first() {
-            remove_if_exists(&external_path(&directory, position(self.position, i)))?;
+            let (word, bit) = (i / 64, 1u64 << (i % 64));
+            if self.without_external[word] & bit == 0
+                && self.removals_tried == REMOVALS_BEFORE_LISTING
+                && let Ok(absent) = slots_without_external(&directory, self.position)
+            {
+                self.without_external = absent;
+                self.removals_tried += 1;
+            }
+            if self.without_external[word] & bit == 0 {
+                self.removals_tried = self.removals_tried.saturating_add(1);
+                remove_if_exists(&external_path(&directory, position(self.position, i)))?;
+                self.without_external[word] |= bit;
+            }
             self.pending_removals.remove(0);
         }
         Ok(())

@@ -24,11 +24,32 @@ pub fn resident_bytes() -> Option<u64> {
     Some(counters()?.WorkingSetSize as u64)
 }
 
+/// The machine's RAM and how much of it a program could still take without anything going to the
+/// page file, in bytes.
+#[cfg(windows)]
+pub(crate) fn machine() -> Option<[u64; 2]> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: all-zero is a valid value of this plain C struct, its length is set as the call
+    // requires, and the call only writes into it.
+    unsafe {
+        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        (GlobalMemoryStatusEx(&mut status) != 0)
+            .then_some([status.ullTotalPhys, status.ullAvailPhys])
+    }
+}
+
+/// The private memory Windows has promised this process, in bytes: in RAM, in the page file, or not
+/// touched yet.
+#[cfg(windows)]
+pub(crate) fn committed() -> Option<u64> {
+    Some(counters()?.PrivateUsage as u64)
+}
+
 /// The private memory this process holds in RAM, all it holds in RAM and the machine's RAM, in
 /// bytes.
 #[cfg(windows)]
 pub fn usage() -> Option<[u64; 3]> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let counters = counters()?;
     let resident = counters.WorkingSetSize as u64;
     let private = match counters.PrivateWorkingSetSize {
@@ -36,14 +57,7 @@ pub fn usage() -> Option<[u64; 3]> {
         0 => (counters.PrivateUsage as u64).min(resident),
         bytes => bytes as u64,
     };
-    // SAFETY: all-zero is a valid value of this plain C struct, its length is set as the call
-    // requires, and the call only writes into it.
-    let ram = unsafe {
-        let mut status: MEMORYSTATUSEX = std::mem::zeroed();
-        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut status) != 0).then_some(status.ullTotalPhys)
-    }?;
-    Some([private, resident, ram])
+    Some([private, resident, machine()?[0]])
 }
 
 /// [`usage`]'s counters: not read on this system.

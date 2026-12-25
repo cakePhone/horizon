@@ -599,16 +599,22 @@ fn serve(stream: TcpStream, inner: &Arc<Inner>, place: Place) -> Result<(), Stri
     let hello =
         handshake::decode_intention(id, &payload, handshake::PROXY_HOST_LIMIT).map_err(e)?;
     let connection_id = handshake::connection_id(&hello.host);
+    use horizon_platform::protocol::adapter::ServerVersion;
+    let older = ServerVersion::from_protocol(hello.protocol).filter(|v| {
+        inner.accept_older_clients
+            && v.at_most(ServerVersion::V26_4)
+            && !v.at_most(ServerVersion::V1_20_3)
+    });
     match hello.intent {
         handshake::STATUS if !inner.status_enabled => Ok(()),
-        handshake::STATUS => serve_status(&mut c, inner, connection_id.as_deref()),
+        handshake::STATUS => {
+            // The game may have been restarted with older clients let in since this proxy started: it is told
+            // an older protocol only when the proxy would let that client join.
+            let protocol = older.map_or(wire::PROTOCOL_VERSION, ServerVersion::protocol);
+            serve_status(&mut c, inner, protocol, connection_id.as_deref())
+        }
         handshake::LOGIN | handshake::TRANSFER => {
-            use horizon_platform::protocol::adapter::ServerVersion;
-            if let Some(version) = ServerVersion::from_protocol(hello.protocol).filter(|v| {
-                inner.accept_older_clients
-                    && v.at_most(ServerVersion::V26_4)
-                    && !v.at_most(ServerVersion::V1_20_3)
-            }) {
+            if let Some(version) = older {
                 // Translate on the client connection. The backend and restart relay
                 // keep speaking the current protocol through every configuration.
                 c.serve_older(version);
@@ -723,6 +729,7 @@ fn recv_unless_closed(c: &mut Connection) -> Result<Option<(i32, Vec<u8>)>, Stri
 fn serve_status(
     c: &mut Connection,
     inner: &Arc<Inner>,
+    protocol: i32,
     connection_id: Option<&str>,
 ) -> Result<(), String> {
     let e = |e: wire::Error| e.to_string();
@@ -741,7 +748,7 @@ fn serve_status(
                 answered = true;
                 let json = inner
                     .is_up()
-                    .then(|| backend::status_json(inner.game, connection_id).ok())
+                    .then(|| backend::status_json(inner.game, protocol, connection_id).ok())
                     .flatten()
                     .unwrap_or_else(restarting_status);
                 c.send(

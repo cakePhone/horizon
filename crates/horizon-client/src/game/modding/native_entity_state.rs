@@ -280,8 +280,8 @@ impl Game<'_> {
     /// `Entity.setPortalCooldown`: writes the value `entity_portal_cooldown`
     /// reads, where that read keeps it — the level's portal state for the
     /// kinds its portal walk carries (mobs, items, experience orbs, boats,
-    /// minecarts, primed TNT, fireworks, tridents, arrows and the thrown
-    /// items and fireballs a chunk saves). Server-only; a negative value or a
+    /// minecarts, primed TNT, fireworks, tridents, arrows and the other
+    /// projectiles a chunk saves). Server-only; a negative value or a
     /// client-side write is refused. A positive value blocks portal entry on
     /// the next tick (and is refilled while the entity stands in a portal);
     /// 0 lets it enter at once. The write refuses a player, an acting guest,
@@ -1494,6 +1494,12 @@ mod tests {
             let arrow = game.creatures.projectiles[0].id;
             game.add_projectile(Projectile::new(ProjectileKind::Snowball, Vec3::ZERO, None));
             let snowball = game.creatures.projectiles[1].id;
+            game.add_projectile(Projectile::new(
+                ProjectileKind::WindCharge,
+                Vec3::ZERO,
+                None,
+            ));
+            let charge = game.creatures.projectiles[2].id;
             game.rockets
                 .push(Rocket::remote(44, Vec3::ZERO, Vec3::ZERO));
             game.tridents
@@ -1508,6 +1514,7 @@ mod tests {
                 (tnt, 300),
                 (arrow, 2),
                 (snowball, 2),
+                (charge, 2),
                 (44, 2),
                 (45, 2),
             ] {
@@ -1555,17 +1562,10 @@ mod tests {
             let falling = game.entity(falling).unwrap();
             assert_eq!(falling.portal_cooldown(game), Some(25));
 
-            // No portal cooldown: an armor stand, a wind charge, a stale handle, a parked level.
+            // No portal cooldown: an armor stand, a stale handle, a parked level.
             game.armor_stands.push(ArmorStand::new(46, Vec3::ZERO, 0.0));
             let stand = game.entity(46).unwrap();
             assert_eq!(stand.portal_cooldown(game), None);
-            game.add_projectile(Projectile::new(
-                ProjectileKind::WindCharge,
-                Vec3::ZERO,
-                None,
-            ));
-            let charge = game.entity(game.creatures.projectiles[2].id).unwrap();
-            assert_eq!(charge.portal_cooldown(game), None);
             let stale = EntityRef::new(WorldEpoch::new(mob.epoch().get() + 1), mob.id());
             assert_eq!(stale.portal_cooldown(game), None);
             game.enter_level(Dim::Nether).unwrap();
@@ -1825,14 +1825,12 @@ mod tests {
         use horizon_core::geometry::Vec3;
 
         with_game(|game| {
-            game.add_projectile(Projectile::new(
-                ProjectileKind::WindCharge,
-                Vec3::ZERO,
-                None,
-            ));
-            let charge = game.entity(game.creatures.projectiles[0].id).unwrap();
-            assert!(!charge.set_portal_cooldown(game, 40));
-            assert_eq!(charge.portal_cooldown(game), None);
+            // A drowned's trident: no chunk saves it and no portal sends it on.
+            let kind = ProjectileKind::Trident { critical: false };
+            game.add_projectile(Projectile::new(kind, Vec3::ZERO, None));
+            let trident = game.entity(game.creatures.projectiles[0].id).unwrap();
+            assert!(!trident.set_portal_cooldown(game, 40));
+            assert_eq!(trident.portal_cooldown(game), None);
         });
     }
 

@@ -15,6 +15,8 @@ pub trait SignalAccess {
     fn shulker_lid_progress(&self, _pos: BlockPos) -> Option<f32> {
         None
     }
+    /// Whether signal-source queries have a subscribed Part.
+    fn has_signal_source_hook(&self) -> bool;
     /// The block's signal-source answer after its Part.
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool;
     /// Whether weak-power queries have a subscribed Part.
@@ -59,6 +61,9 @@ impl<L: LevelAccess + ?Sized> SignalAccess for L {
     }
     fn shulker_lid_progress(&self, pos: BlockPos) -> Option<f32> {
         LevelAccess::shulker_lid_progress(self, pos)
+    }
+    fn has_signal_source_hook(&self) -> bool {
+        LevelAccess::has_signal_source_hook(self)
     }
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         LevelAccess::adjust_signal_source(self, state, vanilla)

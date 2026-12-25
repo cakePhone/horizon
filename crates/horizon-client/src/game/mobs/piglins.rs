@@ -582,7 +582,10 @@ impl PiglinLevel for Game<'_> {
             .loot_sequence(table)
             .unwrap_or_else(|| "minecraft:gameplay/piglin_bartering".to_owned());
         let random = self.rand_sequences.get(&sequence, self.level.seed);
-        items.loot_table(table, false, None, random)
+        let mut drops = items.loot_table(table, false, None, random);
+        // `LootContextParamSets.PIGLIN_BARTER` has no ORIGIN.
+        self.search_drop_maps(&mut drops, None, false);
+        drops
     }
     fn res_items(&self) -> &Items {
         self.res.items()

@@ -1423,7 +1423,9 @@ impl Game<'_> {
             let used = self
                 .as_guest_at(gi, conn, |g| {
                     let swings = g.swings_started;
-                    let consumed = g.with_hand(hand, |g| g.use_knot(knot, true));
+                    let consumed = g.with_use_animations(|g| {
+                        g.with_hand(hand, |g| !g.held_on_cooldown() && g.use_knot(knot, true))
+                    });
                     reset_use_attack_strength(&mut g.attack_ticks, swings, g.swings_started);
                     (g.swings_started != swings, consumed)
                 })

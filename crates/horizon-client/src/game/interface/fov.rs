@@ -113,7 +113,13 @@ impl Game<'_> {
         let fx = &self.screen_fx;
         let portal = fx.o_portal + partial * (fx.portal - fx.o_portal);
         let scale = self.screen_effect_scale();
-        let intensity = portal.max(self.nausea_blend(partial)) * (scale * scale);
+        let mut nausea = self.nausea_blend(partial);
+        if nausea > 0.0 && scale > 0.0 {
+            nausea = self
+                .ask_nausea_distortion(mod_api::NauseaDistortion::Spin, nausea)
+                .unwrap_or(0.0);
+        }
+        let intensity = portal.max(nausea) * (scale * scale);
         spinning_effect_matrix(intensity, fx.spinning_time + partial * fx.spinning_speed)
     }
     /// What `AbstractClientPlayer.getFieldOfViewModifier` reads.

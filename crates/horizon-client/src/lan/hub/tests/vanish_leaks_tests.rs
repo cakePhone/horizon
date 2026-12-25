@@ -117,6 +117,7 @@ fn vanished_whispers_display_on_both_ends_without_a_sender_profile() {
         Some(message.clone()),
         &horizon_client_core::text::Text::literal(message.content.clone()),
         false,
+        &[],
     );
     for (rx, outgoing) in [(&sender, true), (&recipient, false)] {
         let packets = sent(rx);
@@ -137,6 +138,7 @@ fn vanished_whispers_display_on_both_ends_without_a_sender_profile() {
         Some(message.clone()),
         &horizon_client_core::text::Text::literal(message.content.clone()),
         false,
+        &[],
     );
     for rx in [&sender, &recipient] {
         assert!(matches!(sent(rx).as_slice(), [C::PlayerChat(line)]

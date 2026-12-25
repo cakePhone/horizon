@@ -6,7 +6,7 @@ use super::*;
 impl Game<'_> {
     /// The hand whose use ended the click, if any.
     pub(super) fn use_item(&mut self) -> Result<Option<Hand>> {
-        self.with_player_actor(|game| game.use_item_as_player())
+        self.with_player_actor(|game| game.with_use_animations(Self::use_item_as_player))
     }
 
     /// `Minecraft.startUseItem`: the main hand, then the off hand.
@@ -74,6 +74,18 @@ impl Game<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// `ItemCooldowns.isOnCooldown` of the acting hand's stack; an empty hand never is.
+    pub(super) fn held_on_cooldown(&self) -> bool {
+        self.held().is_some_and(|stack| {
+            let default = self
+                .items()
+                .get(&stack.item)
+                .and_then(|i| i.use_cooldown.as_ref());
+            self.cooldowns
+                .is_on_cooldown(&horizon_client::cooldowns::group(stack, default))
+        })
     }
 
     /// The index in `list` of the entity an interact packet's `target` names,
@@ -157,6 +169,11 @@ impl Game<'_> {
             {
                 return Ok(self.interaction_consumed(answer));
             }
+        }
+        // `Player.interactOn` passes before `Entity.interact`, so the item's own use and the
+        // other hand follow.
+        if self.held_on_cooldown() {
+            return Ok(false);
         }
         // `AbstractNautilus.interact` keeps a clicked nautilus
         // (`setPersistenceRequired`), used or not, before its own handling runs.

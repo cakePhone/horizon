@@ -19,6 +19,11 @@ pub const CHANNEL: &str = "velocity:player_info";
 /// The version asked for and the only one accepted: address, UUID, name and properties.
 const VERSION: u8 = 1;
 
+/// The property by which horizon-server's own proxy says which older protocol the player's client speaks:
+/// the proxy translates for it, so the handshake states the game's. It is signed with the rest and never
+/// kept as a profile property. Written by horizon-server's `proxy::backend`; Velocity sends none.
+const CLIENT_PROTOCOL: &str = "horizon:client_protocol";
+
 /// What the proxy vouches for.
 #[derive(Debug, PartialEq)]
 pub struct Forwarded {
@@ -26,6 +31,8 @@ pub struct Forwarded {
     pub uuid: u128,
     pub name: String,
     pub properties: Vec<login::Property>,
+    /// The protocol of a client the proxy translates for ([`CLIENT_PROTOCOL`]), `None` for any other.
+    pub client_protocol: Option<i32>,
 }
 
 /// The request's data: the highest version this server reads.
@@ -58,6 +65,7 @@ pub fn verify(secret: &[u8], payload: &[u8]) -> Result<Forwarded, String> {
     let name = r.string(16).map_err(bad)?;
     let count = r.count(64).map_err(bad)?;
     let mut properties = Vec::with_capacity(count);
+    let mut client_protocol = None;
     for _ in 0..count {
         let name = r.string(64).map_err(bad)?;
         let value = r.string(32767).map_err(bad)?;
@@ -66,6 +74,10 @@ pub fn verify(secret: &[u8], payload: &[u8]) -> Result<Forwarded, String> {
         } else {
             None
         };
+        if name == CLIENT_PROTOCOL {
+            client_protocol = value.parse().ok();
+            continue;
+        }
         properties.push(login::Property {
             name,
             value,
@@ -80,11 +92,12 @@ pub fn verify(secret: &[u8], payload: &[u8]) -> Result<Forwarded, String> {
         uuid,
         name,
         properties,
+        client_protocol,
     })
 }
 
 /// HMAC-SHA256 (RFC 2104).
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub(super) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     const BLOCK: usize = 64;
     let mut padded = [0u8; BLOCK];
     if key.len() > BLOCK {
@@ -207,6 +220,24 @@ mod tests {
         assert_eq!(got.properties.len(), 2);
         assert_eq!(got.properties[0].signature.as_deref(), Some("sig"));
         assert_eq!(got.properties[1].signature, None);
+        assert_eq!(got.client_protocol, None);
+    }
+
+    #[test]
+    fn the_clients_protocol_is_read_and_is_not_a_profile_property() {
+        let w = body(
+            1,
+            "::1",
+            "Alex",
+            &[
+                ("textures", "abc", None),
+                ("horizon:client_protocol", "772", None),
+            ],
+        );
+        let got = verify(SECRET, &signed(&w)).unwrap();
+        assert_eq!(got.client_protocol, Some(772));
+        let names: Vec<&str> = got.properties.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["textures"]);
     }
 
     #[test]

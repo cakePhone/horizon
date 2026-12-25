@@ -353,13 +353,22 @@ pub(super) trait Entity: EntityRules {
     fn can_use_portal(&self, _game: &Game<'_>) -> bool {
         true
     }
-    /// A boat or minecart: the kinds whose portal pass opens the tick, before
-    /// they move (`AbstractMinecart.tick` handles its portal first).
+    /// A boat or minecart.
     fn is_vehicle(&self) -> bool {
         false
     }
+    /// The kinds that move before the others' portal pass, so theirs opens the
+    /// tick: `Entity.baseTick` handles the portal before the entity moves.
+    fn portal_opens_tick(&self) -> bool {
+        self.is_vehicle()
+    }
     /// Whether movement applies portal block effects before Entity's base tick.
     fn portal_after_move(&self) -> bool {
+        false
+    }
+    /// Whether it also handles a portal it entered right after its move, on top
+    /// of its base tick's before it (`ShulkerBullet.tick`).
+    fn portal_again_after_move(&self) -> bool {
         false
     }
     /// Where it stood at the start of its tick, for the kinds that store it
@@ -370,6 +379,11 @@ pub(super) trait Entity: EntityRules {
     /// Whether this tick's movement can have entered a portal block: a stuck
     /// arrow or a trident in the ground that did not move enters none.
     fn portal_sweeps(&self) -> bool {
+        true
+    }
+    /// Whether it enters the portals on its way, not only the ones where its
+    /// move ended.
+    fn portal_on_the_way(&self, _game: &Game<'_>) -> bool {
         true
     }
     /// `Entity.noPhysics` between ticks: its moves pass through the blocks,
@@ -2518,6 +2532,10 @@ impl Entity for ExperienceOrb {
         let [w, h, _] = self.dims();
         Some((w, h))
     }
+    /// An older one ticks before the boats and stands (`ordered_tick.rs`).
+    fn portal_opens_tick(&self) -> bool {
+        true
+    }
     fn selector_target(&self) -> Option<Target> {
         Some(Target::Orb(self.id))
     }
@@ -2685,6 +2703,11 @@ impl Entity for Minecart {
     fn portal_size(&self) -> Option<(f32, f32)> {
         let [w, h, _] = self.dims();
         Some((w, h))
+    }
+    /// `AbstractMinecart.applyEffectsFromBlocks`: without `minecart_improvements`
+    /// only the blocks where the cart is.
+    fn portal_on_the_way(&self, game: &Game<'_>) -> bool {
+        game.minecart_improvements()
     }
     fn can_use_portal(&self, game: &Game<'_>) -> bool {
         game.vehicle_can_use_portal(self.id)
@@ -2864,6 +2887,9 @@ impl Entity for ArmorStand {
         let (width, height) = armor_stand_size(self);
         Some((width as f32, height as f32))
     }
+    fn portal_opens_tick(&self) -> bool {
+        true
+    }
 }
 
 impl Entity for PrimedTnt {
@@ -2928,6 +2954,10 @@ impl Entity for PrimedTnt {
     }
     fn can_use_portal(&self, game: &Game<'_>) -> bool {
         game.tnt_can_use_portal(self.id)
+    }
+    /// An older one ticks before the boats and stands (`ordered_tick.rs`).
+    fn portal_opens_tick(&self) -> bool {
+        true
     }
     fn selector_target(&self) -> Option<Target> {
         Some(Target::Tnt(self.id))
@@ -3030,6 +3060,12 @@ impl Entity for Projectile {
                 | horizon_client::projectiles::ProjectileKind::ShulkerBullet { .. }
         )
     }
+    fn portal_again_after_move(&self) -> bool {
+        matches!(
+            self.kind,
+            horizon_client::projectiles::ProjectileKind::ShulkerBullet { .. }
+        )
+    }
     fn rotation(&self) -> [f32; 2] {
         [self.yaw, self.pitch]
     }
@@ -3122,8 +3158,13 @@ impl Entity for Projectile {
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
     }
+    /// A llama's spit applies no block effects (`LlamaSpit.tick`): it flies past.
     fn portal_sweeps(&self) -> bool {
-        !super::nether_portal::is_arrow(self) || !self.stuck || self.previous != self.position
+        (!super::nether_portal::is_arrow(self) || !self.stuck || self.previous != self.position)
+            && !matches!(
+                self.kind,
+                horizon_client::projectiles::ProjectileKind::LlamaSpit
+            )
     }
     fn selector_target(&self) -> Option<Target> {
         use horizon_client::projectiles::ProjectileKind as K;
@@ -3244,6 +3285,9 @@ impl Entity for Rocket {
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
     }
+    fn portal_opens_tick(&self) -> bool {
+        true
+    }
     fn selector_target(&self) -> Option<Target> {
         Some(Target::Rocket(self.id))
     }
@@ -3316,8 +3360,10 @@ impl Entity for ThrownTrident {
     fn portal_from(&self) -> Option<Vec3> {
         Some(self.previous)
     }
+    /// Nor does one that flies back to its owner (`Entity.isAffectedByBlocks`:
+    /// not with `noPhysics`).
     fn portal_sweeps(&self) -> bool {
-        !self.in_ground || self.previous != self.position
+        !self.no_physics && (!self.in_ground || self.previous != self.position)
     }
     fn selector_target(&self) -> Option<Target> {
         Some(Target::Trident(self.id))

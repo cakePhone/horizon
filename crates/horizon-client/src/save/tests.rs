@@ -7652,6 +7652,111 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
     assert_eq!(got, want);
 }
 
+/// A chunk its region does not hold reads as absent while the writer has the
+/// region file; one it holds still waits for it, and a region file a panic
+/// left locked is an error for both.
+#[test]
+fn an_absent_chunk_does_not_wait_for_the_region_file() {
+    use super::*;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cache = Arc::new(RegionCache::default());
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([("marker", Tag::Int(7))]),
+    };
+    let record = Record::Tag(Arc::new(tag.clone()));
+    write_region_records(&root, &cache, "region", None, &[((1, 2), &record)]).unwrap();
+    let read = |x: i32, z: i32| {
+        let (root, cache) = (root.clone(), Arc::clone(&cache));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = read_region_record(&root, &cache, None, "region", x, z);
+            let _ = send.send(read.map_err(|e| e.to_string()));
+        });
+        receive
+    };
+    let region = cached_region(&cache, (0, 0), &region_path(&root, "region", 0, 0), false)
+        .unwrap()
+        .unwrap();
+
+    let writing = region.lock().unwrap();
+    let absent = read(2, 1).recv_timeout(Duration::from_secs(5));
+    assert_eq!(absent.expect("waited for the region file"), Ok(None));
+    let present = read(1, 2);
+    assert!(present.recv_timeout(Duration::from_millis(50)).is_err());
+    drop(writing);
+    let present = present.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(present, Ok(Some(tag.clone())));
+
+    // One a batch deleted and then gave up on is never seen as absent.
+    let mut writing = region.lock().unwrap();
+    assert!(writing.clear(ChunkPos::new(1, 2), 1).unwrap());
+    let kept = read(1, 2);
+    assert!(kept.recv_timeout(Duration::from_millis(50)).is_err());
+    writing.discard();
+    drop(writing);
+    let kept = kept.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(kept, Ok(Some(tag)));
+
+    // Written and deleted chunks are seen by the next read.
+    write_region_records(&root, &cache, "region", None, &[((2, 1), &record)]).unwrap();
+    assert!(read(2, 1).recv().unwrap().unwrap().is_some());
+    write_region_records(&root, &cache, "region", None, &[((2, 1), &Record::Delete)]).unwrap();
+    assert_eq!(read(2, 1).recv().unwrap(), Ok(None));
+
+    let poisoned = Arc::clone(&region);
+    let _ = std::thread::spawn(move || {
+        let _held = poisoned.lock().unwrap();
+        panic!("a writer that panicked");
+    })
+    .join();
+    assert!(read(2, 1).recv().unwrap().is_err());
+    assert!(read(1, 2).recv().unwrap().is_err());
+}
+
+/// While one region's file is being opened, a cached region and one known to
+/// be missing are answered; one not asked for yet waits, and threads that ask
+/// for the same file get the same handle.
+#[test]
+fn cached_regions_are_answered_while_another_file_opens() {
+    use super::*;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cache = Arc::new(RegionCache::default());
+    let ask = |rx: i32, create: bool| {
+        let (path, cache) = (region_path(&root, "region", rx, 0), Arc::clone(&cache));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let region = cached_region(&cache, (rx, 0), &path, create);
+            let _ = send.send(region.map_err(|e| e.to_string()).unwrap());
+        });
+        receive
+    };
+    let wait = Duration::from_secs(5);
+    let open = ask(0, true).recv_timeout(wait).unwrap().unwrap();
+    assert!(ask(1, false).recv_timeout(wait).unwrap().is_none());
+
+    let opening = Arc::clone(&cache.lock().unwrap().opening);
+    let held = opening.lock().unwrap();
+    let cached = ask(0, false).recv_timeout(wait).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&open, &cached));
+    assert!(ask(1, false).recv_timeout(wait).unwrap().is_none());
+    let created: Vec<_> = (0..4).map(|_| ask(1, true)).collect();
+    for region in &created {
+        assert!(region.recv_timeout(Duration::from_millis(20)).is_err());
+    }
+    drop(held);
+    let created: Vec<_> = (created.iter())
+        .map(|region| region.recv_timeout(wait).unwrap().unwrap())
+        .collect();
+    assert!(created.iter().all(|r| Arc::ptr_eq(r, &created[0])));
+    let found = ask(1, false).recv_timeout(wait).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&found, &created[0]));
+}
+
 #[test]
 fn dropping_an_accepted_terrain_batch_reports_a_stopped_writer() {
     let dir = tempfile::tempdir().unwrap();

@@ -1262,6 +1262,10 @@ pub trait LevelAccess: BlockEntityNeighbors {
     ) -> bool {
         vanilla
     }
+    /// Whether [`Self::adjust_signal_source`] has a listener.
+    fn has_signal_source_hook(&self) -> bool {
+        false
+    }
     /// Whether redstone wire connection queries need the level hook.
     fn has_redstone_wire_connection_hook(&self) -> bool {
         false

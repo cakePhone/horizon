@@ -161,7 +161,7 @@ fn shape_on_disk(settings: &horizon_client::settings::Settings, picked: &str) ->
     let own = horizon_shader_api::package::is_pack(&path);
     // Read once, for the frame and ray tracing alike; a pack refused before is neither.
     let manifest = (owned && own && outcome(&path) != Some(false))
-        .then(|| horizon_shader_api::Pack::read_manifest(&path).ok())
+        .then(|| horizon_shader_api::Pack::cached_manifest(&path).ok())
         .flatten();
     let linear = (manifest.as_ref()).filter(|_| active).map(|m| m.blend);
     PickedPack {
@@ -178,7 +178,7 @@ fn shape_on_disk(settings: &horizon_client::settings::Settings, picked: &str) ->
 /// draw terrain, or one of Horizon's own with a `[shadow]` pass.
 fn pack_draws_flat(path: &std::path::Path) -> bool {
     !horizon_shader_api::package::is_pack(path)
-        || horizon_shader_api::Pack::read_manifest(path).is_ok_and(|m| m.shadow.is_some())
+        || horizon_shader_api::Pack::cached_manifest(path).is_ok_and(|m| m.shadow.is_some())
 }
 
 /// Whether the pack at `path` reads the solid quads as vertices, not their compact records: a
@@ -230,7 +230,7 @@ pub(super) fn picks_material_pack(settings: &horizon_client::settings::Settings)
 /// reload it requests. A fresh process starts without it; native demand comes from its API.
 fn pack_material_maps(path: &std::path::Path, native_identity: bool, classic_demand: bool) -> bool {
     if native_identity || horizon_shader_api::package::is_pack(path) {
-        horizon_shader_api::Pack::read_manifest(path)
+        horizon_shader_api::Pack::cached_manifest(path)
             .is_ok_and(|m| super::native_shaders::needs_material_maps(&m))
     } else {
         classic_demand

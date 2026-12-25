@@ -1280,6 +1280,7 @@ impl Game<'_> {
             if let Some(state) = transferred {
                 self.adopt_transferred_entity_state(c.id, state);
             }
+            self.restore_portal_cooldown(c.id, &tag);
             self.remember_tags(c.id, &tag);
             self.remember_uuid(c.id, uuid, &tag);
             self.crystals.push(c);
@@ -1993,25 +1994,6 @@ impl Game<'_> {
             .get(&anon_key(kind, p))
             .map(|(_, raw)| raw)
     }
-    /// `EndCrystal.tick` calls `Entity.handlePortal`, which counts the loaded
-    /// `PortalCooldown` down. Only a crystal that ticked: one in an
-    /// entity-ticking chunk. Crystals at one position share the loaded
-    /// compound, which counts once a tick.
-    pub(super) fn count_down_crystal_portal_cooldowns(&mut self) {
-        let ticking = self.entity_ticking_area();
-        let mut counted = HashSet::new();
-        for c in &self.crystals {
-            if !ticking(c.position.x.floor() as i32, c.position.z.floor() as i32) {
-                continue;
-            }
-            let key = anon_key("minecraft:end_crystal", c.position);
-            if let Some((_, raw)) = self.persist.anon.get_mut(&key)
-                && counted.insert(key)
-            {
-                entity_nbt::count_down_portal_cooldown(raw);
-            }
-        }
-    }
     /// The compound an entity was loaded with (and commands have edited).
     pub(super) fn persist_raw(&self, id: u32) -> Option<&Tag> {
         self.persist.raw.get(&id)
@@ -2452,6 +2434,7 @@ impl Game<'_> {
                 let raw = anon_raw(&self.persist, "minecraft:end_crystal", c.position);
                 let uuid = saved_uuid(&self.persist, c.id);
                 let mut tag = with_raw(c.to_nbt(uuid, raw.as_ref()), self.persist.raw.get(&c.id));
+                self.save_portal_cooldown(c.id, &mut tag);
                 write_attachments(&mut tag, c.id, &self.entity_attachments);
                 roots
                     .entry(self.world.chunks.canonical(chunk_of(c.position)))

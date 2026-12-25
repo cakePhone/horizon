@@ -2287,7 +2287,7 @@ impl Game<'_> {
             data.entity_matches(predicate, Some(entity))
         };
         let items = world_items!(self);
-        match items.loot_sequence(table) {
+        let mut drops = match items.loot_sequence(table) {
             Some(sequence) => {
                 let random = self.rand_sequences.get(&sequence, self.level.seed);
                 items.loot_table_entity_interact(table, held, target, interacting, &matcher, random)
@@ -2296,7 +2296,9 @@ impl Game<'_> {
                 let random = &mut self.world.random;
                 items.loot_table_entity_interact(table, held, target, interacting, &matcher, random)
             }
-        }
+        };
+        self.search_drop_maps(&mut drops, None, false);
+        drops
     }
     /// `Entity.spawnAtLocation(level, stack, offset)`: an item at the entity's
     /// feet plus the offset, moving as `new ItemEntity` makes it.
@@ -2690,6 +2692,11 @@ impl Game<'_> {
                 count: 1,
                 ..stack.clone()
             }));
+            // SulfurCube.equipItem: setItemSlotAndDropWhenKilled.
+            horizon_client::mobs::finalize::guarantee_equipped_drop(
+                m,
+                horizon_items::equipment::BODY,
+            );
             m.persistent = true;
             let (at, id) = (m.position, m.id);
             // setItemSlot(BODY, stack): a body item without `equippable`

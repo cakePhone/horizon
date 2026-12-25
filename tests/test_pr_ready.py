@@ -1024,6 +1024,26 @@ class PrReadyTests(unittest.TestCase):
             self.assertIn("=== tests/test_alpha.py ===", verbose_stderr.getvalue())
             self.assertIn("Failed files: tests/test_gamma.py", verbose_stderr.getvalue())
 
+    def test_quiet_python_failures_keep_case_names_above_a_long_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "test_cases.py").write_text(
+                "import unittest\n"
+                "class Cases(unittest.TestCase):\n"
+                "    def test_error(self): raise ValueError('detail\\n' * 60)\n"
+                "    def test_failure(self): self.fail('short')\n",
+                encoding="utf-8",
+            )
+            step = pr_ready.Step("Python tests", "", summary=pr_ready.unittest_passed)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                pr_ready.run_python_tests(step, verbose=False, tests_dir=directory)
+            output = stderr.getvalue()
+            self.assertEqual(step.status, "fail")
+            self.assertEqual(output.count("ERROR: test_error"), 1)
+            self.assertEqual(output.count("FAIL: test_failure"), 1)
+            self.assertLess(output.count("detail"), 60)
+            self.assertIn("Failed files:", output)
+
     def test_parallel_python_tests_interrupt_stops_the_tree_and_skips_queued_files(self):
         for verbose in (False, True):
             with self.subTest(verbose=verbose):

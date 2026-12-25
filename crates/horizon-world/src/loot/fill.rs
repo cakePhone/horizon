@@ -71,7 +71,7 @@ impl LootData {
         let mut c = Context {
             query: query::current_query(),
             data: self,
-            random: random.clone(),
+            random,
             biome: context.biome,
             visited: Vec::new(),
             luck: context.luck,
@@ -91,7 +91,6 @@ impl LootData {
             Some(place) => with_native_loot_place(place.clone(), roll),
             None => roll(),
         }
-        *random = c.random;
         Some(items)
     }
 

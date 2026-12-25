@@ -51,6 +51,7 @@ Crates, file map, `Game` layout, and server-thread details: [docs/architecture.m
 ```sh
 cargo check -p <crate>
 python3 tools/pr_ready.py                  # fmt, clippy -D warnings, touched crates' tests; paste block in PR
+python3 tools/ci/format_scan.py --fix      # format the game workspace, 4x faster than `cargo fmt --all`; for launcher/: cd launcher && cargo fmt
 python3 tools/pr_ready.py --harnesses      # also run affected harnesses
 cargo test -p horizon-client -p horizon-client-lib --lib --bins --tests   # skips examples; run --doc separately
 cargo test -p horizon-client-lib --lib mod_content::tests:: -- --ignored   # run when mod content/assets/blocks/items change

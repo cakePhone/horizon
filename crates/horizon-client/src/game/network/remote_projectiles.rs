@@ -891,8 +891,11 @@ impl Game<'_> {
         let mut falling = self.falling.lift();
         #[cfg(test)]
         nested_spawn_tests::after_lift(self, nested_spawn_tests::Point::Falling);
+        let mut air = self.air_moves(&falling).into_iter();
         falling.for_each_mut(|f| {
-            if let Ok(FallStep::Landed(_)) = self.fall_step(f, false, &[]) {
+            if let Some(moved) = air.next().flatten() {
+                moved.apply(f);
+            } else if let Ok(FallStep::Landed(_)) = self.fall_step(f, false, &[]) {
                 // Block.updateEntityMovementAfterFallOn, then getAirDrag 0.98F.
                 let drag = f64::from(0.98_f32);
                 f.velocity = Vec3::new(f.velocity.x * drag, 0.0, f.velocity.z * drag);

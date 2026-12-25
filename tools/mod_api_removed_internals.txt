@@ -17,6 +17,8 @@ horizon_client::game::native_book_scope::MenuSnapshot::block  #22884
 horizon_client_render::audio::ModAudioChunk  #18600
 horizon_client_render::audio::ModAudioSource  #18600
 horizon_client::game::permission_service::PermissionService::query  #17822
+# Searches the maps of any roll now, held ones too (`search_loot_maps`).
+horizon_client::game::maps::Game<'_>::resolve_pending_map  #27684
 # A loot stack keeps its attribute modifiers as the component they are.
 horizon_world::loot::AttributeAddition  #27686
 # Moved into horizon-world, where loot tables test the same item predicates as the commands.
@@ -162,6 +164,7 @@ horizon_client_render::sprites::Sprites::decode_file_data  kind=method  #20091
 horizon_client::game::Game<'_>::block_reach  kind=field  #23127
 horizon_client::game::Game<'_>::entity_reach  kind=field  #23127
 horizon_client::game::hand::Game<'_>::update_interaction_ranges  kind=method  #23127
+horizon_client::game::hand::GameHands<'_,'_>::attack_kinetic  #28730
 horizon_client::game::lan_actions::GuestSwap::block_reach  kind=field  #23127
 horizon_client::game::lan_actions::GuestSwap::entity_reach  kind=field  #23127
 # The displaced player of a guest turn waits in `lan_outer_players`, where a hit can lend their body.
@@ -721,6 +724,7 @@ horizon_polytone::creative_tabs::Addition  kind=struct  #15370
 horizon_polytone::creative_tabs::ItemPredicate  kind=enum  #15370
 horizon_polytone::creative_tabs::TabModifier  kind=struct  #15370
 horizon_client::game::persist::Game<'_>::clear_crystal_fire  kind=method  #16909
+horizon_client::game::persist::Game<'_>::count_down_crystal_portal_cooldowns  #28733
 
 # The graphics benchmark's autotune groups, scene measurements and vsync profile variants.
 horizon_bench::autotune::Group  kind=enum  #25540
@@ -983,3 +987,6 @@ horizon_client::game::raids::Raiding::omen_position  #28288
 horizon_client::game::levels::Game<'_>::clear_failed_entity_reads  #28454
 # Formatted wrapping now slices the span cursor directly; the old per-line split helper is gone.
 horizon_client_render::font::split_at  #28648
+# A hit's direct entity is named in the hit's own `PendingAttacker` entry (`direct_name`).
+horizon_client::game::combat::CombatTracker::pending_direct  #28736
+horizon_client::game::memory::shared  #28806

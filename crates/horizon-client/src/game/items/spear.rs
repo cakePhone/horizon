@@ -714,6 +714,7 @@ impl Game<'_> {
     pub(super) fn jab(&mut self) -> Option<&'static str> {
         let stack = self.held()?.clone();
         let kinetic = Kinetic::of(&stack.item)?;
+        let animation = self.attack_animation();
         let eye = self.eye_position()?;
         let eye = Vec3::new(eye[0], eye[1], eye[2]);
         let look = view_vector(self.yaw, self.pitch);
@@ -755,7 +756,7 @@ impl Game<'_> {
         // swingAndResetAttackStrength (ServerPlayer): a swing that starts
         // resets the attack strength.
         let swings = self.swings_started;
-        self.swing_hand(Hand::Main, kinetic.attack_animation());
+        self.swing_hand(Hand::Main, animation);
         if self.swings_started != swings {
             self.reset_attack_strength();
         }

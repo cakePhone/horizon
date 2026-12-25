@@ -26,80 +26,110 @@ fn query(game: &mut Game<'_>, key: &str, action: &str) -> (i32, i8) {
     (*result, *success)
 }
 
+/// A hosted world with one connected operator, Alice (connection 2), in `dimension`.
+fn host_alice(game: &mut Game<'_>, dimension: &'static str) -> u128 {
+    game.world_root = game.options.game_dir.as_ref().unwrap().join("world");
+    std::fs::create_dir_all(&game.world_root).unwrap();
+    // A world is open: entity handles (`/ride`'s riding checks) need its epoch.
+    game.native_lifecycle
+        .begin_open(mod_api::Authority::IntegratedServer);
+    assert!(game.run_command("fill 0 99 0 15 99 15 stone"));
+    assert!(
+        game.player.is_none(),
+        "the server source has no local player body"
+    );
+    assert!(game.source_entity().is_none());
+    game.lan_host(
+        crate::game::lan::LanSettings {
+            port: 0,
+            guest_commands: true,
+            force_game_mode: false,
+        },
+        NetConfig {
+            announce: false,
+            ..NetConfig::loopback(0, "h007".into(), 2)
+        },
+        HubConfig {
+            default_game_mode: 0,
+            guest_commands: true,
+            force_game_mode: false,
+            hardcore: false,
+            view_distance: 2,
+            simulation_distance: 2,
+            dimension: "minecraft:overworld".into(),
+            allow_flight: false,
+            seed: 0,
+            max_players: 3,
+            integrated: false,
+            levels: Default::default(),
+            level_seeds: Default::default(),
+        },
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let uuid = horizon_protocol::crypto::offline_uuid("Alice");
+    let mut guest = Guest::new(
+        Joined {
+            conn: 2,
+            uuid,
+            name: "Alice".into(),
+            properties: Vec::new(),
+            info: ClientInformation::new(2),
+            brand: "test".into(),
+            sender: PlayerSender::new(tx, Arc::default()),
+            latency: Arc::new(AtomicI32::new(0)),
+            address: "127.0.0.1:25565".parse().unwrap(),
+            expected: false,
+        },
+        31,
+        [4.5, 100.0, 4.5],
+        2,
+    );
+    guest.dimension = dimension.into();
+    guest.placed = true;
+    guest.loaded = true;
+    guest.game_mode = 0;
+    game.lan.as_mut().unwrap().hub.guests.push(guest);
+    let host = game.lan.as_mut().unwrap();
+    host.hub.ops.insert(uuid, 4);
+    host.hub.refresh_permissions();
+    assert_eq!(
+        host.hub.guest(2).unwrap().permission,
+        4,
+        "actual operator binding matches the connected fixture"
+    );
+    uuid
+}
+
+/// The guest is in the Nether on a pig, the console's source in the Overworld (#28171).
+#[test]
+#[ignore = "daily"]
+fn console_guest_vehicle_relation_reads_the_riders_own_level() {
+    use crate::game::Dim;
+    with_game(|game| {
+        host_alice(game, "minecraft:the_nether");
+        let source = game.server_source();
+        game.enter_level(Dim::Nether).unwrap();
+        assert!(game.run_command(
+            "summon minecraft:pig 8.5 100 8.5 {UUID:[I;73,7,9,11],NoAI:1b,NoGravity:1b}"
+        ));
+        assert!(game.run_command("ride Alice mount 00000049-0000-0007-0000-00090000000b"));
+        game.enter_level(Dim::Overworld).unwrap();
+        assert!(game.command_guest(2).unwrap().vehicle.is_some());
+        let relation = "execute as Alice on vehicle if entity @s[type=minecraft:pig]";
+        assert_eq!(
+            game.with_source(source, |g| query(g, "other_level", relation)),
+            (1, 1)
+        );
+        assert_eq!(game.dim, Dim::Overworld);
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn console_guest_vehicle_relation_uses_the_registered_rider() {
     with_game(|game| {
-        game.world_root = game.options.game_dir.as_ref().unwrap().join("world");
-        std::fs::create_dir_all(&game.world_root).unwrap();
-        // A world is open: entity handles (`/ride`'s riding checks) need its epoch.
-        game.native_lifecycle
-            .begin_open(mod_api::Authority::IntegratedServer);
-        assert!(game.run_command("fill 0 99 0 15 99 15 stone"));
-        assert!(
-            game.player.is_none(),
-            "the server source has no local player body"
-        );
-        assert!(game.source_entity().is_none());
-        game.lan_host(
-            crate::game::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "h007".into(), 2)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
-        let (tx, _rx) = mpsc::channel();
-        let uuid = horizon_protocol::crypto::offline_uuid("Alice");
-        let mut guest = Guest::new(
-            Joined {
-                conn: 2,
-                uuid,
-                name: "Alice".into(),
-                properties: Vec::new(),
-                info: ClientInformation::new(2),
-                brand: "test".into(),
-                sender: PlayerSender::new(tx, Arc::default()),
-                latency: Arc::new(AtomicI32::new(0)),
-                address: "127.0.0.1:25565".parse().unwrap(),
-                expected: false,
-            },
-            31,
-            [4.5, 100.0, 4.5],
-            2,
-        );
-        guest.dimension = "minecraft:overworld".into();
-        guest.placed = true;
-        guest.loaded = true;
-        guest.game_mode = 0;
-        game.lan.as_mut().unwrap().hub.guests.push(guest);
-        let host = game.lan.as_mut().unwrap();
-        host.hub.ops.insert(uuid, 4);
-        host.hub.refresh_permissions();
-        assert_eq!(
-            host.hub.guest(2).unwrap().permission,
-            4,
-            "actual operator binding matches the connected fixture"
-        );
+        let uuid = host_alice(game, "minecraft:overworld");
         let clock = game.world.game_time;
         let source = game.server_source();
         assert!(source.entity.is_none());

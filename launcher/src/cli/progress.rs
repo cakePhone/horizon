@@ -193,7 +193,8 @@ mod tests {
         );
         assert_eq!(progress(Step::Rust(0.98)), None);
         let labels: Vec<_> = [
-            Step::PrebuiltMods,
+            Step::PrebuiltMods(None),
+            Step::PrebuiltMods(Some((1, 2))),
             Step::Compile {
                 done: 1,
                 total: Some(2),

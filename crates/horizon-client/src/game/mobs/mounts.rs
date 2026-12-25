@@ -917,6 +917,64 @@ impl Game<'_> {
         )
     }
 
+    /// `getDismountLocationForPassenger` of a live `vehicle` for an armor stand:
+    /// a boat's, a minecart's or a mob's own search, standing only
+    /// (`LivingEntity.getDismountPoses`), else on top of the vehicle's box.
+    /// `cart` is the vehicle when a minecart tick has lent it out.
+    pub(super) fn stand_dismount_location(
+        &self,
+        stand: &horizon_client::entities::ArmorStand,
+        vehicle: u32,
+        cart: Option<&super::minecarts::Minecart>,
+    ) -> Option<Vec3> {
+        let [width, height, eye_height] = stand.dims();
+        if let Some(cart) = cart.or_else(|| self.cart_object(vehicle)) {
+            let (at, _) = horizon_gameplay::vehicle_teleport::cart_dismount(
+                cart,
+                self.minecart_improvements(),
+                f64::from(width),
+                f64::from(height),
+                |pos| self.block_collision_shape(pos),
+                |bounds| self.can_dismount_to(bounds),
+            );
+            return Some(at);
+        }
+        let rider = Rider {
+            yaw: stand.yaw,
+            width,
+            poses: vec![(
+                Pose::Standing,
+                Dimensions {
+                    width,
+                    height,
+                    eye_height,
+                },
+            )],
+            main_arm_left: false,
+        };
+        let world = GameDismountWorld(self);
+        if let Some(boat) = self.boat_object(vehicle) {
+            return Some(boat_dismount_location(boat.position, boat.bounds(), &rider, &world).0);
+        }
+        if let Some(mount) = self.mob_object(vehicle) {
+            if mount.species() == Species::HappyGhast {
+                return Some(on_top(mount));
+            }
+            return Some(dismount_location(&Mount::of(mount), &rider, &world).0);
+        }
+        // An interaction's box has its own height, not its type's.
+        if let Some(other) = self.others.iter().find(|other| other.id == vehicle)
+            && let Some(interaction) = &other.interaction
+        {
+            let up = Vec3::new(0.0, f64::from(interaction.height), 0.0);
+            return Some(other.position.add_vector(up));
+        }
+        let bounds = self.local_passenger_vehicle_bounds(vehicle)?;
+        let target = self.level_entity(vehicle as i32)?;
+        let [x, _, z] = self.target_position(target)?;
+        Some(Vec3::new(x, bounds.max_position().y, z))
+    }
+
     /// The same player search when the mount is lent out during a mob tick.
     pub(super) fn player_dismount_from_lent_mob(
         &self,

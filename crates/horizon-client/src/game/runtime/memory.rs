@@ -3,8 +3,8 @@
 //! the census of the columns, the server's entities, players and chunk send
 //! caches, the renderer's bookkeeping and the GPU allocator's resources by
 //! label say where it goes. `unattributed_mb` is what the named parts leave.
-use super::Game;
-use horizon_client::chunk::ColumnCensus;
+use super::{Dim, Game};
+use horizon_client::chunk::{Chunk, ColumnCensus};
 use horizon_client::fast_hash::FxHashSet;
 use horizon_client::lan::hub::Hub;
 use horizon_client::world::World;
@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, sync_channel};
+use std::time::{Duration, Instant};
 
 const MB: f64 = 1048576.0;
 /// Entity types and players listed apart; the rest only count in the totals.
@@ -46,14 +47,82 @@ fn string_bytes(s: &Option<String>) -> usize {
 /// The columns of `worlds`, each section counted once however many columns
 /// (or worlds) share it.
 fn census<'a>(worlds: impl IntoIterator<Item = &'a World>) -> ColumnCensus {
-    let mut census = ColumnCensus::default();
-    let mut seen = FxHashSet::default();
+    let mut walk = ColumnWalk::default();
     for world in worlds {
         for chunk in world.chunks.values() {
-            chunk.census(&mut census, &mut seen);
+            walk.column(chunk, None);
         }
     }
-    census
+    walk.census
+}
+
+/// The part of a report that reads every section of the columns: their census, and which sections
+/// the server thread holds too. A large view takes milliseconds, so a capture takes it a few
+/// columns a frame ([`Game::walk_columns`]).
+#[derive(Default)]
+pub(in crate::game) struct ColumnWalk {
+    census: ColumnCensus,
+    seen: FxHashSet<usize>,
+    /// The sections also the server thread's (by address), and their heap bytes.
+    shared_seen: FxHashSet<usize>,
+    shared_sections: usize,
+    shared_bytes: usize,
+    /// Columns still to walk, by level: `None` is the one in place.
+    left: Vec<(Option<Dim>, (i32, i32))>,
+    /// The level in place and the ones not in place when the walk began.
+    place: (Option<Dim>, Vec<Dim>),
+}
+
+impl ColumnWalk {
+    /// A walk of every column of `levels`, none read yet.
+    fn over<'a>(
+        levels: impl IntoIterator<Item = (Option<Dim>, &'a World)>,
+        place: (Option<Dim>, Vec<Dim>),
+    ) -> Self {
+        let left = levels
+            .into_iter()
+            .flat_map(|(dim, world)| world.chunks.keys().map(move |&at| (dim, at)))
+            .collect();
+        Self {
+            left,
+            place,
+            ..Default::default()
+        }
+    }
+
+    /// Reads columns for `budget` (all of them without one), and says whether none is left.
+    fn step<'a>(
+        &mut self,
+        level: impl Fn(Option<Dim>) -> Option<&'a World>,
+        server: Option<&FxHashSet<usize>>,
+        budget: Option<Duration>,
+    ) -> bool {
+        let started = Instant::now();
+        while let Some((dim, at)) = self.left.pop() {
+            // A column unloaded since the walk began is left out.
+            if let Some(chunk) = level(dim).and_then(|w| w.chunks.get(&at)) {
+                self.column(chunk, server);
+            }
+            if budget.is_some_and(|b| self.left.len() % 16 == 0 && started.elapsed() >= b) {
+                break;
+            }
+        }
+        self.left.is_empty()
+    }
+
+    fn column(&mut self, chunk: &Chunk, server: Option<&FxHashSet<usize>>) {
+        chunk.census(&mut self.census, &mut self.seen);
+        let Some(server) = server else {
+            return;
+        };
+        for section in &chunk.sections {
+            let at = Arc::as_ptr(section) as usize;
+            if server.contains(&at) && self.shared_seen.insert(at) {
+                self.shared_sections += 1;
+                self.shared_bytes += section.heap_bytes();
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -97,28 +166,6 @@ impl Columns {
             bytes: c.total_bytes(),
         }
     }
-}
-
-/// The sections of `worlds` that are also in `others` (by address), and
-/// their heap bytes: what one copy of them costs.
-fn shared<'a>(
-    worlds: impl IntoIterator<Item = &'a World>,
-    others: &FxHashSet<usize>,
-) -> (usize, usize) {
-    let mut seen = FxHashSet::default();
-    let (mut count, mut bytes) = (0, 0);
-    for world in worlds {
-        for chunk in world.chunks.values() {
-            for section in &chunk.sections {
-                let at = Arc::as_ptr(section) as usize;
-                if others.contains(&at) && seen.insert(at) {
-                    count += 1;
-                    bytes += section.heap_bytes();
-                }
-            }
-        }
-    }
-    (count, bytes)
 }
 
 #[derive(Serialize)]
@@ -791,7 +838,44 @@ impl Game<'_> {
                 .as_ref()
                 .and_then(|i| i.call(|g| g.server_side()))
         };
-        self.memory_report_with(server)
+        self.report_now(server)
+    }
+
+    /// The report with its columns walked in one go. A dedicated server's are in `server` already.
+    fn report_now(&self, server: Option<ServerSide>) -> MemoryReport {
+        let mut walk = None;
+        if self.options.dedicated.is_none() {
+            self.walk_columns(&mut walk, server.as_ref(), None);
+        }
+        self.memory_report_with(server, walk.unwrap_or_default())
+    }
+
+    /// Walks the columns of this game's levels into `walk`, for `budget` (all of them without one),
+    /// and says whether none is left. `server` is the server thread's part of the report.
+    pub(in crate::game) fn walk_columns(
+        &self,
+        walk: &mut Option<ColumnWalk>,
+        server: Option<&ServerSide>,
+        budget: Option<Duration>,
+    ) -> bool {
+        let place = (Some(self.dim), self.levels.parked_dims());
+        // A change of dimension mid-walk moves the columns between levels, or on a remote server
+        // replaces them: start over.
+        if walk.as_ref().is_some_and(|w| w.place != place) {
+            *walk = None;
+        }
+        let level = |dim| match dim {
+            None => Some(&self.world),
+            Some(dim) => self.levels.parked_world(dim),
+        };
+        let walk = walk.get_or_insert_with(|| {
+            let levels = std::iter::once(None).chain(place.1.iter().copied().map(Some));
+            let levels = levels.filter_map(|dim| Some((dim, level(dim)?)));
+            ColumnWalk::over(levels, place.clone())
+        });
+        let others = server.map(|s| &s.addresses);
+        let others = others.filter(|_| self.options.dedicated.is_none());
+        walk.step(level, others, budget)
     }
 
     /// Asks the single-player server thread for its part of the report without waiting; the answer comes on the channel.
@@ -806,10 +890,12 @@ impl Game<'_> {
     }
 
     /// A capture's rows, without waiting for the server thread: `server` is its answer to [`Game::ask_server_side`].
-    /// A dedicated server is the server thread and reads its own part here.
+    /// A dedicated server is the server thread and reads its own part here. `walk` is what
+    /// [`Game::walk_columns`] has read; without one the columns are walked here.
     pub(in crate::game) fn capture_memory_rows(
         &self,
         server: Option<ServerSide>,
+        walk: Option<ColumnWalk>,
     ) -> Vec<(String, f64)> {
         let server = if self.options.dedicated.is_some() {
             Some(self.server_side())
@@ -817,7 +903,10 @@ impl Game<'_> {
             server
         };
         let missing = server.is_none() && self.integrated.is_some();
-        let mut report = self.memory_report_with(server);
+        let mut report = match walk {
+            Some(walk) => self.memory_report_with(server, walk),
+            None => self.report_now(server),
+        };
         if let Some(players) = &mut report.players {
             players.anonymise();
         }
@@ -827,7 +916,7 @@ impl Game<'_> {
         rows
     }
 
-    fn memory_report_with(&self, server: Option<ServerSide>) -> MemoryReport {
+    fn memory_report_with(&self, server: Option<ServerSide>, walk: ColumnWalk) -> MemoryReport {
         let (commit, peak_commit) = horizon_threads::allocator_commit();
         let live = horizon_threads::allocator_stats::live_bytes();
         let arenas = horizon_threads::allocator_stats::arenas();
@@ -835,16 +924,16 @@ impl Game<'_> {
         let dedicated = self.options.dedicated.is_some();
         // `server` is the single-player server thread's own levels: a second copy of the
         // columns both hold, unless they share sections.
-        let window = (!dedicated).then(|| self.level_census());
+        let window = (!dedicated).then_some(walk.census);
         // The window's sections the server thread holds too (lan/handoff.rs).
-        let shared = server.as_ref().filter(|_| !dedicated).map(|s| {
-            let (sections, bytes) = shared(self.all_worlds(), &s.addresses);
-            SharedSections {
-                sections,
-                mb: mb(bytes),
-                bytes,
-            }
-        });
+        let shared = server
+            .as_ref()
+            .filter(|_| !dedicated)
+            .map(|_| SharedSections {
+                sections: walk.shared_sections,
+                mb: mb(walk.shared_bytes),
+                bytes: walk.shared_bytes,
+            });
         let renderer = self.renderer.as_ref().map(|r| {
             let [arenas, vertices] = r.section_vertex_bytes();
             let cpu = r.cpu_census();
@@ -978,8 +1067,12 @@ impl Game<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Players, biggest, flatten_report, heap_tag_rows, unattributed};
+    use super::{
+        ColumnWalk, FxHashSet, Players, World, biggest, flatten_report, heap_tag_rows, unattributed,
+    };
     use serde_json::json;
+    use std::sync::Arc;
+    use std::time::Duration;
 
     #[test]
     fn the_heap_report_keeps_tags_past_the_largest_sixty() {
@@ -1066,6 +1159,30 @@ mod tests {
             "{rest} {resident} {}",
             report.named_mb
         );
+    }
+
+    #[test]
+    fn columns_walked_a_few_at_a_time_are_each_counted_once() {
+        use horizon_client::chunk::Chunk;
+        let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+        for x in 0..40 {
+            let column = Arc::new(Chunk::empty(x, 0));
+            world.chunks.insert((x, 0), column);
+        }
+        let held = [(3, 0), (20, 0)].map(|at| world.chunks.get(&at).unwrap().clone());
+        let server: FxHashSet<usize> = held
+            .iter()
+            .flat_map(|c| c.sections.iter().map(|s| Arc::as_ptr(s) as usize))
+            .collect();
+        let mut walk = ColumnWalk::over([(None, &world)], Default::default());
+        let mut steps = 1;
+        while !walk.step(|_| Some(&world), Some(&server), Some(Duration::ZERO)) {
+            steps += 1;
+        }
+        // Sixteen columns a step at the least.
+        assert_eq!(steps, 3);
+        assert_eq!(walk.census.columns, 40);
+        assert_eq!(walk.shared_sections, server.len());
     }
 
     #[test]

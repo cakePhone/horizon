@@ -143,3 +143,25 @@ fn shearing_by_hand_posts_the_shear_game_event() {
     }
     super::TEST_POSTED_EVENTS.with(|events| *events.borrow_mut() = None);
 }
+
+/// `Hoglin.mobInteract`: `Animal.mobInteract` with `#hoglin_food`, then
+/// `setPersistenceRequired`. Values from the vanilla server: an adult is in
+/// love for 600 ticks, a new baby grows by 2400, and each click uses one item.
+#[test]
+#[ignore = "daily"]
+fn a_hoglin_takes_crimson_fungus_and_stays() {
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    for (age, in_love, fed_age) in [(0, 600, 0), (-24000, 0, -21600)] {
+        spawn(&mut game, "minecraft:hoglin", 7, [2.5, 64.0, 2.5]);
+        game.mobs[0].extra.age = age;
+        assert!(!game.mobs[0].persistent);
+        game.inventory[0] = Some(ItemStack::new("minecraft:crimson_fungus", 16));
+        assert!(game.interact_mob(target(7)).unwrap(), "age {age}");
+        let hoglin = &game.mobs[0];
+        assert_eq!(hoglin.extra.in_love, in_love, "age {age}");
+        assert_eq!(hoglin.extra.age, fed_age, "age {age}");
+        assert!(hoglin.persistent, "age {age}");
+        assert_eq!(game.inventory[0].as_ref().unwrap().count, 15, "age {age}");
+    }
+}

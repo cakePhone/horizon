@@ -3444,9 +3444,9 @@ impl Mob {
             passenger: m.extra.mount.is_some(),
             vehicle: m.extra.mount,
             pushable: m.pushable(),
-            sleeping: villager::sleeping(m)
-                || (m.species() == Species::Fox && fox::flag(m, fox::SLEEPING)),
+            sleeping: m.is_sleeping(),
             cold_strider: strider::suffocating(m),
+            blind: ravager::blind(m),
             category: m.category(),
             potential_job: villager_brain::potential_job_site(m)
                 .filter(|&p| villager_brain::ticket_current(m, p)),
@@ -3508,6 +3508,13 @@ impl Mob {
         }
     }
 }
+impl Mob {
+    /// `LivingEntity.isSleeping`: a villager or a wandering trader in its bed, or a fox asleep,
+    /// which has no bed (`Fox.isSleeping` is its own flag).
+    pub fn is_sleeping(&self) -> bool {
+        villager::sleeping(self) || self.species() == Species::Fox && fox::flag(self, fox::SLEEPING)
+    }
+}
 /// `Entity.push` on other mobs acts at once in vanilla: a mob ticking later
 /// moves with it this tick. Takes the `Push` events aimed at mobs out of
 /// `events[from..]` into `pending`, which the caller adds to each mob's
@@ -3519,11 +3526,7 @@ impl Mob {
 /// it is not a creaking bound to a heart (`Creaking.canUsePortal`). The
 /// rides and the players a side carries are the caller's half.
 pub fn mob_can_use_portal(m: &Mob) -> bool {
-    m.alive()
-        && !villager::sleeping(m)
-        && !(m.species() == Species::Fox && fox::flag(m, fox::SLEEPING))
-        && m.species() != Species::Wither
-        && creaking::can_use_portal(m)
+    m.alive() && !m.is_sleeping() && m.species() != Species::Wither && creaking::can_use_portal(m)
 }
 pub fn take_mob_pushes(events: &mut Vec<MobEvent>, from: usize, pending: &mut PendingPushes) {
     // One pass: a crowd's tick holds a push per neighbour, and removing each

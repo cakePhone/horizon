@@ -415,21 +415,32 @@ impl CapabilitiesCapabilityProviders for InstalledProviders {
         }
     }
     fn block_capability_proxyable(&self, name: &str) -> bool {
-        installed()
-            .and_then(|installed| installed.keys.block_capability_metadata.get(name))
-            .is_some_and(|(_, proxyable)| *proxyable == Some(true))
+        match installed() {
+            Some(installed) => installed
+                .keys
+                .block_capability_metadata
+                .get(name)
+                .is_some_and(|(_, proxyable)| *proxyable == Some(true)),
+            None => {
+                crate::parts::installation::builtin_block_capability_proxyable(name) == Some(true)
+            }
+        }
     }
     fn block_capability_proxyable_names(&self) -> Vec<String> {
-        let Some(installed) = installed() else {
-            return Vec::new();
-        };
-        installed
-            .keys
-            .block_capability_order
-            .iter()
-            .filter(|name| self.block_capability_proxyable(name))
-            .map(|name| (*name).to_owned())
-            .collect()
+        match installed() {
+            Some(installed) => installed
+                .keys
+                .block_capability_order
+                .iter()
+                .filter(|name| self.block_capability_proxyable(name))
+                .map(|name| (*name).to_owned())
+                .collect(),
+            None => providers_of::builtin_block_capabilities()
+                .into_iter()
+                .filter(|(name, _)| self.block_capability_proxyable(name))
+                .map(|(name, _)| name.to_owned())
+                .collect(),
+        }
     }
     fn mods_switched(&self) -> u64 {
         crate::runtime::mods_switched()

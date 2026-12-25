@@ -8,7 +8,7 @@
 use crate::{
     font::Font,
     hud::{HudAtlas, HudBatch},
-    text::{Style, Text},
+    text::{Style, Text, legacy_format},
 };
 
 /// The screen-owned boundaries between its background, contents and overlays.
@@ -285,107 +285,269 @@ impl Measure<'_> {
     /// the rest of a broken part takes the style found at the break, legacy
     /// codes counted from the root style.
     pub fn split(&self, t: &Text, max: i32) -> Vec<Text> {
-        let max = (max as f32).max(1.0);
-        let mut parts: Vec<(Vec<char>, Style)> = t
+        let mut lines = Vec::new();
+        self.for_each_line(t, max, |line| {
+            lines.push(line);
+            true
+        });
+        lines
+    }
+    /// Feed split lines to `emit` until it returns false. The line splitter
+    /// keeps a cursor into the spans instead of rebuilding the formatted
+    /// characters and flat part list for every line, so splitting is linear
+    /// in the length of `t`.
+    fn for_each_line(&self, t: &Text, max: i32, mut emit: impl FnMut(Text) -> bool) {
+        let mut splitter = LineSplitter::new(self.0, t, max);
+        while let Some(line) = splitter.next_line() {
+            if !emit(line) {
+                break;
+            }
+        }
+    }
+    /// `split(t, max).len().min(max_rows)` without building the lines.
+    pub(crate) fn line_count(&self, t: &Text, max: i32, max_rows: usize) -> usize {
+        if max_rows == 0 {
+            return 0;
+        }
+        let mut splitter = LineSplitter::new(self.0, t, max);
+        let mut count = 0;
+        while count < max_rows && splitter.count_next_line() {
+            count += 1;
+        }
+        count
+    }
+}
+
+/// A span slice of a line splitter: the remaining text of one input span
+/// with the style it currently carries (a split can restyle its remainder).
+struct SplitPart<'a> {
+    text: &'a str,
+    style: Style,
+}
+
+/// Linear `Measure::split`: a cursor over [`SplitPart`]s plus the current
+/// scan, preserving the legacy `StringDecomposer`/`FlatComponents` result
+/// exactly (including restyled remainders and skipped newline/space).
+struct LineSplitter<'a, 't> {
+    font: &'a Font,
+    max: f32,
+    parts: Vec<SplitPart<'t>>,
+    head: usize,
+    start_byte: usize,
+    force_new_line: bool,
+}
+
+impl<'a, 't> LineSplitter<'a, 't> {
+    fn new(font: &'a Font, t: &'t Text, max: i32) -> Self {
+        let parts = t
             .spans
             .iter()
-            .filter(|s| !s.text.is_empty())
-            .map(|s| (s.text.chars().collect(), s.style.clone()))
+            .filter(|span| !span.text.is_empty())
+            .map(|span| SplitPart {
+                text: span.text.as_str(),
+                style: span.style.clone(),
+            })
             .collect();
-        let mut lines = Vec::new();
-        let mut force_new_line = false;
-        let root = Style::default();
-        'restart: loop {
-            let (mut width, mut had_visible) = (0.0f32, false);
-            let (mut last_space, mut last_space_style) = (None::<usize>, Style::default());
-            let mut offset = 0;
-            for (pi, (contents, style)) in parts.iter().enumerate() {
-                let s: String = contents.iter().collect();
-                for (i, c, st) in formatted(&s, style, &root) {
-                    let at = i + offset;
-                    let brk = if c == '\n' {
-                        Some((at, st.clone()))
-                    } else {
-                        if c == ' ' {
-                            last_space = Some(at);
-                            last_space_style = st.clone();
-                        }
-                        let w = self.0.advance(c, &st);
-                        width += w;
-                        if !had_visible || width <= max {
-                            had_visible |= w != 0.0;
-                            None
-                        } else {
-                            Some(match last_space {
-                                Some(p) => (p, last_space_style.clone()),
-                                None => (at, st.clone()),
-                            })
-                        }
-                    };
-                    if let Some((at, split_style)) = brk {
-                        let flat: Vec<char> =
-                            parts.iter().flat_map(|p| p.0.iter().copied()).collect();
-                        let first = flat.get(at).copied().unwrap_or(' ');
-                        let new_line = first == '\n';
-                        let skip = usize::from(new_line || first == ' ');
-                        force_new_line = new_line;
-                        // FlatComponents.splitAt.
-                        let mut line = Text::empty();
-                        let mut position = at;
-                        let mut rest = Vec::new();
-                        let mut in_skip = false;
-                        let mut done = false;
-                        for (contents, style) in parts.drain(..) {
-                            if done {
-                                rest.push((contents, style));
-                                continue;
-                            }
-                            let size = contents.len();
-                            if !in_skip {
-                                if position > size {
-                                    line.push(Text::styled(
-                                        contents.iter().collect::<String>(),
-                                        style,
-                                    ));
-                                    position -= size;
-                                    continue;
-                                }
-                                let before: String = contents[..position].iter().collect();
-                                if !before.is_empty() {
-                                    line.push(Text::styled(before, style.clone()));
-                                }
-                                position += skip;
-                                in_skip = true;
-                            }
-                            if position <= size {
-                                if position < size {
-                                    rest.push((contents[position..].to_vec(), split_style.clone()));
-                                }
-                                done = true;
-                                continue;
-                            }
-                            position -= size;
-                        }
-                        let _ = pi;
-                        parts = rest;
-                        lines.push(line);
-                        continue 'restart;
-                    }
+        Self {
+            font,
+            max: (max as f32).max(1.0),
+            parts,
+            head: 0,
+            start_byte: 0,
+            force_new_line: false,
+        }
+    }
+
+    fn advance_head(&mut self) {
+        self.head += 1;
+        self.start_byte = 0;
+    }
+
+    fn next_line(&mut self) -> Option<Text> {
+        if self.head >= self.parts.len() {
+            return self.emit_remaining();
+        }
+        match self.next_break() {
+            Some((at, split_style, skip, new_line)) => {
+                self.force_new_line = new_line;
+                let mut line = Text::empty();
+                self.consume_line(at, split_style, skip, Some(&mut line));
+                Some(line)
+            }
+            None => self.emit_remaining(),
+        }
+    }
+
+    /// Advance past the next line without building its text; true when a
+    /// line was consumed.
+    fn count_next_line(&mut self) -> bool {
+        if self.head >= self.parts.len() {
+            if self.force_new_line {
+                self.force_new_line = false;
+                return true;
+            }
+            return false;
+        }
+        match self.next_break() {
+            Some((at, split_style, skip, new_line)) => {
+                self.force_new_line = new_line;
+                self.consume_line(at, split_style, skip, None);
+                true
+            }
+            None => {
+                self.consume_remaining();
+                true
+            }
+        }
+    }
+
+    /// Find the next break: `(raw char offset, style at the break, skip the
+    /// break character, the break was a newline)`.
+    fn next_break(&mut self) -> Option<(usize, Style, bool, bool)> {
+        let reset = Style::default();
+        let (mut width, mut had_visible, mut offset) = (0.0f32, false, 0usize);
+        let mut last_space: Option<(usize, Style)> = None;
+        for pi in self.head..self.parts.len() {
+            let part = &self.parts[pi];
+            let start_byte = if pi == self.head { self.start_byte } else { 0 };
+            let mut style = part.style.clone();
+            let mut raw = 0usize;
+            let mut chars = part.text[start_byte..].chars();
+            while let Some(c) = chars.next() {
+                if c == '§' {
+                    raw += 1;
+                    let Some(code) = chars.next() else { break };
+                    raw += 1;
+                    style = legacy_format(&style, code, &reset);
+                    continue;
                 }
-                offset += contents.len();
+                let at = offset + raw;
+                raw += 1;
+                if c == '\n' {
+                    return Some((at, style, true, true));
+                }
+                if c == ' ' {
+                    last_space = Some((at, style.clone()));
+                }
+                let step = self.font.advance(c, &style);
+                width += step;
+                if had_visible && width > self.max {
+                    let (at, split_style, skip) = match last_space {
+                        Some((at, style)) => (at, style, true),
+                        None => (at, style, false),
+                    };
+                    return Some((at, split_style, skip, false));
+                }
+                had_visible |= step != 0.0;
             }
-            break;
+            offset += raw;
         }
-        if !parts.is_empty() {
-            let mut line = Text::empty();
-            for (contents, style) in parts {
-                line.push(Text::styled(contents.iter().collect::<String>(), style));
+        None
+    }
+
+    /// Split at the raw character index `at` of the current cursor: consume
+    /// the prefix (into `line` when given), skip the break character when
+    /// `skip` is set, and restyle the remainder at the break as
+    /// `FlatComponents.splitAt` does.
+    fn consume_line(
+        &mut self,
+        at: usize,
+        split_style: Style,
+        skip: bool,
+        mut line: Option<&mut Text>,
+    ) {
+        let mut remaining = at;
+        let mut inside = at == 0;
+        while remaining > 0 {
+            let part = &self.parts[self.head];
+            let suffix = &part.text[self.start_byte..];
+            let (end, chars, complete) = bounded_prefix(suffix, remaining);
+            if let Some(line) = line.as_deref_mut() {
+                let slice = &suffix[..end];
+                if !slice.is_empty() {
+                    line.push(styled_run(slice, &part.style));
+                }
             }
-            lines.push(line);
-        } else if force_new_line {
-            lines.push(Text::empty());
+            if complete {
+                remaining -= chars;
+                self.advance_head();
+                inside = false;
+            } else {
+                self.start_byte += end;
+                remaining = 0;
+                inside = true;
+            }
         }
-        lines
+        let head_before = self.head;
+        if skip && self.head < self.parts.len() {
+            let part = &self.parts[self.head];
+            let ch = part.text[self.start_byte..]
+                .chars()
+                .next()
+                .expect("a break points at a character");
+            self.start_byte += ch.len_utf8();
+            if self.start_byte >= part.text.len() {
+                self.advance_head();
+            }
+        }
+        if (skip || inside) && self.head == head_before && self.head < self.parts.len() {
+            self.parts[self.head].style = split_style;
+        }
+    }
+
+    fn consume_remaining(&mut self) {
+        self.head = self.parts.len();
+        self.start_byte = 0;
+        self.force_new_line = false;
+    }
+
+    fn emit_remaining(&mut self) -> Option<Text> {
+        if self.head >= self.parts.len() {
+            if self.force_new_line {
+                self.force_new_line = false;
+                return Some(Text::empty());
+            }
+            return None;
+        }
+        let mut line = Text::empty();
+        for pi in self.head..self.parts.len() {
+            let part = &self.parts[pi];
+            let slice = if pi == self.head {
+                &part.text[self.start_byte..]
+            } else {
+                part.text
+            };
+            if !slice.is_empty() {
+                line.push(styled_run(slice, &part.style));
+            }
+        }
+        self.consume_remaining();
+        Some(line)
+    }
+}
+
+/// Byte index of the `chars`-th character of `s` (or its length).
+/// The first at most `max` characters of `s`: their byte length, how many
+/// characters they are, and whether that reached the end of `s`. It walks only
+/// the prefix it returns (plus one character to tell whether more remain).
+fn bounded_prefix(s: &str, max: usize) -> (usize, usize, bool) {
+    let mut count = 0;
+    for (byte, _) in s.char_indices() {
+        if count == max {
+            return (byte, count, false);
+        }
+        count += 1;
+    }
+    (s.len(), count, true)
+}
+
+/// One output span of a split line, with the style and local origin
+/// `Text::styled` produced before the splitter became cursor-based.
+fn styled_run(s: &str, style: &Style) -> Text {
+    if *style == Style::default() {
+        Text::literal(s.to_owned())
+    } else {
+        Text::literal(s.to_owned()).map_styles(|own| own.clone_from(style))
     }
 }
 
@@ -428,20 +590,31 @@ pub fn label_lines(
     max_rows: usize,
     ellipsis: &Style,
 ) -> Vec<(Text, i32)> {
-    let split = m.split(message, max_width);
-    let n = split.len().min(max_rows);
-    let mut out = Vec::new();
-    for (i, line) in split.iter().take(n).enumerate() {
-        if i == n - 1 && n == max_rows && n != split.len() {
-            let clipped = m.head(line, m.width(line) - m.width_str("..."));
-            let with = clipped.append(Text::styled("...", ellipsis.clone()));
-            let w = m.width(&with);
-            out.push((with, w));
-        } else {
-            out.push((line.clone(), m.width(line)));
-        }
+    if max_rows == 0 {
+        return Vec::new();
     }
-    out
+    let mut lines = Vec::new();
+    let mut more = false;
+    m.for_each_line(message, max_width, |line| {
+        if lines.len() == max_rows {
+            more = true;
+            return false;
+        }
+        lines.push(line);
+        true
+    });
+    if more {
+        let last = lines.pop().expect("max_rows > 0 and another line followed");
+        let clipped = m.head(&last, m.width(&last) - m.width_str("..."));
+        lines.push(clipped.append(Text::styled("...", ellipsis.clone())));
+    }
+    lines
+        .into_iter()
+        .map(|line| {
+            let w = m.width(&line);
+            (line, w)
+        })
+        .collect()
 }
 /// `MultiLineTextWidget.getWidth`.
 pub fn label_width(lines: &[(Text, i32)], max_width: i32) -> i32 {
@@ -1222,3 +1395,9 @@ mod scissor_tests;
 
 #[cfg(test)]
 mod max_length_tests;
+
+#[cfg(test)]
+pub(crate) mod test_hash;
+
+#[cfg(test)]
+mod split_tests;

@@ -203,11 +203,11 @@ fn a_stand_portal_cooldown_ticks_in_the_portal_pass() {
     };
     let said = get(&mut game);
     assert!(said.ends_with(": 3"), "summon restored it: {said}");
-    game.handle_entity_portals();
+    game.handle_vehicle_portals();
     let said = get(&mut game);
     assert!(said.ends_with(": 2"), "one portal pass: {said}");
-    game.handle_entity_portals();
-    game.handle_entity_portals();
+    game.handle_vehicle_portals();
+    game.handle_vehicle_portals();
     let said = get(&mut game);
     assert!(said.ends_with(": 0"), "spent: {said}");
 }

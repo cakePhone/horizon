@@ -135,6 +135,10 @@ impl Game<'_> {
             let m = &mut self.mobs[index];
             if item == "minecraft:saddle" && tame && !m.extra.saddled() {
                 m.set_saddle(held.map(|s| ItemStack { count: 1, ..s }));
+                horizon_client::mobs::finalize::guarantee_equipped_drop(
+                    m,
+                    horizon_items::equipment::SADDLE,
+                );
                 let sound = nautilus::saddle_sound(m);
                 self.nautilus_sound(index, sound);
                 self.consume_held_for_transfer();

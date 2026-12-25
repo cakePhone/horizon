@@ -66,6 +66,10 @@ impl Game<'_> {
                 .general_row(id)
                 .filter(|_| !self.persist.removals.contains(&t))
                 .and_then(|row| row.mount),
+            Target::Stand(id) => {
+                let stand = self.armor_stands.iter().find(|stand| stand.id == id)?;
+                stand.vehicle
+            }
             _ => None,
         }
     }
@@ -184,7 +188,8 @@ impl Game<'_> {
             root = vehicle;
             next = self
                 .native_vehicle_id(Target::Mob(vehicle))
-                .or_else(|| self.native_vehicle_id(Target::General(vehicle)));
+                .or_else(|| self.native_vehicle_id(Target::General(vehicle)))
+                .or_else(|| self.native_vehicle_id(Target::Stand(vehicle)));
         }
         None
     }
@@ -697,7 +702,8 @@ impl Game<'_> {
             }
             current = self
                 .native_vehicle_id(Target::Mob(id))
-                .or_else(|| self.native_vehicle_id(Target::General(id)));
+                .or_else(|| self.native_vehicle_id(Target::General(id)))
+                .or_else(|| self.native_vehicle_id(Target::Stand(id)));
         }
         if current.is_some() || self.general_stack_too_deep(rider, vehicle) {
             return None;
@@ -856,6 +862,7 @@ impl Game<'_> {
                 self.for_player(t, |g| g.stop_riding());
             }
             Target::General(id) => return self.stop_general_riding(id, vehicle),
+            Target::Stand(id) => self.dismount_stand(id, None, None),
             _ => return false,
         }
         let stopped = self.native_vehicle_id(t).is_none();
@@ -875,6 +882,17 @@ impl Game<'_> {
             } else {
                 self.dismount_destroyed_vehicle_mobs(vehicle, rider, y);
             }
+        }
+        // A client's vehicle links are the server's (`SetPassengers`).
+        if self.remote.is_some() {
+            return;
+        }
+        for stand in self.stands_riding(vehicle) {
+            let y = y
+                .or_else(|| self.removed_vehicle_y(vehicle))
+                // A vehicle that is no mob, boat or cart is below its rider.
+                .unwrap_or(f64::NEG_INFINITY);
+            self.dismount_stand(stand, None, Some(y));
         }
     }
 

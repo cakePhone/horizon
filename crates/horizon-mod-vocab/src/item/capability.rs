@@ -148,7 +148,8 @@ impl<T: ?Sized + 'static> CapabilityKey<T> {
         }
     }
     /// Whether this key's published metadata marks unilateral forwarding to another block safe.
-    /// Unmarked and unknown capabilities are not proxyable.
+    /// Unmarked and unknown capabilities are not proxyable. The built-in transfer keys
+    /// `ITEMS`, `FLUIDS`, `ENERGY`, `ENERGY_LONG` and `STORAGE` arrive marked.
     pub fn is_proxyable(&self, host: &dyn crate::Host) -> bool {
         crate::block_capability_proxyable(host, self.name)
     }

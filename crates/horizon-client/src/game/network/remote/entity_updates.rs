@@ -58,7 +58,7 @@ impl Game<'_> {
     /// `impulse`. An entity whose motion this client doesn't keep is left alone.
     pub(super) fn remote_add_motion(&mut self, id: i32, impulse: [f64; 3]) {
         let n = id as u32;
-        let current = if let Some(m) = self.mob_index.get(&self.mobs, n) {
+        let current = if let Some(m) = self.remote_mob_slot(id).map(|i| &self.mobs[i]) {
             m.velocity
         } else if let Some(d) = self.dropped.iter().find(|d| d.id == n) {
             d.velocity
@@ -125,7 +125,8 @@ impl Game<'_> {
         }
         // `falling` and `tnts` are searched from the back: AddEntity calls this right after
         // appending the block or TNT, so a spawn doesn't walk the whole list.
-        if let Some(m) = self.mob_index.get_mut(&mut self.mobs, id as u32) {
+        if let Some(i) = self.remote_mob_slot(id) {
+            let m = &mut self.mobs[i];
             // Squid.aiStep derives its body pitch and roll from network motion.
             m.velocity = v;
         } else if let Some(d) = self.dropped.iter_mut().find(|d| d.id == id as u32) {

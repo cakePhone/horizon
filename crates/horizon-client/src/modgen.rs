@@ -319,6 +319,14 @@ impl ChunkGenerator for ModTerrain {
     fn generated(&self, proto: &crate::streaming::Proto) -> bool {
         matches!(proto.downcast_ref::<ModProto>(), Some(ModProto::Ready(_)))
     }
+    /// A generated proto is already its finished column. Without a view, a column lit against it
+    /// submits another `LightView` job on every update.
+    fn light_view(&self, proto: &crate::streaming::Proto) -> Option<Chunk> {
+        match proto.downcast_ref::<ModProto>() {
+            Some(ModProto::Ready(chunk)) => Some(chunk.clone()),
+            _ => None,
+        }
+    }
     fn finish(&self, proto: crate::streaming::Proto) -> Chunk {
         match *proto.downcast::<ModProto>().expect("mod terrain proto") {
             ModProto::Ready(chunk) => chunk,
@@ -442,6 +450,15 @@ mod tests {
         assert_eq!(chunk.block(0, 319, 0), BEDROCK);
         assert_eq!(chunk.block(1, 319, 0), BlockStateId(0));
         assert_eq!(chunk.sections[0].biomes.get(0), 7);
+    }
+
+    #[test]
+    fn light_view_keeps_a_mod_generators_proto_column() {
+        let terrain = terrain(&stem("test:slab"), LevelShape::OVERWORLD, 5).unwrap();
+        let proto = terrain.proto(&mut (), 3, -2);
+        let view = terrain.light_view(&proto).expect("mod proto light view");
+        assert_eq!((view.x, view.z), (3, -2));
+        assert_eq!(view.block(0, -59, 0), STONE);
     }
 
     /// One stateless generator serves two levels and tells them apart by `level()`.

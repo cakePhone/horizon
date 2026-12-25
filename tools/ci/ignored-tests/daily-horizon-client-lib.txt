@@ -411,7 +411,7 @@ horizon-client-lib mod_content::tests::worldgen_tests::content_root_inherits_sim
 horizon-client-lib motion::exclusions::tests::an_excluded_block_has_no_inside_effect_and_its_neighbour_still_does lib daily resources
 horizon-client-lib motion::tests::a_burning_player_melts_powder_snow lib daily resources
 horizon-client-lib motion::tests::a_clients_own_fall_does_not_hurt_it lib daily resources
-horizon-client-lib motion::tests::a_clients_own_glide_into_a_wall_plays_the_fall_sound_and_does_not_hurt_it lib daily resources
+horizon-client-lib motion::tests::a_clients_own_glide_into_a_wall_does_not_play_fall_sound_or_hurt lib daily resources
 horizon-client-lib motion::tests::a_copied_player_moves_on_its_own lib daily resources
 horizon-client-lib motion::tests::a_flying_client_does_not_stop_sliding_down_a_ladder_by_sneaking lib daily resources
 horizon-client-lib motion::tests::a_glide_into_a_wall_hurts_by_the_speed_it_lost lib daily resources

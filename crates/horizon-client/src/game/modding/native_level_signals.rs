@@ -66,6 +66,9 @@ impl SignalAccess for ReadLevel<'_, '_> {
             .get(&[pos.x, pos.y, pos.z])
             .map(|s| s.progress)
     }
+    fn has_signal_source_hook(&self) -> bool {
+        mod_api::__private::has_scoped_hook(mod_api::HookId::IsSignalSource)
+    }
     fn adjust_signal_source(&self, state: BlockStateId, vanilla: bool) -> bool {
         if !super::api_values::block_state::block_listens(mod_api::HookId::IsSignalSource, state) {
             return vanilla;

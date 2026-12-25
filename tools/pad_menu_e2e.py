@@ -4983,6 +4983,37 @@ def mouse_moves(game, x, y):
 
 
 @world_case
+def inventory_stick_handoff(game, check):
+    """Change direction across both inventory transitions without a centered poll."""
+    game.ctl('command', 'gamemode survival @s')
+    game.ctl('pad', 'stick', 'left', 0, 1)
+    time.sleep(SETTLE)
+    game.pad('north')
+    game.wait_targets()
+    before = game.menu()['pointer']
+    check(game.ctl('pad', 'status')['left'] == [0, 0], 'walking leaked into inventory')
+    game.ctl('pad', 'stick', 'left', 1, 0)
+    time.sleep(SETTLE)
+    after = game.menu()['pointer']
+    check(before and after and after[0] > before[0], f'pointer did not move right: {before} -> {after}')
+    game.pad('east')
+    check(game.ctl('ui')['screen'] == 'playing', 'inventory did not close')
+    check(game.ctl('pad', 'status')['left'] == [0, 0], 'pointer motion leaked into play')
+    game.ctl('pad', 'stick', 'left', -1, 0)
+    time.sleep(SETTLE)
+    check(game.ctl('pad', 'status')['left'] == [-1, 0], 'left stick stayed blocked in play')
+    # A single unchanged hold can also span both transitions.
+    game.pad('north')
+    game.wait_targets()
+    game.pad('east')
+    check(game.ctl('pad', 'status')['left'] == [0, 0], 'old hold resumed on close')
+    game.ctl('pad', 'stick', 'left', 1, 0)
+    time.sleep(SETTLE)
+    check(game.ctl('pad', 'status')['left'] == [1, 0], 'reversal lost after opening and closing')
+    game.ctl('pad', 'release')
+
+
+@world_case
 def first_press_lands(game, check):
     game.ctl('command', 'gamemode survival @s')
     game.ctl('key', 'e', 'tap')
@@ -5260,6 +5291,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
          'craft_release_press': craft_release_press, 'craft_remainder': craft_remainder,
          'craft_full': craft_full, 'craft_grid': craft_grid, 'craft_carrying': craft_carrying,
          'craft_lan_guest': craft_lan_guest, 'craft_dedicated': craft_dedicated,
+         'inventory_stick_handoff': inventory_stick_handoff,
          'first_press_lands': first_press_lands, 'keyboard_leaves_with_pad': keyboard_leaves_with_pad,
          'keyboard_closes_with_screen': keyboard_closes_with_screen,
          'pointer_event_same_place': pointer_event_same_place, 'trigger_lost_pad': trigger_lost_pad,

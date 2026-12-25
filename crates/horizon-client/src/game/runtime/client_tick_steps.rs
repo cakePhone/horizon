@@ -14,7 +14,7 @@ impl Game<'_> {
     ) -> Result<()> {
         for _ in 0..steps {
             let started = Instant::now();
-            self.poll_before_client_tick()?;
+            horizon_client::spans::time("poll_before_tick", || self.poll_before_client_tick())?;
             horizon_client::social::set_presence_status(self.presence_status());
             horizon_client::social::tick();
             // Minecraft.tick: every client tick, paused or not, in menus too.

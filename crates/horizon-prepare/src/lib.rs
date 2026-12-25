@@ -25,7 +25,7 @@ mod survival;
 mod worker;
 
 pub use check::{check, missing_extras, STAMP};
-pub use files::clone_or_copy;
+pub use files::{clone_link_or_copy, clone_or_copy};
 pub use sounds::{add_assets, fonts, languages, packs, panorama, sounds, BUILT_IN_PACKS};
 
 use pyjson::Value;
@@ -61,6 +61,11 @@ pub const SCHEMA: i64 = 7;
 /// (`python3 tools/prepare_output.py check`). The launcher reads this line from the version
 /// folder's sources: keep it on one line, as it is.
 pub const OUTPUT_VERSION: u32 = 6;
+
+/// This preparer never writes into an existing file under `assets/` or `data/`: it puts a new one in
+/// its place. Only versions whose preparer says so share those files by hard link. The launcher
+/// reads this line as it does `OUTPUT_VERSION`: keep it as it is.
+pub const REPLACES_SHARED_FILES: bool = true;
 
 /// Digest of this crate's sources (build.rs): the launcher prepares a version in-process when
 /// that version ships these same sources, and runs the version's own binary otherwise.
@@ -1410,8 +1415,17 @@ fn extract_member(client: &mut Jar, name: &str, target: &Path) -> Result<(), Str
             return Ok(());
         }
     }
+    let data = zip_bytes(client, name)?;
     mkdir(target.parent().unwrap())?;
-    write(target, &zip_bytes(client, name)?)
+    // Replaced, never written into: another installed version may share the file
+    // (`clone_link_or_copy`).
+    match fs::remove_file(target) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("{}: {e}", target.display()))
+        }
+        _ => {}
+    }
+    write(target, &data)
 }
 
 fn datagen_reports_missing(root: &Path) -> bool {
@@ -2000,6 +2014,9 @@ mod tests {
         assert!(!root.join("META-INF").exists());
         let damaged = root.join("assets/minecraft/textures/9.png");
         write(&damaged, &[0; 9]).unwrap();
+        // Another version's hard link to the damaged file: the repair must not write into it.
+        let shared = dir.join("shared.png");
+        fs::hard_link(&damaged, &shared).unwrap();
         fs::remove_file(root.join("assets/minecraft/textures/399.png")).unwrap();
         let kept = root.join("assets/minecraft/textures/5.png");
         let before = fs::metadata(&kept).unwrap().modified().unwrap();
@@ -2008,6 +2025,7 @@ mod tests {
             count
         );
         check();
+        assert_eq!(read(&shared).unwrap(), [0; 9]);
         assert_eq!(fs::metadata(&kept).unwrap().modified().unwrap(), before);
         fs::remove_dir_all(dir).unwrap();
     }

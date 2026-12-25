@@ -9,7 +9,7 @@ use super::{
         NativeRecipeLayout as BrowserLayout, NativeRecipeResult as BrowserResult,
         NativeRecipeView as BrowserRecipe, PanelEvent as BrowserEvent,
     },
-    native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside},
+    native_panel::{BrowserTooltip, Layout, Owner, browser_stack, inside, page_counter},
 };
 use horizon_client::{
     hud::{HudBatch, rgba},
@@ -39,7 +39,7 @@ const CHANCE_TEXT: f32 = 9.0;
 const CHANCE_STEP: f32 = 26.0;
 
 /// Recipes a page may show, slots in one, stacks a slot cycles, and tabs.
-const RECIPES: usize = 256;
+const RECIPES: usize = 4096;
 const RECIPE_SLOTS: usize = 81;
 const RESULTS: usize = 12;
 const FLUIDS: usize = 8;
@@ -910,7 +910,9 @@ impl Game<'_> {
                 );
                 horizon_client::widgets::record(label, [x, y, 12.0, 17.0], true);
             }
-            let text = format!("{}/{pages_n}", page + 1);
+            let text = page_counter(page, pages_n, layout.width() - 24.0, |text| {
+                HudBatch::text_width(atlas, text)
+            });
             let w = HudBatch::text_width(atlas, &text);
             let x = (layout.grid.0 + (layout.width() - w) / 2.0).floor();
             batch.text(atlas, &text, x, layout.arrows_y + 5.0, u32::MAX, true);
@@ -1311,6 +1313,27 @@ impl Game<'_> {
         }
     }
 
+    /// A press on a page arrow: turns the page and gives the event the
+    /// handler sends for it, `PanelEvent::Page` with the first recipe
+    /// index of the page turned to, none elsewhere.
+    fn page_press(pages: &mut Pages, layout: &Layout, cursor: (f32, f32)) -> Option<BrowserEvent> {
+        let cached = pages.cached(layout);
+        let pages_n = cached.slices.len();
+        let page = pages.page.min(pages_n - 1);
+        let [back_arrow, forward] = layout.arrows();
+        let to = if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
+            page - 1
+        } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
+            page + 1
+        } else {
+            return None;
+        };
+        let first_recipe = cached.slices[to].start as u32;
+        drop(cached);
+        pages.page = to;
+        Some(BrowserEvent::Page(first_recipe))
+    }
+
     /// A press on the recipes: true when it hit one of their parts.
     pub(super) fn browser_recipes_press(
         &mut self,
@@ -1332,28 +1355,15 @@ impl Game<'_> {
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
             return true;
         }
-        let (pages_n, page, turn_target) = {
-            let cached = pages.cached(layout);
-            let pages_n = cached.slices.len();
-            let page = pages.page.min(pages_n - 1);
-            let [back_arrow, forward] = layout.arrows();
-            let turn = if page > 0 && inside(cursor, [back_arrow.0, back_arrow.1, 12.0, 17.0]) {
-                Some((page - 1, cached.slices[page - 1].start as u32))
-            } else if page + 1 < pages_n && inside(cursor, [forward.0, forward.1, 12.0, 17.0]) {
-                Some((page + 1, cached.slices[page + 1].start as u32))
-            } else {
-                None
-            };
-            (pages_n, page, turn)
-        };
-        let _ = (pages_n, page);
-        if let Some((to, first_recipe)) = turn_target {
-            if let Some(p) = self.panel.recipes.as_mut() {
-                p.page = to;
-            }
+        let page_event = self
+            .panel
+            .recipes
+            .as_mut()
+            .and_then(|pages| Self::page_press(pages, layout, cursor));
+        if let Some(event) = page_event {
             self.audio
                 .play("minecraft:ui.button.click", None, 0.25, 1.0);
-            self.panel_event(owner, BrowserEvent::Page(first_recipe));
+            self.panel_event(owner, event);
             return true;
         }
         if let Some((tab, _, _)) = self.recipe_tab_hovered(layout) {

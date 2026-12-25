@@ -1,0 +1,5 @@
+horizon-client game::armor_stands::dismount_tests::a_mod_can_keep_a_stand_on_its_vehicle lib daily resources
+horizon-client game::armor_stands::dismount_tests::a_mods_stop_riding_gets_a_stand_and_its_rider_off lib daily resources
+horizon-client game::armor_stands::dismount_tests::a_stand_gets_off_beside_its_vehicle lib daily resources
+horizon-client game::armor_stands::dismount_tests::a_stand_gets_off_to_the_right_of_an_experimental_minecart lib daily resources
+horizon-client game::armor_stands::dismount_tests::a_stand_leaves_a_removed_minecart_above_the_floor lib daily resources

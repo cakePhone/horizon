@@ -1,30 +1,21 @@
 //! Dismounting a passenger during a vehicle transition.
-use crate::minecarts::{HEIGHT, Minecart};
+use crate::minecarts::{
+    HEIGHT, Minecart,
+    seat::{cart_motion_face, dismount_offsets},
+};
 use horizon_core::geometry::{Aabb, Axis, Vec3, VoxelShape, block_floor_height};
 
 /// The first safe standing spot around a cart. Otherwise return its top and
 /// whether there is headroom to change the rider's pose to standing there.
 pub fn cart_dismount(
     cart: &Minecart,
+    improvements: bool,
     stand_width: f64,
     stand_height: f64,
     collision: impl Fn([i32; 3]) -> VoxelShape,
     can_dismount: impl Fn(Aabb) -> bool,
 ) -> (Vec3, bool) {
-    let direction =
-        (f64::from(cart.yaw) / 90.0 + 0.5).floor() as i32 + if cart.flipped { 3 } else { 1 };
-    let (fx, fz) = [(0, 1), (-1, 0), (0, -1), (1, 0)][(direction & 3) as usize];
-    let (rx, rz) = (-fz, fx);
-    let offsets = [
-        (rx, rz),
-        (-rx, -rz),
-        (rx - fx, rz - fz),
-        (-rx - fx, -rz - fz),
-        (fx + rx, fz + rz),
-        (fx - rx, fz - rz),
-        (-fx, -fz),
-        (fx, fz),
-    ];
+    let offsets = dismount_offsets(cart_motion_face(cart.yaw, cart.flipped, improvements));
     let [bx, by, bz] =
         [cart.position.x, cart.position.y, cart.position.z].map(|v| v.floor() as i32);
     let half = stand_width.min(1.0) / 2.0;

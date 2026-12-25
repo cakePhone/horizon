@@ -121,7 +121,10 @@ pub fn is_native_mod(id: &str) -> bool {
 /// passes the index's rules (mods published for the earlier mod system), by the index already
 /// read (never the network): None when no index was read.
 pub fn projects_left_out() -> Option<usize> {
-    let index = known_index()?;
+    known_index().map(|index| mods_left_out(&index))
+}
+
+fn mods_left_out(index: &Index) -> usize {
     // With those listed whose versions for this game all are (`Blocked::EarlierSystem`), which
     // the list hides too.
     let mut ids: Vec<&str> = index
@@ -133,13 +136,16 @@ pub fn projects_left_out() -> Option<usize> {
             index
                 .projects
                 .iter()
-                .filter(|p| matches!(blocked(&index, p), Some(Blocked::EarlierSystem)))
+                // Checking shader compatibility resolves the game and can read every native
+                // archive. This count is drawn every frame and only describes mods.
+                .filter(|p| kind_of(&p.kind) == Some(Kind::Mod))
+                .filter(|p| matches!(blocked(index, p), Some(Blocked::EarlierSystem)))
                 .map(|p| p.id.as_str()),
         )
         .collect();
     ids.sort_unstable();
     ids.dedup();
-    Some(ids.len())
+    ids.len()
 }
 
 /// The GitHub stars of the registry's project `id`, by the index already read (never the

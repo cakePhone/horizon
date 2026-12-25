@@ -165,7 +165,7 @@ fn live_and_saved_portal_counters_follow_runtime_and_data_updates() {
     game.handle_vehicle_portals();
     game.handle_entity_portals();
     // Projectiles run their portal pass after moving (`portal_after_move`).
-    game.handle_portals(false, true);
+    game.handle_portals(PortalPass::AfterMove);
     for id in &ids {
         assert_eq!(game.portals.entities.get(id).unwrap().cooldown, 4);
     }

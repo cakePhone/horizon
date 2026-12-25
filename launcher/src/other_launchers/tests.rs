@@ -223,15 +223,7 @@ fn copying_leaves_out_the_folder_it_copies_into() {
     let game = root.join("game");
     write(&game.join("saves/World/level.dat"), "level");
     let to = game.join("horizon/instances/new");
-    let found = Found {
-        launcher: OFFICIAL,
-        name: "x".into(),
-        minecraft: Some("1.21.1".into()),
-        loader: None,
-        game: game.clone(),
-        shared: false,
-    };
-    copy_game(&found, &to).unwrap();
+    copy_game(&source(&game), &to).unwrap();
     assert!(to.join("saves/World/level.dat").is_file());
     assert!(!to.join("horizon").exists());
     let _ = fs::remove_dir_all(&root);
@@ -295,20 +287,96 @@ fn copies_an_instance_but_only_what_a_shared_folder_holds_for_one() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn source(game: &Path) -> Found {
+    Found {
+        launcher: OFFICIAL,
+        name: "x".into(),
+        minecraft: Some("1.21.1".into()),
+        loader: None,
+        game: game.to_owned(),
+        shared: false,
+    }
+}
+
+#[test]
+fn import_refuses_an_open_world_and_leaves_the_source_alone() {
+    let root = scratch("world-lock");
+    let found = source(&root.join("game"));
+    let world = found.game.join("saves/World");
+    let to = root.join("to");
+    write(&world.join("level.dat"), "level");
+    let lock = crate::worlds::lock_world(&world).unwrap();
+    let error = copy_game(&found, &to).unwrap_err();
+    assert!(error.to_string().contains("open in the game"), "{error}");
+    assert!(!to.join("saves/World/level.dat").exists());
+    drop(lock);
+
+    write(&found.game.join("saves/Other/level.dat"), "other");
+    copy_game(&found, &to).unwrap();
+    assert!(to.join("saves/World/level.dat").is_file());
+    assert!(!to.join("saves/World/session.lock").exists());
+    assert!(world.join("session.lock").is_file());
+    assert!(to.join("saves/Other/level.dat").is_file());
+    assert!(!found.game.join("saves/Other/session.lock").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn import_locks_the_saves_folder_even_when_its_case_differs() {
+    let root = scratch("saves-case");
+    let found = source(&root.join("game"));
+    let world = found.game.join("Saves/World");
+    write(&world.join("level.dat"), "level");
+    if found.game.join("saves").is_dir() {
+        let _lock = crate::worlds::lock_world(&world).unwrap();
+        let error = copy_game(&found, &root.join("to")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    }
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn import_reads_a_closed_world_with_a_read_only_lock() {
+    let root = scratch("readonly-lock");
+    let found = source(&root.join("game"));
+    let world = found.game.join("saves/World");
+    let file = world.join("session.lock");
+    write(&world.join("level.dat"), "level");
+    write(&file, "lock");
+    let original = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+    let to = root.join("to");
+    let copied = copy_game(&found, &to);
+    fs::set_permissions(&file, original).unwrap();
+    copied.unwrap();
+    assert_eq!(
+        fs::read_to_string(to.join("saves/World/level.dat")).unwrap(),
+        "level"
+    );
+    assert!(!to.join("saves/World/session.lock").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn only_a_missing_game_folder_counts_as_an_empty_import() {
+    let root = scratch("missing-game");
+    let found = source(&root.join("game"));
+    let to = root.join("to");
+    copy_game(&found, &to).unwrap();
+    write(&found.game, "not a directory");
+    assert!(copy_game(&found, &to).is_err());
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_source_with_an_unfinished_install_is_refused() {
     let root = scratch("copy-pending");
     let game = root.join("game");
     write(&game.join("saves/World/level.dat"), "level");
     write(&game.join("mod-browser/pending/mod-browser.json"), "{}");
-    let found = Found {
-        launcher: OFFICIAL,
-        name: "x".into(),
-        minecraft: Some("1.21.1".into()),
-        loader: None,
-        game: game.clone(),
-        shared: false,
-    };
+    let found = source(&game);
     let to = root.join("to");
     let e = copy_game(&found, &to).unwrap_err();
     assert!(e.to_string().contains("unfinished mod install"), "{e}");

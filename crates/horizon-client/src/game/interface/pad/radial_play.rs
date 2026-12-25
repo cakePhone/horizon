@@ -386,7 +386,7 @@ impl Game<'_> {
             ][i];
             let stick = [self.pad.state.left, self.pad.state.right][i];
             if gamepad::radial(stick, deadzone) != [0.0; 2] {
-                self.pad.blocked_sticks[i] = true;
+                self.pad.blocked_sticks[i] = super::StickBlock::UntilNeutral;
                 self.pad.peaks[i] = [0.0; 2];
                 match i {
                     0 => self.pad.state.left = [0.0; 2],

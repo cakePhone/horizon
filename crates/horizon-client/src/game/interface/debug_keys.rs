@@ -1089,14 +1089,15 @@ impl Game<'_> {
         use horizon_client::clipboard::Clipboard;
         self.clipboard.set(text);
     }
-    /// The debug renderers' gizmos for a frame (`DebugRenderer.emitGizmos`).
+    /// The debug renderers' gizmos for a frame (`DebugRenderer.emitGizmos`), added to `g`:
+    /// the last frame's emptied lists, so hitboxes don't grow new ones every frame.
     pub(super) fn debug_gizmos(
         &self,
         alpha: f32,
         camera: [f64; 3],
         show_entity_hitboxes: bool,
+        mut g: Gizmos,
     ) -> Gizmos {
-        let mut g = Gizmos::default();
         self.bounding_box_gizmos(camera, &mut g);
         self.debug_renderer_gizmos(&mut g);
         if self.debug_entry("chunk_borders")

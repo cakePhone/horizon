@@ -126,6 +126,31 @@ use naga::FastHashMap;
 
 use crate::{CopyExtent, TextureDescriptor};
 
+/// Horizon patch: `glMultiDrawElementsIndirect`, which glow loads but does not offer.
+type MultiDrawElementsIndirect =
+    unsafe extern "system" fn(u32, u32, *const core::ffi::c_void, i32, i32);
+
+/// A glow context, and `glMultiDrawElementsIndirect` where the loader has it.
+#[cfg(not(webgl))]
+unsafe fn load_glow(
+    mut load: impl FnMut(&str) -> *const core::ffi::c_void,
+) -> (glow::Context, Option<MultiDrawElementsIndirect>) {
+    let mut found = core::ptr::null();
+    let gl = unsafe {
+        glow::Context::from_loader_function(|name| {
+            let pointer = load(name);
+            if name == "glMultiDrawElementsIndirect" {
+                found = pointer;
+            }
+            pointer
+        })
+    };
+    let multi_draw = (!found.is_null()).then(|| unsafe {
+        core::mem::transmute::<*const core::ffi::c_void, MultiDrawElementsIndirect>(found)
+    });
+    (gl, multi_draw)
+}
+
 #[derive(Clone, Debug)]
 pub struct Api;
 
@@ -307,6 +332,9 @@ struct AdapterShared {
     /// Cached here so it doesn't need to be queried every time texture format capabilities are requested.
     /// (this has been shown to be a significant enough overhead)
     max_msaa_samples: i32,
+
+    /// Draws an indirect list in one call: desktop GL 4.3 or `ARB_multi_draw_indirect`.
+    multi_draw_elements_indirect: Option<MultiDrawElementsIndirect>,
 }
 
 impl fmt::Debug for AdapterShared {
@@ -323,6 +351,7 @@ impl fmt::Debug for AdapterShared {
             program_cache: _,
             es,
             max_msaa_samples,
+            multi_draw_elements_indirect,
         } = self;
         f.debug_struct("AdapterShared")
             .field("private_caps", private_caps)
@@ -334,6 +363,10 @@ impl fmt::Debug for AdapterShared {
             .field("next_shader_id", next_shader_id)
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
+            .field(
+                "multi_draw_elements_indirect",
+                &multi_draw_elements_indirect.is_some(),
+            )
             .finish_non_exhaustive()
     }
 }

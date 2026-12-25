@@ -4,6 +4,20 @@ pub fn builtin_block_capabilities() -> Vec<(&'static str, &'static str)> {
     crate::parts::capabilities::providers_of::builtin_block_capabilities()
 }
 
+/// The game's seed for a built-in block capability's proxy mark.
+///
+/// `horizon:items`, `horizon:fluids`, `horizon:energy`, `horizon:energy_long` and
+/// `horizon:storage` arrive marked proxyable. Other built-ins, including `horizon:kinetic`,
+/// stay unmarked.
+pub fn builtin_block_capability_proxyable(name: &str) -> Option<bool> {
+    (name == crate::ITEMS.name
+        || name == crate::FLUIDS.name
+        || name == crate::ENERGY.name
+        || name == crate::ENERGY_LONG.name
+        || name == crate::STORAGE.name)
+        .then_some(true)
+}
+
 /// Type-only item default coverage from the same owners used by `ITEM_FLUIDS` and `ITEM_ITEMS`.
 pub fn builtin_item_capability_registered(name: &str, item: &str) -> bool {
     (name == crate::ITEM_FLUIDS.name && crate::block::fluid_capability::builtin_item_fluid(item))

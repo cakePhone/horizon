@@ -23,7 +23,11 @@ pub(crate) fn dispatch_loot_function(
     let tags = crate::game::loot_tags::LootTags(tags);
     mod_api::loot_callbacks::native_loot_function(kind, data, &ctx, &mut value, &tags);
     // Stage the complete candidate before making the one engine write.
-    if let Ok(value) = value.try_into_engine(&()) {
+    if let Ok(mut value) = value.try_into_engine(&()) {
+        // The API doesn't say whether the table discards a map not found: the roll's own answer stays.
+        if let (Some(map), Some(rolled)) = (&mut value.exploration, &stack.exploration) {
+            map.required = rolled.required;
+        }
         *stack = value;
     }
 }
@@ -228,6 +232,28 @@ mod tests {
                 ("test:array".into(), Some(Tag::ByteArray(vec![8]))),
             ]
         );
+    }
+    struct Idle;
+    #[mod_api::__subscriptions]
+    impl Hooks for Idle {
+        fn loot_function(&self, _event: &mut LootFunctionEvent<'_>) {}
+    }
+    #[test]
+    fn an_idle_loot_hook_keeps_what_a_map_not_found_does() {
+        super::super::prepare_stack_boundary_tests();
+        for required in [false, true] {
+            let mut output = stack();
+            output.exploration = Some(Box::new(engine::ExplorationMap {
+                required,
+                ..engine::ExplorationMap::from_json(&serde_json::json!({}))
+            }));
+            let before = output.clone();
+            with_mods(vec![ModEntry::new("idle", Box::new(Idle))].into(), || {
+                let none = serde_json::Value::Null;
+                dispatch_loot_function("test:idle", &none, &context(), &mut output, &TestTags);
+            });
+            assert_eq!(output.exploration, before.exploration);
+        }
     }
     #[test]
     fn loot_no_subscriber_does_not_convert() {

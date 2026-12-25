@@ -43,6 +43,10 @@ pub(in crate::game) struct RemoteSource {
     pub name: Option<String>,
     /// The connection of the player in the sender's hub: the operators' copy of the feedback skips them.
     pub conn: Option<u32>,
+    /// The UUID of the player who typed it, with `name`: a forwarded `/msg`
+    /// is asked of `whisper_recipient` in the region that holds its target,
+    /// which may not hold the sender. None for the server.
+    pub uuid: Option<u128>,
     pub permission: u8,
     pub pos: [f64; 3],
     pub rot: [f32; 2],
@@ -909,6 +913,14 @@ impl Game<'_> {
                     .is_some()
                     .then(|| self.source_display_name().plain()),
                 conn: self.lan_acting,
+                uuid: self.lan_acting.and_then(|conn| {
+                    self.lan_acting_uuid.or_else(|| {
+                        self.lan
+                            .as_ref()
+                            .and_then(|host| host.hub.guest(conn))
+                            .map(|guest| guest.uuid)
+                    })
+                }),
                 permission: self.ui.registries.permission,
                 pos: source.pos,
                 rot: source.rot,

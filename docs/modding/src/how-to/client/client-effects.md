@@ -247,7 +247,14 @@ counterpart.
 item's `camera_overlay`, such as the carved pumpkin's blur), `PowderSnow`, `Portal` and `Spyglass`. `texture` says what
 it draws. Change `alpha` (0 to 1) to fade it, or cancel the hook to leave it out. To draw your own in its place, use a
 HUD layer registered below `minecraft:crosshair`. The block, water and fire overlays are
-`extract_block_screen_effect`'s, and the nausea swirl is not asked about.
+`extract_block_screen_effect`'s, and the nausea swirl is `nausea_distortion_pre`'s.
+
+## Fading or cancelling Nausea's spin and swirl
+
+`nausea_distortion_pre` is asked about `NauseaDistortion::Spin` (the level turning and stretching) and
+`NauseaDistortion::Overlay` (the green swirl, at Distortion Effects below 100% and with no portal overlay showing).
+Lower `strength` (0 to 1) to fade a part, or cancel the hook to leave it out. The player's options and the status effect
+stay, and a nether portal still spins the view as strongly as the portal is.
 
 ## Skipping or changing the totem animation
 

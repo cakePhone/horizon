@@ -139,6 +139,11 @@ pub(super) struct Portals {
     /// tick snapshots the boats' positions. Kept until the normal portal pass
     /// so those contacts don't advance the portal processor a tick early.
     boat_end_contacts: FxHashMap<u32, (Dim, BlockPos)>,
+    /// The projectiles whose flight met a portal this tick: its block, and the
+    /// way through it unless a mod refused. `Entity.handlePortal` runs in the
+    /// flight, so this is settled there (`may_leave_by`) and the pass that sends
+    /// the entities on goes by it.
+    met: FxHashMap<u32, (BlockPos, Option<Plan>)>,
     arrivals: Vec<Arrival>,
     /// The vehicles server players ride that went through a portal this
     /// tick, in their level, with their entry: they carry their riders
@@ -189,17 +194,26 @@ pub(super) fn is_arrow(p: &horizon_client::projectiles::Projectile) -> bool {
         horizon_client::projectiles::ProjectileKind::Arrow { .. }
     )
 }
-/// The projectiles besides arrows that a portal sends on: the thrown items
-/// and fireballs a chunk saves. A pearl then takes its owner to the level it
-/// lands in (`pearl_takes_owner`). A wind charge is not saved, so it stays.
+/// The projectiles besides arrows that a portal sends on: those a chunk saves.
+/// A pearl then takes its owner to the level it lands in (`pearl_takes_owner`).
 pub(super) fn is_portal_projectile(p: &horizon_client::projectiles::Projectile) -> bool {
-    use horizon_client::projectiles::ProjectileKind;
-    !is_arrow(p)
-        && !matches!(
-            p.kind,
-            ProjectileKind::WindCharge | ProjectileKind::BreezeWindCharge
-        )
-        && horizon_client::entity_nbt::saved_with_chunk(p)
+    !is_arrow(p) && horizon_client::entity_nbt::saved_with_chunk(p)
+}
+/// The player a flying ender pearl belongs to.
+pub(super) fn pearl_owner(p: &horizon_client::projectiles::Projectile) -> Option<[i32; 4]> {
+    let pearl = p.kind == horizon_client::projectiles::ProjectileKind::EnderPearl;
+    p.owner_uuid.filter(|_| pearl)
+}
+/// Which of a tick's portal passes: a kind takes part in the one that comes
+/// where its own tick calls `Entity.handlePortal`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PortalPass {
+    /// Before anything moves ([`Entity::portal_opens_tick`]).
+    Opening,
+    /// Before the items, mobs and other projectiles move.
+    BeforeMove,
+    /// After the projectiles moved ([`Entity::portal_after_move`]).
+    AfterMove,
 }
 /// Width and height of a projectile that goes through a portal.
 pub(super) fn projectile_box(p: &horizon_client::projectiles::Projectile) -> (f32, f32) {
@@ -642,17 +656,13 @@ impl Game<'_> {
     /// `ThrownEnderpearl.canTeleport`: out of the End into the Overworld a
     /// pearl goes only once its owner, a player on the server, saw the credits.
     fn pearl_may_leave_the_end(&self, id: u32, plan: &Plan) -> bool {
+        let pearl = self.creatures.projectiles.iter().find(|p| p.id == id);
+        self.pearl_owner_may_leave_the_end(pearl.and_then(pearl_owner), plan)
+    }
+    fn pearl_owner_may_leave_the_end(&self, owner: Option<[i32; 4]>, plan: &Plan) -> bool {
         if self.dim != Dim::End || plan.dim != Dim::Overworld {
             return true;
         }
-        let owner = self
-            .creatures
-            .projectiles
-            .iter()
-            .find(|p| {
-                p.id == id && p.kind == horizon_client::projectiles::ProjectileKind::EnderPearl
-            })
-            .and_then(|p| p.owner_uuid);
         let Some((owner, host)) = owner.zip(self.lan.as_ref()) else {
             return true;
         };
@@ -1092,15 +1102,17 @@ impl Game<'_> {
     /// at the start of their tick: an item or mob that stayed in a portal
     /// goes through (transition time 0) and waits for its dimension.
     pub(super) fn handle_entity_portals(&mut self) {
-        self.handle_portals(false, false);
+        self.handle_portals(PortalPass::BeforeMove);
     }
-    /// `Entity.handlePortal` of the boats and minecarts, which `tick_boats`
-    /// and `tick_carts` move: it runs before them, from the position they
-    /// ended the last tick at, as the start of a vehicle's own tick does.
+    /// `Entity.handlePortal` of the boats and minecarts and the other kinds
+    /// that move before the items and mobs: it runs before all of them, from
+    /// the position they ended the last tick at, as the start of their own
+    /// tick does.
     pub(super) fn handle_vehicle_portals(&mut self) {
-        self.handle_portals(true, false);
+        self.handle_portals(PortalPass::Opening);
     }
-    fn handle_portals(&mut self, vehicles: bool, after_move: bool) {
+    fn handle_portals(&mut self, pass: PortalPass) {
+        let opening = pass == PortalPass::Opening;
         if self.remote.is_some() {
             return;
         }
@@ -1119,14 +1131,14 @@ impl Game<'_> {
         // changes a chunk, the palette answer flips on the very next
         // call, and entities standing in it are found (from their end
         // position when no snapshot was taken). The snapshot semantics
-        // are kept: the vehicles' pass opens the tick by clearing last
-        // tick's, the others leave `before` as it is.
+        // are kept: the opening pass clears last tick's, the others leave
+        // `before` as it is.
         if self.portals.entities.is_empty() {
             let mut sections = std::mem::take(&mut self.portals.sections);
             let may_hold = self.level_may_hold_portal(&mut sections);
             self.portals.sections = sections;
             if !may_hold && !self.level_may_hold_travel_portal() {
-                if vehicles {
+                if opening {
                     self.portals.before.clear();
                 }
                 return;
@@ -1135,11 +1147,10 @@ impl Game<'_> {
         let mut leaving: Vec<(u32, BlockPos)> = Vec::new();
         // Positions before the entities move, and (only for an entity in a
         // portal, or cooling down from one, which has a state here) whether it
-        // can use one: asking every entity on every tick is not worth it. The
-        // vehicles' pass opens the tick and the other kinds' pass follows, so
-        // each walk takes only its own group.
+        // can use one: asking every entity on every tick is not worth it. Each
+        // pass takes only its own kinds.
         let mut before = std::mem::take(&mut self.portals.before);
-        if vehicles {
+        if opening {
             before.clear();
         }
         let mut ids: Vec<(u32, bool, i32)> = Vec::new();
@@ -1148,20 +1159,32 @@ impl Game<'_> {
         let entity_ticking = self.entity_ticking_area();
         let frozen = self.mobs_below_off_level();
         let tracked = &self.portals.entities;
-        let mut present = std::collections::HashSet::new();
+        // The crystals handle theirs in their own tick (`tick_crystals`).
+        let mut present: std::collections::HashSet<u32> =
+            self.crystals.iter().map(|crystal| crystal.id).collect();
         for_each_entity!(entity_lists_of!(self), entity => {
             let can_sweep = entity.sweeps_portals();
-            let has_portal_state = tracked.contains_key(&entity.id());
+            let state = tracked.get(&entity.id());
+            let has_portal_state = state.is_some();
             if has_portal_state {
                 present.insert(entity.id());
             }
+            let own_pass = if entity.portal_after_move() {
+                PortalPass::AfterMove
+            } else if entity.portal_opens_tick() {
+                PortalPass::Opening
+            } else {
+                PortalPass::BeforeMove
+            };
+            let again = pass == PortalPass::AfterMove
+                && entity.portal_again_after_move()
+                && state.is_some_and(|state| state.process.is_some_and(|process| process.inside));
             // Entity.processPortalCooldown still runs for entities this
             // portal pass cannot send, such as an ender pearl.
-            if entity.is_vehicle() == vehicles
-                && entity.portal_after_move() == after_move
-                && (can_sweep || has_portal_state)
-            {
-                let at = entity.position();
+            if (own_pass == pass || again) && (can_sweep || has_portal_state) {
+                // It ticks by where that tick began, however far it moved since.
+                let moved_from = entity.portal_from().filter(|_| pass == PortalPass::AfterMove);
+                let at = moved_from.unwrap_or(entity.position());
                 if frozen.contains(&entity.id()) || !entity_ticking(at.x.floor() as i32, at.z.floor() as i32) {
                     continue;
                 }
@@ -1184,7 +1207,7 @@ impl Game<'_> {
         // Only consulted per leaving id below: with nothing tracked due,
         // walking every mob for sulfur cubes that blast first would cost
         // the pass this gate exists to avoid.
-        let removed_before_portal: std::collections::HashSet<u32> = if ids.is_empty() || vehicles {
+        let removed_before_portal: std::collections::HashSet<u32> = if ids.is_empty() || opening {
             Default::default()
         } else {
             self.mobs
@@ -1491,7 +1514,62 @@ impl Game<'_> {
         // AbstractArrow, ThrowableProjectile and AbstractHurtingProjectile apply
         // block effects before calling Entity.tick, so their refreshed cooldown
         // is decremented (or their new portal handled) in this same tick.
-        self.handle_portals(false, true);
+        self.handle_portals(PortalPass::AfterMove);
+        self.portals.met.clear();
+    }
+    /// The portal through which `Entity.handlePortal`, right after projectile
+    /// `entity` flew from `from` to `to`, takes it out of the level, and the way
+    /// there: what it hit comes to nothing, unless a mod keeps it here
+    /// (`may_leave_by`). `pearl_owner` is an ender pearl's.
+    pub(super) fn portal_in_flight(
+        &self,
+        entity: &impl super::entity::Entity,
+        from: Vec3,
+        to: Vec3,
+        pearl_owner: Option<[i32; 4]>,
+        sections: &mut horizon_client::portal_sections::PortalSections,
+    ) -> Option<(BlockPos, Plan)> {
+        use horizon_client::nether_portal::portal_cooldown;
+        let (width, height) = entity.portal_size().filter(|_| entity.portal_sweeps())?;
+        if portal_cooldown(&self.portals.entities, entity.id()) > 0 {
+            return None;
+        }
+        let entry = self.swept_portal_box(from, to, entity.portal_bounds(to)?, sections)?;
+        let plan = self.entity_plan(entry, to, width, height, false);
+        (self.may_enter(plan.dim) && self.pearl_owner_may_leave_the_end(pearl_owner, &plan))
+            .then_some((entry, plan))
+    }
+    /// Whether the mods let projectile `id` go through the portal it met in its
+    /// flight ([`Self::portal_in_flight`]). They are asked here only.
+    pub(super) fn may_leave_by(&mut self, id: u32, (entry, plan): (BlockPos, Plan)) -> bool {
+        let may = self.may_travel_through(id, &plan);
+        self.portals.met.insert(id, (entry, may.then_some(plan)));
+        may
+    }
+    /// `EndCrystal.tick`'s `handlePortal`, after the blocks' effects: the
+    /// portal block that crystal `i` goes through now.
+    pub(super) fn crystal_portal(&mut self, i: usize) -> Option<BlockPos> {
+        if self.remote.is_some() {
+            return None;
+        }
+        let (id, at) = (self.crystals[i].id, self.crystals[i].position);
+        let bounds = self.crystals[i].bounds();
+        let mut sections = std::mem::take(&mut self.portals.sections);
+        let entry = self.swept_portal_box(at, at, bounds, &mut sections);
+        self.portals.sections = sections;
+        if entry.is_none() && !self.portals.entities.contains_key(&id) {
+            return None;
+        }
+        let delay = self.dimension_changing_delay(id);
+        let state = self.portals.entities.entry(id).or_default();
+        if let Some(entry) = entry {
+            state.set_inside(entry, delay);
+        }
+        let through = state.handle(true, 0, delay);
+        if state.cooldown == 0 && state.process.is_none() {
+            self.portals.entities.remove(&id);
+        }
+        through
     }
     /// The same for the vehicles server players ride, once `tick_guests` has
     /// moved them: a ridden vehicle moves with its rider, after the other
@@ -1583,13 +1661,13 @@ impl Game<'_> {
         };
         // No loaded section has a portal state in its palette (nearly always): no
         // sweep below can meet a portal block, so the walk would find nothing.
-        if !self.level_may_hold_portal(&mut portal_sections) {
+        if self.portals.met.is_empty() && !self.level_may_hold_portal(&mut portal_sections) {
             self.portals.boat_end_contacts.retain(keep_other_contacts);
             self.portals.sections = portal_sections;
             return;
         }
-        // Only the entities that tick (in entity-ticking chunks) move, so only
-        // they can have swept into a portal.
+        // Only the entities that ticked (which began in entity-ticking chunks)
+        // moved, so only they can have swept into a portal.
         let entity_ticking = self.entity_ticking_area();
         let frozen = self.mobs_below_off_level();
         // The first portal block each entity's box swept through since the
@@ -1599,7 +1677,16 @@ impl Game<'_> {
                 continue;
             }
             let (id, to) = (entity.id(), entity.position());
-            if frozen.contains(&id) || !entity_ticking(to.x.floor() as i32, to.z.floor() as i32) {
+            if let Some(&(entry, _)) = self.portals.met.get(&id) {
+                inside.push((id, entry, self.dimension_changing_delay(id)));
+                continue;
+            }
+            let began = entity
+                .portal_from()
+                .unwrap_or_else(|| self.portals.before.get(&id).copied().unwrap_or(to));
+            if frozen.contains(&id)
+                || !entity_ticking(began.x.floor() as i32, began.z.floor() as i32)
+            {
                 continue;
             }
             if !entity.portal_sweeps() || !entity.can_use_portal(self) {
@@ -1612,9 +1699,11 @@ impl Game<'_> {
             if swept_later {
                 continue;
             }
-            let from = entity
-                .portal_from()
-                .unwrap_or_else(|| self.portals.before.get(&id).copied().unwrap_or(to));
+            let from = if entity.portal_on_the_way(self) {
+                began
+            } else {
+                to
+            };
             let Some(bounds) = entity.portal_bounds(to) else {
                 continue;
             };
@@ -1738,7 +1827,7 @@ impl Game<'_> {
     }
     /// [`Self::may_hold_portal`] for the whole level: whether any loaded section has
     /// a nether or End portal state in its palette.
-    fn level_may_hold_portal(
+    pub(super) fn level_may_hold_portal(
         &self,
         sections: &mut horizon_client::portal_sections::PortalSections,
     ) -> bool {
@@ -1766,9 +1855,9 @@ impl Game<'_> {
     }
     /// Where an entity that changes level alone stands, and the width and
     /// height of its box: an item, a primed TNT, a trident, a firework, an
-    /// experience orb, or an arrow or other projectile a chunk saves
-    /// (`is_portal_projectile`). None for every other entity: a mob, a boat or
-    /// a minecart crosses as a vehicle tree with its riders.
+    /// experience orb, an End crystal, or an arrow or other projectile a chunk
+    /// saves (`is_portal_projectile`). None for every other entity: a mob, a
+    /// boat or a minecart crosses as a vehicle tree with its riders.
     pub(super) fn lone_traveller_box(&self, id: u32) -> Option<(Vec3, f32, f32)> {
         if let Some(e) = self.dropped.iter().find(|e| e.id == id) {
             let [width, height, _] = e.dims();
@@ -1790,6 +1879,10 @@ impl Game<'_> {
             let [width, height, _] = o.dims();
             return Some((o.position, width, height));
         }
+        if let Some(c) = self.crystals.iter().find(|c| c.id == id) {
+            let size = c.bounds().size();
+            return Some((c.position, size.x as f32, size.y as f32));
+        }
         let entity = self.entity(id)?;
         let target = self.native_entity_target(entity)?;
         if matches!(
@@ -1801,7 +1894,6 @@ impl Game<'_> {
                 | super::commands::Target::Cushion(_)
                 | super::commands::Target::Other(_)
                 | super::commands::Target::Fangs(_)
-                | super::commands::Target::Crystal(_)
                 | super::commands::Target::Dragon(_)
                 | super::commands::Target::Spawner(_)
                 | super::commands::Target::Cloud(_)
@@ -1901,6 +1993,7 @@ impl Game<'_> {
         } else if let Some(i) = self.orbs.iter().position(|o| o.id == id) {
             let uuid = self.uuid_for(id);
             let tag = horizon_client::entity_nbt::orb_to_nbt(&self.orbs[i], uuid);
+            let tag = super::persist::with_raw(tag, self.persist_raw(id));
             (tag, List::Orb, i)
         } else {
             let i = self
@@ -1908,22 +2001,26 @@ impl Game<'_> {
                 .projectiles
                 .iter()
                 .position(|p| p.id == id && (is_arrow(p) || is_portal_projectile(p)))?;
-            let uuid = self.uuid_for(id);
+            let (uuid, owner) = (self.uuid_for(id), self.projectile_owner_uuid(i));
             let p = &self.creatures.projectiles[i];
+            let target = match p.kind {
+                horizon_client::projectiles::ProjectileKind::ShulkerBullet { target, .. } => target,
+                _ => None,
+            };
+            let target = target.and_then(|who| self.save_who_uuid(who));
             let in_block = p
                 .arrow
                 .as_ref()
                 .and_then(|a| a.last_state)
                 .map(|s| self.state_to_nbt(s));
             let raw = self.persist_raw(id);
-            let tag =
-                horizon_client::entity_nbt::arrow_to_nbt(p, uuid, p.owner_uuid, in_block, raw)
-                    .or_else(|| {
-                        horizon_client::entity_nbt::fireball_to_nbt(p, uuid, p.owner_uuid, raw)
-                    })
-                    .or_else(|| {
-                        horizon_client::entity_nbt::throwable_to_nbt(p, uuid, p.owner_uuid, raw)
-                    })?;
+            use horizon_client::entity_nbt::{
+                arrow_to_nbt, fireball_to_nbt, spit_or_bullet_to_nbt, throwable_to_nbt,
+            };
+            let tag = arrow_to_nbt(p, uuid, owner, in_block, raw)
+                .or_else(|| fireball_to_nbt(p, uuid, owner, raw))
+                .or_else(|| throwable_to_nbt(p, uuid, owner, raw))
+                .or_else(|| spit_or_bullet_to_nbt(p, uuid, owner, target, raw))?;
             (tag, List::Projectile, i)
         };
         super::persist::write_attachments(&mut tag, id, &self.entity_attachments);
@@ -1969,11 +2066,17 @@ impl Game<'_> {
         // restoreFrom copies to the arriving entity.
         let cooldown = self.dimension_changing_delay(id);
         if let Some((at, width, height)) = self.lone_traveller_box(id) {
-            let living = self.armor_stands.iter().any(|stand| stand.id == id);
-            let plan = self.entity_plan(entry, at, width, height, living);
-            if !self.pearl_may_leave_the_end(id, &plan) || !self.may_travel_through(id, &plan) {
+            let plan = if let Some((_, settled)) = self.portals.met.remove(&id) {
+                settled
+            } else {
+                let living = self.armor_stands.iter().any(|stand| stand.id == id);
+                let plan = self.entity_plan(entry, at, width, height, living);
+                (self.pearl_may_leave_the_end(id, &plan) && self.may_travel_through(id, &plan))
+                    .then_some(plan)
+            };
+            let Some(plan) = plan else {
                 return;
-            }
+            };
             travellers = self.portal_travellers(id);
             let tnt_used_portal = self.tnts.iter().any(|t| t.id == id);
             let Some((tag, state)) = self.take_lone_traveller(id) else {
@@ -3324,6 +3427,69 @@ mod tests {
                 *heard.lock().unwrap(),
                 [(ids[0], nether(), cause()), (ids[1], nether(), cause())]
             );
+        });
+    }
+
+    /// `AbstractArrow.stepMoveAndHit` and the thrown items' ticks handle the portal before the hit,
+    /// and hit if the projectile is still there: one a mod keeps ends in the wall behind the portal,
+    /// in the same tick. The mod hears of each trip once.
+    #[test]
+    #[ignore = "daily"]
+    fn a_projectile_a_mod_keeps_from_a_portal_hits_what_is_behind_it() {
+        use horizon_client::projectiles::{Projectile, ProjectileKind};
+        with_gate(|game, spare, heard| {
+            let empty = horizon_client::chunk::Chunk::empty(0, 0);
+            game.world.chunks.insert((0, 0), Arc::new(empty));
+            for (x, name) in [(2, "minecraft:nether_portal"), (3, "minecraft:stone")] {
+                let state = game.pack.assets.registry.default_state(name).unwrap();
+                game.world.set(x, 64, 0, state).unwrap();
+            }
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            let (from, velocity) = (Vec3::new(0.5, 64.5, 0.5), Vec3::new(3.0, 0.0, 0.0));
+            for kept in [false, true] {
+                for kind in ["arrow", "snowball", "trident"] {
+                    game.next_entity += 1;
+                    let id = game.next_entity;
+                    spare.store(if kept { id } else { 0 }, Ordering::Relaxed);
+                    heard.lock().unwrap().clear();
+                    let waiting = game.portals.arrivals.len();
+                    if kind == "trident" {
+                        let mut t =
+                            super::super::trident::ThrownTrident::remote(id, from, 0.0, 0.0);
+                        t.velocity = velocity;
+                        game.tridents.push(t);
+                    } else {
+                        let kind = match kind {
+                            "arrow" => ProjectileKind::Arrow {
+                                base_damage: 2.0,
+                                critical: false,
+                                effect: None,
+                            },
+                            _ => ProjectileKind::Snowball,
+                        };
+                        let mut p = Projectile::new(kind, from, None);
+                        (p.id, p.velocity) = (id, velocity);
+                        game.creatures.projectiles.push(p);
+                    }
+                    game.tick_tridents();
+                    game.tick_projectiles_now().unwrap();
+                    game.find_entity_portals();
+                    let label = format!("{kind}, kept: {kept}");
+                    assert_eq!(heard.lock().unwrap().len(), 1, "{label}");
+                    let left = game.portals.arrivals.len() - waiting;
+                    assert_eq!(left, usize::from(!kept), "{label}");
+                    // In the wall: a snowball is gone, the others stick.
+                    let arrow = game.creatures.projectiles.iter().find(|p| p.id == id);
+                    let trident = game.tridents.iter().find(|t| t.id == id);
+                    let stuck = arrow.map(|p| p.stuck).or(trident.map(|t| t.in_ground));
+                    assert_eq!(
+                        stuck,
+                        (kept && kind != "snowball").then_some(true),
+                        "{label}"
+                    );
+                }
+            }
         });
     }
 

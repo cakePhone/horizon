@@ -887,6 +887,8 @@ pub(super) fn compile(
     on_timings: &dyn Fn(Option<PathBuf>),
     // Each mod is its own library: told which one starts, and how far through them.
     on_mod: &dyn Fn(&str, usize, usize),
+    // The registry route is one cargo build: told its units done and in all.
+    on_units: &dyn Fn(usize, usize),
 ) -> Result<(PathBuf, Vec<PathBuf>), super::Stopped> {
     let mut names = std::collections::HashSet::new();
     names.insert(dylib_name("horizon_patch").to_ascii_lowercase());
@@ -953,6 +955,7 @@ pub(super) fn compile(
                 adapter: &std::env::current_exe().map_err(|e| e.to_string())?,
                 diagnostics,
                 on_timings,
+                on_units,
                 moved: &moved,
             },
         )

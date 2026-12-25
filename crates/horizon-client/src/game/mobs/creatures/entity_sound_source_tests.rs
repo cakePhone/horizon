@@ -158,6 +158,50 @@ fn horse_armor_put_on_in_the_mount_menu_is_heard_at_the_horses_feet_on_its_sourc
     });
 }
 
+/// `Equippable.equipOnTarget` and `Mob.createEquipmentSlotContainer`: what a
+/// player puts on a mob is a guaranteed drop, and the save says so
+/// (`/data get entity` of the vanilla server: `{saddle: 2.0f}`).
+#[test]
+#[ignore = "daily"]
+fn gear_a_player_puts_on_a_mob_is_saved_as_a_guaranteed_drop() {
+    use horizon_core::nbt::Tag;
+    let guaranteed = || Tag::Float(2f32.to_bits());
+    fixture(|game| {
+        let saved = |game: &Game<'_>, index: usize| {
+            horizon_client::entity_nbt::mob_to_nbt(
+                &game.mobs[index],
+                [0, 0, 0, 1],
+                None,
+                None,
+                |_| None,
+            )
+            .get("drop_chances")
+            .cloned()
+        };
+        let strider = spawn(game, "minecraft:strider", 7);
+        assert_eq!(saved(game, strider), None);
+        game.inventory[0] = Some(ItemStack::new("minecraft:saddle", 1));
+        assert!(game.interact_mob(target(7)).unwrap());
+        assert_eq!(
+            saved(game, strider),
+            Some(Tag::compound([("saddle", guaranteed())]))
+        );
+        // The horse's menu: the saddle first, then the armour beside it.
+        let horse = spawn(game, "minecraft:horse", 8);
+        let saddle = || Some(ItemStack::new("minecraft:saddle", 1));
+        game.mount_store(horse, saddle(), Some(None), Vec::new());
+        let armor = Some(ItemStack::new("minecraft:iron_horse_armor", 1));
+        game.mount_store(horse, saddle(), Some(armor), Vec::new());
+        assert_eq!(
+            saved(game, horse),
+            Some(Tag::compound([
+                ("body", guaranteed()),
+                ("saddle", guaranteed())
+            ]))
+        );
+    });
+}
+
 /// `ArmorStandItem.useOn`: `level.playSound(null, …, ARMOR_STAND_PLACE,
 /// SoundSource.BLOCKS, 0.75, 0.8)`, not the stand's own NEUTRAL.
 #[test]

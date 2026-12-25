@@ -83,8 +83,16 @@ impl Game<'_> {
         let Some(item) = mod_api::__private::item_key_id(item) else {
             return false;
         };
-        self.item_enchantments()
-            .is_supported_item(self.items(), id, item)
+        // The owner window keeps the prepared gameplay item table, but its mod
+        // tag view has the integrated server's current item tags. An installed
+        // empty item registry is authoritative too.
+        let items = self
+            .remote
+            .as_ref()
+            .filter(|r| self.integrated.is_some() && r.has_item_tags)
+            .and_then(|r| r.tags.as_ref())
+            .unwrap_or_else(|| self.items());
+        self.item_enchantments().is_supported_item(items, id, item)
     }
 }
 

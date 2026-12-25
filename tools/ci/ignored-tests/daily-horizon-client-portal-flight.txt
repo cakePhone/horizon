@@ -1,0 +1,4 @@
+# Projectiles whose flight meets a portal: a mod that keeps one, and the last chunk that ticks. Whole games on the
+# prepared resources.
+horizon-client game::nether_portal::tests::a_projectile_a_mod_keeps_from_a_portal_hits_what_is_behind_it lib daily resources
+horizon-client game::portal_ticking_tests::a_projectile_leaves_by_a_portal_in_the_last_ticking_chunk lib daily resources

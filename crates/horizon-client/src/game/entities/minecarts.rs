@@ -1135,6 +1135,9 @@ impl Game<'_> {
                         self.dismount_cart_mob_at(rider, c);
                     }
                 }
+                for stand in self.stands_riding(c.id) {
+                    self.dismount_stand(stand, Some(c), None);
+                }
                 if c.hurt_time == 0 {
                     c.hurt_dir = -c.hurt_dir;
                     c.hurt_time = 10;

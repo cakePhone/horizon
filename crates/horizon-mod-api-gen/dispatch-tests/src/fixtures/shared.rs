@@ -137,7 +137,8 @@ mod generated {
     }
     include!(concat!(env!("OUT_DIR"), "/mod_api_generated.rs"));
     pub(super) use self::mod_api::{
-        BlockEntityTickReply, BlockFace, BlockKey, BlockState, ClickInput, LegacyRandom,
+        BlockEntityTickReply, BlockFace, BlockKey, BlockState, ClickInput, DrawnTextKind,
+        LegacyRandom,
     };
     pub use horizon_mod_api_macros::__subscriptions;
 }

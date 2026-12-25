@@ -454,3 +454,121 @@ mod extension_tests {
         }
     }
 }
+
+/// Built-in transfer capabilities arrive proxyable, matching the NeoForge default a
+/// forwarding block reads. `KINETIC` and a mod's own unmarked key stay false. A later
+/// `false` mark on a built-in contradicts the game's seed and refuses registration.
+#[cfg(test)]
+mod builtin_proxy_tests {
+    use crate::{
+        CapabilityKey, ENERGY, ENERGY_LONG, FLUIDS, Hooks, Host, ITEMS, KINETIC, ModEntry,
+        Registrar, RegistrationContext, STORAGE,
+    };
+
+    const TRANSFER: [&str; 5] = [
+        "horizon:energy",
+        "horizon:energy_long",
+        "horizon:fluids",
+        "horizon:items",
+        "horizon:storage",
+    ];
+    const UNMARKED: CapabilityKey<dyn crate::EnergyHandler> =
+        CapabilityKey::new("test:unmarked_proxy");
+
+    fn sorted_proxyable(host: &dyn Host) -> Vec<String> {
+        let mut names = crate::block_capability_proxyable_names(host);
+        names.sort();
+        names
+    }
+
+    fn assert_builtin_transfer_proxyable(host: &dyn Host) {
+        assert_eq!(sorted_proxyable(host), TRANSFER);
+        assert!(ITEMS.is_proxyable(host));
+        assert!(FLUIDS.is_proxyable(host));
+        assert!(ENERGY.is_proxyable(host));
+        assert!(ENERGY_LONG.is_proxyable(host));
+        assert!(STORAGE.is_proxyable(host));
+        assert!(!KINETIC.is_proxyable(host));
+        assert!(!UNMARKED.is_proxyable(host));
+        assert!(!crate::block_capability_proxyable(host, KINETIC.name));
+        assert!(!crate::block_capability_proxyable(host, UNMARKED.name));
+    }
+
+    #[test]
+    fn builtin_transfer_capabilities_are_proxyable_before_parts_install() {
+        crate::testing::with_mods(Vec::<ModEntry>::new().into(), || {
+            crate::testing::rebuild_parts(|| {
+                let host = crate::testing::FakeHost::new();
+                assert_builtin_transfer_proxyable(&host);
+                Ok::<(), ()>(())
+            })
+            .unwrap();
+        });
+    }
+
+    #[test]
+    fn builtin_transfer_capabilities_are_proxyable_with_no_mod_marks() {
+        crate::testing::with_mods(Vec::<ModEntry>::new().into(), || {
+            crate::__private::part_tests::install_parts_fixture(&[]).unwrap();
+            let host = crate::testing::FakeHost::new();
+            assert_builtin_transfer_proxyable(&host);
+        });
+    }
+
+    struct RepeatItemsTrue;
+    #[mod_api::__subscriptions]
+    impl Hooks for RepeatItemsTrue {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            assert!(r.block_capability_proxyable(ITEMS.name));
+            r.set_capability_proxyable(&ITEMS, true);
+            r.set_capability_proxyable(&ITEMS, true);
+            assert!(r.block_capability_proxyable(ITEMS.name));
+        }
+    }
+
+    #[test]
+    fn repeating_a_true_mark_on_a_builtin_transfer_capability_loads() {
+        let mods: crate::Mods =
+            vec![ModEntry::new("repeat_items", Box::new(RepeatItemsTrue))].into();
+        crate::testing::with_mods(mods.clone(), || {
+            crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+            let host = crate::testing::FakeHost::new();
+            assert!(ITEMS.is_proxyable(&host));
+            assert_eq!(sorted_proxyable(&host), TRANSFER);
+        });
+    }
+
+    struct ContradictItemsFalse;
+    #[mod_api::__subscriptions]
+    impl Hooks for ContradictItemsFalse {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            r.set_capability_proxyable(&ITEMS, false);
+        }
+    }
+
+    #[test]
+    fn contradicting_a_builtin_transfer_mark_refuses_registration() {
+        let mods: crate::Mods = vec![ModEntry::new(
+            "contradict_items",
+            Box::new(ContradictItemsFalse),
+        )]
+        .into();
+        crate::testing::with_mods(mods.clone(), || {
+            let errors = crate::__private::part_tests::install_parts_fixture(&mods).unwrap_err();
+            assert!(
+                errors.iter().any(|error| {
+                    error.contains("contradict_items")
+                        && error.contains("horizon:items")
+                        && error.contains("proxyable=false")
+                        && error.contains("built-in proxyable=true mark Horizon seeds")
+                        && error.contains("remove the explicit proxyable=false mark")
+                }),
+                "{errors:?}"
+            );
+            let host = crate::testing::FakeHost::new();
+            // Failed registration must not publish the attempted last value.
+            assert!(ITEMS.is_proxyable(&host));
+            assert_eq!(sorted_proxyable(&host), TRANSFER);
+        });
+    }
+}

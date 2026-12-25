@@ -26,15 +26,9 @@ const CONSUMED: &[u8] = &[0x3F, 0xC0, 0, 0, 2, 0, 0, 0];
 /// `UseCooldown`: 5 seconds in the group `test:dash`.
 const DASH: &[u8] = b"\x40\xA0\0\0\x01\x09test:dash";
 
-/// Right clicks with one `item` as the server sends it, its component patch adding `added` and
-/// taking `removed` away: whether the hand drops and comes up again (`LocalPlayer.itemUsed`, after
-/// a use that succeeded), and the slot in use after it.
-fn right_click(
-    game: &mut Game<'_>,
-    item: &str,
-    added: &[(i32, &[u8])],
-    removed: &[i32],
-) -> (bool, Option<usize>) {
+/// Puts one `item` as the server sends it into the main hand, its component patch adding `added`
+/// and taking `removed` away.
+fn hold(game: &mut Game<'_>, item: &str, added: &[(i32, &[u8])], removed: &[i32]) {
     let mut w = Writer::new();
     let counts = [added.len() as i32, removed.len() as i32];
     for value in [1, game.item_id(item)].into_iter().chain(counts) {
@@ -52,6 +46,17 @@ fn right_click(
     assert_eq!(r.remaining(), 0);
     game.handle_packet(C::SetPlayerInventory(SetPlayerInventory { slot: 0, item }))
         .unwrap();
+}
+
+/// Right clicks with that item: whether the hand drops and comes up again
+/// (`LocalPlayer.itemUsed`, after a use that succeeded), and the slot in use after it.
+fn right_click(
+    game: &mut Game<'_>,
+    item: &str,
+    added: &[(i32, &[u8])],
+    removed: &[i32],
+) -> (bool, Option<usize>) {
+    hold(game, item, added, removed);
     game.using = None;
     game.heights.main = 1.0;
     if !game.remote_use_block(Hand::Main) {
@@ -170,5 +175,84 @@ fn a_right_click_follows_the_parts_the_server_gave_the_item() {
             .unwrap();
         assert_eq!(game.using, None);
         assert_eq!(game.remote.as_ref().unwrap().health, (20.0, 14, 1.0));
+    });
+}
+
+/// `SwingAnimationType`'s ids.
+const NONE: u8 = 0;
+const WHACK: u8 = 1;
+const STAB: u8 = 2;
+
+/// The type and duration of the swing that `click` starts.
+fn swing(game: &mut Game<'_>, click: impl FnOnce(&mut Game<'_>)) -> (u8, i32) {
+    game.swing = Default::default();
+    click(game);
+    let animation = game.swing.current.expect("a swing").animation;
+    (animation.kind, animation.duration)
+}
+
+/// `Minecraft.startAttack` swings with `ItemStack.getAttackAnimation`: what the server gave the
+/// stack, else its item's.
+#[test]
+#[ignore = "daily"]
+fn a_left_click_swings_the_way_the_server_gave_the_item() {
+    with_game(|game| {
+        let _connection = connect_menu_test(game);
+        spawn_menu_test(game);
+        game.selected = 0;
+        let at = horizon_core::geometry::Vec3::new(0.5, 64.0, 3.5);
+        game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+        let mut swings = |item: &str, added: &[(i32, &[u8])], removed: &[i32]| {
+            hold(game, item, added, removed);
+            game.clicks.miss_time = 0;
+            game.hand_strength.ticker = 100;
+            swing(game, |game| {
+                game.remote_start_attack();
+            })
+        };
+        let own = component::ATTACK_ANIMATION;
+        let (stick, spear) = ("minecraft:stick", "minecraft:iron_spear");
+        assert_eq!(swings(stick, &[], &[]), (WHACK, 6));
+        assert_eq!(swings(stick, &[(own, &[NONE, 6])], &[]), (NONE, 6));
+        assert_eq!(swings(stick, &[(own, &[STAB, 17])], &[]), (STAB, 17));
+        assert_eq!(swings(spear, &[], &[]), (STAB, 19));
+        assert_eq!(swings(spear, &[(own, &[WHACK, 4])], &[]), (WHACK, 4));
+        assert_eq!(swings(spear, &[], &[own]), (WHACK, 6));
+    });
+}
+
+/// `Minecraft.startUseItem` swings with `ItemStack.getInteractAnimation`, in a world of the
+/// player's own and on a server; no other swing takes it.
+#[test]
+#[ignore = "daily"]
+fn a_right_click_swings_the_way_the_stack_says() {
+    with_game(|game| {
+        game.selected = 0;
+        let at = horizon_core::geometry::Vec3::new(0.5, 64.0, 3.5);
+        game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+        let snowball = "minecraft:snowball";
+        let mut stack = ItemStack::new(snowball, 1);
+        let stab = serde_json::json!({"type": "stab", "duration": 17});
+        let stab = horizon_core::json_nbt::json_to_tag(&stab).unwrap();
+        stack
+            .data_mut()
+            .set_other("minecraft:interact_animation", Some(stab));
+        game.inventory[0] = Some(stack);
+        let click = |game: &mut Game<'_>| {
+            game.use_item().unwrap();
+        };
+        assert_eq!(swing(game, click), (STAB, 17));
+        assert_eq!(swing(game, |game| game.swing_arm()), (WHACK, 6));
+
+        let _connection = connect_menu_test(game);
+        spawn_menu_test(game);
+        game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+        let click = |game: &mut Game<'_>| game.remote_use(mod_api::InteractionAttempt::Press);
+        hold(game, snowball, &[], &[]);
+        assert_eq!(swing(game, click), (WHACK, 6));
+        let own = component::INTERACT_ANIMATION;
+        hold(game, snowball, &[(own, &[STAB, 17])], &[]);
+        assert_eq!(swing(game, click), (STAB, 17));
+        assert_eq!(swing(game, |game| game.swing_arm()), (WHACK, 6));
     });
 }

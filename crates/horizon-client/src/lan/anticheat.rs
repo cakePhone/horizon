@@ -113,7 +113,7 @@ fn client_context(guest: &Guest) -> String {
     }
     let version = guest
         .sender
-        .older_client
+        .client_release()
         .unwrap_or(horizon_protocol::adapter::ServerVersion::Current);
     format!(
         "brand={} version={} build={}",

@@ -58,7 +58,8 @@ def build(package, dest):
     programs = []
     for line in built.stdout.splitlines():
         message = json.loads(line) if line.startswith("{") else {}
-        if message.get("executable") and message["target"]["name"] == package.replace("-", "_"):
+        if (message.get("reason") == "compiler-artifact" and message.get("executable")
+                and message.get("profile", {}).get("test")):
             programs.append(message["executable"])
     if len(programs) != 1:
         print(f"::error::expected one test program of {package}, found {len(programs)}")
