@@ -63,18 +63,6 @@ CREATE TABLE IF NOT EXISTS perf_daily (
     buckets TEXT NOT NULL, p50_sum REAL NOT NULL, p99_sum REAL NOT NULL,
     PRIMARY KEY (day, version, os, gpu_vendor, render_distance)
 ) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS perf_breakdown_daily (
-    day INTEGER NOT NULL, dim INTEGER NOT NULL, class TEXT NOT NULL,
-    sessions INTEGER NOT NULL, seconds INTEGER NOT NULL,
-    p50_sum REAL NOT NULL, p99_sum REAL NOT NULL, installs BLOB NOT NULL,
-    PRIMARY KEY (day, dim, class)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS perf_slow_frames_daily (
-    day INTEGER NOT NULL, version TEXT NOT NULL, span TEXT NOT NULL,
-    frames INTEGER NOT NULL, sessions INTEGER NOT NULL,
-    frame_max_ms REAL NOT NULL, span_max_ms REAL NOT NULL, installs BLOB NOT NULL,
-    PRIMARY KEY (day, version, span)
-) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dirty (day INTEGER PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS install_secrets (
     install BLOB PRIMARY KEY, hash BLOB NOT NULL
@@ -218,9 +206,46 @@ fn unpack_installs_into(mut bytes: &[u8], out: &mut HashSet<Vec<u8>>) {
     }
 }
 
-fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
-    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
-        .exists([name])
+/// The migration marker and tables for the daily breakdown/slow-frame summaries. Created and
+/// seeded in one transaction so an interrupted open cannot leave the tables present without
+/// queuing the historical days.
+const DAILY_BREAKDOWN_MIGRATION: &str = "perf_breakdown_daily_v1";
+
+fn migrate_daily_breakdowns(db: &mut Connection) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            name TEXT PRIMARY KEY
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS perf_breakdown_daily (
+            day INTEGER NOT NULL, dim INTEGER NOT NULL, class TEXT NOT NULL,
+            sessions INTEGER NOT NULL, seconds INTEGER NOT NULL,
+            p50_sum REAL NOT NULL, p99_sum REAL NOT NULL, installs BLOB NOT NULL,
+            PRIMARY KEY (day, dim, class)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS perf_slow_frames_daily (
+            day INTEGER NOT NULL, version TEXT NOT NULL, span TEXT NOT NULL,
+            frames INTEGER NOT NULL, sessions INTEGER NOT NULL,
+            frame_max_ms REAL NOT NULL, span_max_ms REAL NOT NULL, installs BLOB NOT NULL,
+            PRIMARY KEY (day, version, span)
+        ) WITHOUT ROWID;",
+    )?;
+    let applied: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = ?1)",
+        [DAILY_BREAKDOWN_MIGRATION],
+        |r| r.get(0),
+    )?;
+    if !applied {
+        tx.execute(
+            "INSERT OR IGNORE INTO dirty (day) SELECT DISTINCT day FROM perf",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO schema_migrations (name) VALUES (?1)",
+            [DAILY_BREAKDOWN_MIGRATION],
+        )?;
+    }
+    tx.commit()
 }
 
 pub struct Store {
@@ -230,21 +255,12 @@ pub struct Store {
 impl Store {
     pub fn open(path: &str) -> rusqlite::Result<Self> {
         let mut db = Connection::open(path)?;
-        // Existing databases gain the daily breakdown tables on this open; mark their raw
-        // days dirty once so the next rebuild fills them.
-        let had_breakdown_daily = table_exists(&db, "perf_breakdown_daily")?
-            && table_exists(&db, "perf_slow_frames_daily")?;
         db.execute_batch(SCHEMA)?;
         db.execute_batch(crate::hub::SCHEMA)?;
         db.execute_batch(crate::intake::SCHEMA)?;
         db.execute_batch(crate::history::SCHEMA)?;
         migrate(&mut db)?;
-        if !had_breakdown_daily {
-            db.execute(
-                "INSERT OR IGNORE INTO dirty (day) SELECT DISTINCT day FROM perf",
-                [],
-            )?;
-        }
+        migrate_daily_breakdowns(&mut db)?;
         Ok(Self { db })
     }
 
@@ -1531,6 +1547,110 @@ mod tests {
                 })
                 .unwrap();
             assert!(daily > 0);
+        }
+        remove_db(&path);
+    }
+
+    /// A previous interrupted open left the new tables but neither the migration marker nor the
+    /// dirty days. The next open must still queue the historical days, once.
+    #[test]
+    fn daily_breakdown_migration_recovers_after_tables_were_left_without_the_marker() {
+        let base = 20_770;
+        let path = scratch_db("migrate-daily-partial");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE systems (
+                    id INTEGER PRIMARY KEY,
+                    os TEXT NOT NULL, os_version TEXT NOT NULL, arch TEXT NOT NULL, cpu TEXT NOT NULL,
+                    threads INTEGER NOT NULL, ram_gb INTEGER NOT NULL,
+                    gpu TEXT NOT NULL, driver TEXT NOT NULL, backend TEXT NOT NULL, extra TEXT NOT NULL DEFAULT '{}',
+                    UNIQUE (os, os_version, arch, cpu, threads, ram_gb, gpu, driver, backend, extra)
+                );
+                CREATE TABLE perf (
+                    install BLOB NOT NULL, day INTEGER NOT NULL, version TEXT NOT NULL, system INTEGER NOT NULL,
+                    render_distance INTEGER NOT NULL, simulation_distance INTEGER NOT NULL, max_fps INTEGER NOT NULL,
+                    vsync INTEGER NOT NULL, fullscreen INTEGER NOT NULL, graphics TEXT NOT NULL,
+                    seconds INTEGER NOT NULL, frames BLOB NOT NULL, ticks BLOB,
+                    peak_ram_mb INTEGER NOT NULL, to_title_ms INTEGER, to_world_ms INTEGER, slow_frames TEXT
+                );
+                CREATE TABLE perf_breakdown_daily (
+                    day INTEGER NOT NULL, dim INTEGER NOT NULL, class TEXT NOT NULL,
+                    sessions INTEGER NOT NULL, seconds INTEGER NOT NULL,
+                    p50_sum REAL NOT NULL, p99_sum REAL NOT NULL, installs BLOB NOT NULL,
+                    PRIMARY KEY (day, dim, class)
+                ) WITHOUT ROWID;
+                CREATE TABLE perf_slow_frames_daily (
+                    day INTEGER NOT NULL, version TEXT NOT NULL, span TEXT NOT NULL,
+                    frames INTEGER NOT NULL, sessions INTEGER NOT NULL,
+                    frame_max_ms REAL NOT NULL, span_max_ms REAL NOT NULL, installs BLOB NOT NULL,
+                    PRIMARY KEY (day, version, span)
+                ) WITHOUT ROWID;",
+            )
+            .unwrap();
+            let system = test_system(0);
+            let extra = serde_json::to_string(&Extra::of(&system)).unwrap();
+            db.execute(
+                "INSERT INTO systems (id, os, os_version, arch, cpu, threads, ram_gb, gpu, driver, backend, extra)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    system.os,
+                    system.os_version,
+                    system.arch,
+                    system.cpu,
+                    system.threads,
+                    system.ram_gb,
+                    system.gpu,
+                    system.driver,
+                    system.backend,
+                    extra,
+                ],
+            )
+            .unwrap();
+            for n in 0..3u32 {
+                let summary = Summary {
+                    count: 100,
+                    p50_ms: 9.0 + n as f32,
+                    p95_ms: 15.0,
+                    p99_ms: 21.0,
+                    max_ms: 30.0,
+                    buckets: vec![1; BUCKETS],
+                };
+                db.execute(
+                    "INSERT INTO perf (install, day, version, system, render_distance,
+                     simulation_distance, max_fps, vsync, fullscreen, graphics, seconds, frames, ticks,
+                     peak_ram_mb, to_title_ms, to_world_ms, slow_frames)
+                     VALUES (?1, ?2, 'v2026.10.15', 1, 12, 0, 0, 0, 0, 'fancy', 360, ?3, NULL, 0,
+                             NULL, NULL, NULL)",
+                    params![install_key(&install_id(n)).unwrap(), base, pack(&summary)],
+                )
+                .unwrap();
+            }
+        }
+        let path_str = path.to_str().unwrap();
+        {
+            let mut store = Store::open(path_str).unwrap();
+            let dirty: i64 = store
+                .db
+                .query_row("SELECT count(*) FROM dirty WHERE day = ?1", [base], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(
+                dirty, 1,
+                "the interrupted migration is queued on the next open"
+            );
+            let totals = store.aggregate(base, base, 1).unwrap();
+            assert_eq!(totals["breakdowns"]["ram"][0]["installs"], 3);
+            check_matches_raw(&mut store, base, base, 1, "recovered migration");
+        }
+        {
+            let store = Store::open(path_str).unwrap();
+            let dirty: i64 = store
+                .db
+                .query_row("SELECT count(*) FROM dirty", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(dirty, 0, "the recovered migration is marked complete");
         }
         remove_db(&path);
     }
