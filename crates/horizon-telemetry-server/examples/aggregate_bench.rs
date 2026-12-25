@@ -10,12 +10,13 @@
 //!
 //! ```sh
 //! cargo run --release --manifest-path crates/horizon-telemetry-server/Cargo.toml \
-//!   --example aggregate_bench -- target/aggregate_bench.sqlite3
+//!   --example aggregate_bench -- target/aggregate_bench.sqlite3 --overwrite
 //! ```
 //!
 //! Optional arguments after the path: `sessions` (20 000), `installs` (500), `days` (30), `k` (5),
-//! iterations (30). The fixture spans 30 days from day 20 750, 12 machines and 3 versions, with
-//! slow frames; it is deterministic and has no randomness or clock input.
+//! iterations (30). Existing database files are refused unless `--overwrite` is passed. The
+//! fixture spans 30 days from day 20 750, 12 machines and 3 versions, with slow frames; it is
+//! deterministic and has no randomness or clock input.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -422,13 +423,24 @@ fn raw_slow_frames(conn: &Connection, from: u32, to: u32, k: u64) -> rusqlite::R
 
 fn usage() -> ! {
     eprintln!(
-        "usage: aggregate_bench <db-path> [sessions=20000] [installs=500] [days=30] [k=5] [iterations=30]"
+        "usage: aggregate_bench <db-path> [sessions=20000] [installs=500] [days=30] [k=5] [iterations=30] [--overwrite]"
     );
     std::process::exit(2);
 }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
+    let mut overwrite = false;
+    let args: Vec<String> = env::args()
+        .skip(1)
+        .filter(|arg| {
+            if arg == "--overwrite" {
+                overwrite = true;
+                false
+            } else {
+                true
+            }
+        })
+        .collect();
     if args.is_empty() || args.len() > 6 {
         usage();
     }
@@ -444,12 +456,21 @@ fn main() {
     let iterations = parse(5, 30);
     assert!(installs > 0 && days > 0 && iterations > 0, "nonzero sizes");
 
+    let suffixes = ["", "-wal", "-shm"];
+    if !overwrite
+        && suffixes
+            .iter()
+            .any(|suffix| std::path::Path::new(&format!("{path}{suffix}")).exists())
+    {
+        eprintln!("refusing to overwrite existing database {path}; pass --overwrite to replace it");
+        std::process::exit(2);
+    }
     if let Some(parent) = std::path::Path::new(path).parent()
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent).expect("create db directory");
     }
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in suffixes {
         let _ = fs::remove_file(format!("{path}{suffix}"));
     }
     let mut store = Store::open(path).expect("open store");

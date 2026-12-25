@@ -214,12 +214,13 @@ const DAILY_BREAKDOWN_MIGRATION: &str = "perf_breakdown_daily_v1";
 
 fn migrate_daily_breakdowns(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
-    // Checked before CREATE ... IF NOT EXISTS: a marker with a table or trigger missing means a
-    // partial rollback, manual cleanup, or an upgrade from the pre-trigger build, so the
-    // retained days must be seeded again.
+    // Checked before CREATE ... IF NOT EXISTS: a marker with a table, trigger, or the dirty table
+    // missing means a partial rollback, manual cleanup, or an upgrade from the pre-trigger
+    // build, so the retained days must be seeded again.
     let ready_before: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'perf_breakdown_daily')
             AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'perf_slow_frames_daily')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'perf_summary_dirty')
             AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'perf_summary_insert')
             AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'perf_summary_delete')",
         [],
@@ -2008,6 +2009,93 @@ mod tests {
             .unwrap();
         assert!(slow_rows > 0, "the dropped table is rebuilt");
         remove_db(&path);
+    }
+
+    /// A rollback that leaves the summary tables, triggers and marker but loses only
+    /// `perf_summary_dirty` must still seed every retained day again: the old build's changes
+    /// cannot be tracked in a table it recreated empty.
+    #[test]
+    fn partial_rollback_missing_summary_dirty_table_reseeds_retained_days() {
+        let base = 20_810;
+        let path = scratch_db("partial-rollback-dirty");
+        {
+            let mut store = Store::open(path.to_str().unwrap()).unwrap();
+            insert_dataset(&mut store, base);
+            store.rebuild_dirty().unwrap();
+            let key99 = install_key(&install_id(99)).unwrap();
+            let slow = serde_json::to_string(&vec![SlowFrames {
+                span: "tick".into(),
+                frames: 7,
+                frame_max_ms: 450.0,
+                span_max_ms: 280.0,
+            }])
+            .unwrap();
+            store
+                .db
+                .execute(
+                    "INSERT INTO perf (install, day, version, system, render_distance,
+                     simulation_distance, max_fps, vsync, fullscreen, graphics, seconds, frames,
+                     ticks, peak_ram_mb, to_title_ms, to_world_ms, slow_frames)
+                     SELECT ?1, ?2, version, system, render_distance, simulation_distance, max_fps,
+                            vsync, fullscreen, graphics, seconds, frames, ticks, peak_ram_mb,
+                            to_title_ms, to_world_ms, ?3
+                     FROM perf WHERE day = ?4 LIMIT 1",
+                    params![key99, base + 1, slow, base],
+                )
+                .unwrap();
+            // The old build consumed the shared marker, then only the dirty table was lost.
+            store
+                .db
+                .execute("DELETE FROM perf_summary_dirty", [])
+                .unwrap();
+            store
+                .db
+                .execute_batch("DROP TABLE perf_summary_dirty;")
+                .unwrap();
+        }
+        let mut store = Store::open(path.to_str().unwrap()).unwrap();
+        let dirty: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM dirty", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dirty, 4, "all retained days are queued once");
+        check_matches_raw(
+            &mut store,
+            base,
+            base + 3,
+            1,
+            "after missing dirty table rollback",
+        );
+        remove_db(&path);
+    }
+
+    /// The documented manual rollback drops both `perf` triggers before their summary tables,
+    /// so an older build's raw deletes keep working after the rollback.
+    #[test]
+    fn documented_rollback_drops_triggers_before_summary_tables() {
+        let base = 20_815;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        store.rebuild_dirty().unwrap();
+        store
+            .db
+            .execute_batch(
+                "DROP TRIGGER perf_summary_insert;
+                 DROP TRIGGER perf_summary_delete;
+                 DROP TABLE perf_breakdown_daily;
+                 DROP TABLE perf_slow_frames_daily;
+                 DROP TABLE perf_summary_dirty;
+                 DELETE FROM schema_migrations WHERE name = 'perf_breakdown_daily_v1';",
+            )
+            .unwrap();
+        let removed = store
+            .db
+            .execute("DELETE FROM perf WHERE day = ?1", [base])
+            .unwrap();
+        assert!(
+            removed > 0,
+            "an older build can still delete raw rows after rollback"
+        );
     }
 
     /// Raw writes, deletes and expiry from a build that predates these tables are reconciled by
