@@ -934,3 +934,5 @@ horizon_client::game::raids::Game<'_>::save_raid_omen_position  #28288
 horizon_client::game::raids::Raiding::omen_loaded  #28288
 horizon_client::game::raids::Raiding::omen_position  #28288
 horizon_client::game::levels::Game<'_>::clear_failed_entity_reads  #28454
+# Formatted wrapping now slices the span cursor directly; the old per-line split helper is gone.
+horizon_client_render::font::split_at  #28648
