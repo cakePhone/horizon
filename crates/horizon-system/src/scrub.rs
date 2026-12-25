@@ -202,26 +202,28 @@ struct Occurrence {
 
 /// The longest-first order and matchers for a scrubber's terms. Built once and cached.
 struct Prepared {
-    /// Only set when the rare exact-sequential fallback is required.
-    fallback_order: Option<Vec<u32>>,
+    /// Every term in longest-first, stable insertion order.
+    order: Vec<u32>,
+    /// True when the rare exact-sequential fallback is required.
+    sequential: bool,
     long: Option<Automaton>,
     short1: Vec<bool>,
     short2: Vec<bool>,
-    /// Short terms to run sequentially in sorted order when some are not pure ASCII word bytes.
-    short_order: Option<Vec<u32>>,
+    /// Short terms in longest-first, stable insertion order.
+    short_indices: Vec<u32>,
 }
 
 impl fmt::Debug for Prepared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Prepared")
-            .field("fallback", &self.fallback_order.is_some())
+            .field("fallback", &self.sequential)
             .field(
                 "long_patterns",
                 &self.long.as_ref().map_or(0, |a| a.pat_chars.len()),
             )
             .field("short1", &self.short1.len())
             .field("short2", &self.short2.len())
-            .field("short_order", &self.short_order.as_ref().map(Vec::len))
+            .field("short_indices", &self.short_indices.len())
             .finish()
     }
 }
@@ -244,11 +246,12 @@ impl Prepared {
         });
         if fallback {
             return Self {
-                fallback_order: Some(order),
+                order,
+                sequential: true,
                 long: None,
                 short1: Vec::new(),
                 short2: Vec::new(),
-                short_order: None,
+                short_indices: Vec::new(),
             };
         }
 
@@ -267,11 +270,12 @@ impl Prepared {
         let long = builder.has_patterns().then(|| builder.build());
         if !short_pure {
             return Self {
-                fallback_order: None,
+                order,
+                sequential: false,
                 long,
                 short1: Vec::new(),
                 short2: Vec::new(),
-                short_order: Some(short_indices),
+                short_indices,
             };
         }
         let mut short1 = Vec::new();
@@ -293,48 +297,46 @@ impl Prepared {
             }
         }
         Self {
-            fallback_order: None,
+            order,
+            sequential: false,
             long,
             short1,
             short2,
-            short_order: None,
+            short_indices,
         }
     }
 
     fn scrub_terms(&self, text: &str, terms: &[String]) -> Option<String> {
-        if let Some(order) = &self.fallback_order {
-            let mut out = Cow::Borrowed(text);
-            for &index in order {
-                let term = &terms[index as usize];
-                if term.trim().len() >= 3 {
-                    out = apply(out, |s| replace_any_case(s, term, PRIVATE));
-                } else {
-                    out = apply(out, |s| replace_word(s, term, PRIVATE));
-                }
-            }
-            return match out {
-                Cow::Owned(out) => Some(out),
-                Cow::Borrowed(_) => None,
-            };
+        if self.sequential {
+            return scrub_in_order(text, terms, &self.order);
         }
 
-        let long_out = self.long.as_ref().and_then(|a| scrub_long(text, a));
-        if let Some(order) = &self.short_order {
-            let mut out = match long_out {
-                Some(out) => Cow::Owned(out),
-                None => Cow::Borrowed(text),
-            };
-            for &index in order {
-                let term = &terms[index as usize];
-                out = apply(out, |s| replace_word(s, term, PRIVATE));
-            }
-            return match out {
-                Cow::Owned(out) => Some(out),
-                Cow::Borrowed(_) => None,
-            };
-        }
-        if !self.short1.is_empty() || !self.short2.is_empty() {
+        let long_out = match self.long.as_ref() {
+            Some(automaton) => match scrub_long(text, automaton) {
+                Ok(out) => out,
+                Err(LongOverflow) => return scrub_in_order(text, terms, &self.order),
+            },
+            None => None,
+        };
+        if !self.short_indices.is_empty() {
             let source = long_out.as_deref().unwrap_or(text);
+            let fast = !self.short1.is_empty() || !self.short2.is_empty();
+            // The byte scanner only sees ASCII word bytes; non-ASCII input can still fold to a
+            // short term (`K` -> `k`), so use the per-character matcher there.
+            if !fast || !source.is_ascii() {
+                let mut out = match long_out {
+                    Some(out) => Cow::Owned(out),
+                    None => Cow::Borrowed(text),
+                };
+                for &index in &self.short_indices {
+                    let term = &terms[index as usize];
+                    out = apply(out, |s| replace_word(s, term, PRIVATE));
+                }
+                return match out {
+                    Cow::Owned(out) => Some(out),
+                    Cow::Borrowed(_) => None,
+                };
+            }
             if let Some(short) = scrub_short(source, &self.short1, &self.short2) {
                 return Some(short);
             }
@@ -343,18 +345,45 @@ impl Prepared {
     }
 }
 
+/// Applies terms in longest-first, stable insertion order, each pass seeing the previous
+/// output. Used for the rare fallback cases and when a dense match set exceeds the bound.
+fn scrub_in_order(text: &str, terms: &[String], order: &[u32]) -> Option<String> {
+    let mut out = Cow::Borrowed(text);
+    for &index in order {
+        let term = &terms[index as usize];
+        if term.trim().len() >= 3 {
+            out = apply(out, |s| replace_any_case(s, term, PRIVATE));
+        } else {
+            out = apply(out, |s| replace_word(s, term, PRIVATE));
+        }
+    }
+    match out {
+        Cow::Owned(out) => Some(out),
+        Cow::Borrowed(_) => None,
+    }
+}
+
+/// Pending occurrences are bounded so a dense match set falls back to the sequential pass instead
+/// of growing without limit and sorting millions of overlapping matches.
+const MAX_OCCURRENCES: usize = 65_536;
+
+/// More occurrences than [`MAX_OCCURRENCES`] were found; the caller should use the sequential pass.
+struct LongOverflow;
+
 /// Replaces all longer (anywhere-matching) terms in one pass, preserving the sequential
 /// longest-first result: matches are selected by term priority, then left to right.
-fn scrub_long(text: &str, automaton: &Automaton) -> Option<String> {
-    let mut occurrences = automaton.occurrences(text);
+fn scrub_long(text: &str, automaton: &Automaton) -> Result<Option<String>, LongOverflow> {
+    let Some(mut occurrences) = automaton.occurrences(text, MAX_OCCURRENCES) else {
+        return Err(LongOverflow);
+    };
     if occurrences.is_empty() {
-        return None;
+        return Ok(None);
     }
     let labels = label_intervals(text);
     if !labels.is_empty() {
         occurrences.retain(|o| !overlaps_labels(&labels, o.start, o.end));
         if occurrences.is_empty() {
-            return None;
+            return Ok(None);
         }
     }
     occurrences.sort_unstable_by_key(|o| (o.priority, o.start));
@@ -365,7 +394,7 @@ fn scrub_long(text: &str, automaton: &Automaton) -> Option<String> {
         }
     }
     if selected.is_empty() {
-        return None;
+        return Ok(None);
     }
     let mut removed = 0usize;
     for (&start, &end) in &selected {
@@ -379,7 +408,7 @@ fn scrub_long(text: &str, automaton: &Automaton) -> Option<String> {
         copied = end;
     }
     out.push_str(&text[copied..]);
-    Some(out)
+    Ok(Some(out))
 }
 
 /// Replaces all 1-2 character pure-word terms in one pass over the word tokens of `text`.
@@ -805,7 +834,8 @@ impl Automaton {
         end: usize,
         start_of: impl Fn(u32) -> usize,
         out: &mut Vec<Occurrence>,
-    ) {
+        limit: usize,
+    ) -> bool {
         let mut terminal = if self.term_head[state as usize] != NO_PATTERN {
             state
         } else {
@@ -814,6 +844,9 @@ impl Automaton {
         while terminal != 0 {
             let mut pattern = self.term_head[terminal as usize];
             while pattern != NO_PATTERN {
+                if out.len() >= limit {
+                    return false;
+                }
                 let length = self.pat_chars[pattern as usize];
                 out.push(Occurrence {
                     priority: pattern,
@@ -824,21 +857,29 @@ impl Automaton {
             }
             terminal = self.out_link[terminal as usize];
         }
+        true
     }
 
-    fn occurrences(&self, text: &str) -> Vec<Occurrence> {
+    fn occurrences(&self, text: &str, limit: usize) -> Option<Vec<Occurrence>> {
         let mut occurrences = Vec::new();
         if self.pat_chars.is_empty() {
-            return occurrences;
+            return Some(occurrences);
         }
         if text.is_ascii() {
             let mut state = 0u32;
             for (index, &byte) in text.as_bytes().iter().enumerate() {
                 let key = byte.to_ascii_lowercase() as u32;
                 state = self.step(state, key);
-                if self.has_output(state) {
-                    let end = index + 1;
-                    self.push_outputs(state, end, |length| end - length as usize, &mut occurrences);
+                if self.has_output(state)
+                    && !self.push_outputs(
+                        state,
+                        index + 1,
+                        |length| index + 1 - length as usize,
+                        &mut occurrences,
+                        limit,
+                    )
+                {
+                    return None;
                 }
             }
         } else {
@@ -851,21 +892,23 @@ impl Automaton {
                     Some(key) => self.step(state, key),
                     None => 0,
                 };
-                if self.has_output(state) {
-                    let end = byte_index + ch.len_utf8();
-                    self.push_outputs(
+                if self.has_output(state)
+                    && !self.push_outputs(
                         state,
-                        end,
+                        byte_index + ch.len_utf8(),
                         |length| {
                             let start_char = char_index + 1 - length as usize;
                             ring[start_char % capacity]
                         },
                         &mut occurrences,
-                    );
+                        limit,
+                    )
+                {
+                    return None;
                 }
             }
         }
-        occurrences
+        Some(occurrences)
     }
 }
 
@@ -1377,6 +1420,27 @@ mod tests {
             s.scrub("kelvin KELVIN \u{130} i\u{307} İ"),
             "<private> <private> \u{130} <private> \u{130}"
         );
+    }
+
+    #[test]
+    fn short_terms_keep_unicode_folding_on_non_ascii_input() {
+        assert_eq!(
+            Scrubber::bare().term("K").scrub("K \u{212A} k"),
+            "<private> <private> <private>"
+        );
+        assert_eq!(
+            Scrubber::bare()
+                .term("ok")
+                .scrub("OK o\u{212A} O\u{212A} ok"),
+            "<private> <private> <private> <private>"
+        );
+    }
+
+    #[test]
+    fn dense_overlapping_terms_fall_back_without_losing_matches() {
+        let s = Scrubber::bare().term("aaaa").term("aaa");
+        let text = "a".repeat(65_536);
+        assert_eq!(s.scrub(&text), "<private>".repeat(16_384));
     }
 
     #[test]
