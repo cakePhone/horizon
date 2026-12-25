@@ -59,8 +59,9 @@ Frame rates are whole numbers, milliseconds have one decimal under 10, megabytes
 - `reports`: crash and bug reports and benchmarks, their data compressed with zstd.
 - `install_secrets`: per install, the SHA-256 of its delete secret (never the secret), from the `delete_hash` its batches carry; the first hash registered sticks. An install with rows but no registered hash cannot be deleted remotely until a batch registers one, and its rows expire as usual meanwhile — but that first registration is unauthenticated, so anyone who knows such an install's ID can register a hash of their choosing and then delete its rows, or block the owner by registering first; once the owner's own batch registers a hash, deleting the install removes all its rows.
 - `perf_daily`: the totals per day, rebuilt from `perf` when a day changes (new sessions, a deletion).
+- `perf_breakdown_daily`, `perf_slow_frames_daily`: the hardware-class and slow-frame totals per day, with that day's distinct installs, rebuilt with `perf_daily` and dropped with the raw rows when they expire.
 
-Measured: **about 190 bytes per play session** on disk, indexes included (`tests/server.rs`, 10 000 sessions). 1 000 players playing twice a day for 180 days is about 70 MB.
+Measured: **about 200 bytes per play session** on disk, indexes included (`tests/server.rs`, 10 000 sessions). 1 000 players playing twice a day for 180 days is about 70 MB.
 
 The live count's history (`src/history.rs`) is three small tables of totals, never sessions: `live_minute` (one row a minute, kept `LIVE_MINUTE_DAYS`, 7), `live_hour` (sum, sample count, peak and its minute, kept `LIVE_HOUR_DAYS`, 90) and `live_day` (the same per UTC day, kept for good). The server writes one sample a minute, starting a whole window (2 minutes) after it starts so a restart doesn't record a dip. About 1 MB a year. The `official_` tables hold the official server's player count the same way, from a server-list status ping every minute (`HORIZON_TELEMETRY_OFFICIAL_SERVER`, default `horizon_telemetry::server_status::OFFICIAL_STATUS_ADDRESS`, the SRV target of the official address since this server doesn't look SRV up; `off` for none); a minute it didn't answer has no row.
 
@@ -70,7 +71,7 @@ The day stored is the day the server received an item. The sender's IP address i
 
 The hub keeps votes as an item ID and the browser's random ID, and bug reports as their text, for `HORIZON_TELEMETRY_HUB_KEEP_DAYS` (90). Its rate limits key their buckets by a hash of the address with a key drawn at each start, in memory.
 
-Raw rows are deleted after `HORIZON_TELEMETRY_RETENTION_DAYS` (180). The daily totals stay; they hold no install ID.
+Raw rows are deleted after `HORIZON_TELEMETRY_RETENTION_DAYS` (180). The `perf_daily` totals stay; they hold no install ID. The breakdown and slow-frame daily tables go with the raw rows.
 
 ## Settings
 

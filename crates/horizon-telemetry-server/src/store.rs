@@ -12,6 +12,10 @@
 //! - `perf_daily`: the anonymous totals per day, version, OS, GPU vendor and render distance
 //!   that `/v1/aggregate` reads. Rebuilt from `perf` when a day changes (new sessions, a
 //!   deletion), and kept after the raw rows expire.
+//! - `perf_breakdown_daily` and `perf_slow_frames_daily`: the day's hardware-class and
+//!   slow-frame totals beside `perf_daily`, including the day's distinct installs per cell
+//!   (length-prefixed binary) so window counts and `k` filters stay exact. Rebuilt with the
+//!   day and dropped with its raw rows when they expire.
 //!
 //! - `live_minute`, `live_hour`, `live_day`: the live count over time (`history`).
 //!
@@ -58,6 +62,18 @@ CREATE TABLE IF NOT EXISTS perf_daily (
     sessions INTEGER NOT NULL, installs INTEGER NOT NULL, seconds INTEGER NOT NULL,
     buckets TEXT NOT NULL, p50_sum REAL NOT NULL, p99_sum REAL NOT NULL,
     PRIMARY KEY (day, version, os, gpu_vendor, render_distance)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS perf_breakdown_daily (
+    day INTEGER NOT NULL, dim INTEGER NOT NULL, class TEXT NOT NULL,
+    sessions INTEGER NOT NULL, seconds INTEGER NOT NULL,
+    p50_sum REAL NOT NULL, p99_sum REAL NOT NULL, installs BLOB NOT NULL,
+    PRIMARY KEY (day, dim, class)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS perf_slow_frames_daily (
+    day INTEGER NOT NULL, version TEXT NOT NULL, span TEXT NOT NULL,
+    frames INTEGER NOT NULL, sessions INTEGER NOT NULL,
+    frame_max_ms REAL NOT NULL, span_max_ms REAL NOT NULL, installs BLOB NOT NULL,
+    PRIMARY KEY (day, version, span)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS dirty (day INTEGER PRIMARY KEY) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS install_secrets (
@@ -156,6 +172,57 @@ pub fn gpu_vendor(gpu: &str) -> &'static str {
     .map_or(if gpu.is_empty() { "unknown" } else { "other" }, |(_, v)| v)
 }
 
+/// A hardware-class cell's daily sums, with the distinct installs that contributed.
+#[derive(Default)]
+struct BreakdownCell {
+    installs: HashSet<Vec<u8>>,
+    sessions: u64,
+    seconds: u64,
+    p50_sum: f64,
+    p99_sum: f64,
+}
+
+/// A slow-frame step's daily sums, with the distinct installs that reported it.
+#[derive(Default)]
+struct SlowStep {
+    frames: u64,
+    sessions: u64,
+    installs: HashSet<Vec<u8>>,
+    frame_max_ms: f32,
+    span_max_ms: f32,
+}
+
+/// Distinct installs as length-prefixed bytes: compact for the daily cells and exact across
+/// days (an install playing several days counts once).
+fn pack_installs(installs: &HashSet<Vec<u8>>) -> Vec<u8> {
+    let mut sorted: Vec<&[u8]> = installs.iter().map(Vec::as_slice).collect();
+    sorted.sort_unstable();
+    let mut out = Vec::with_capacity(sorted.iter().map(|i| 4 + i.len()).sum());
+    for install in sorted {
+        out.extend((install.len() as u32).to_le_bytes());
+        out.extend(install);
+    }
+    out
+}
+
+fn unpack_installs_into(mut bytes: &[u8], out: &mut HashSet<Vec<u8>>) {
+    while bytes.len() >= 4 {
+        let len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+        bytes = &bytes[4..];
+        if bytes.len() < len {
+            break;
+        }
+        let (install, rest) = bytes.split_at(len);
+        out.insert(install.to_vec());
+        bytes = rest;
+    }
+}
+
+fn table_exists(db: &Connection, name: &str) -> rusqlite::Result<bool> {
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?
+        .exists([name])
+}
+
 pub struct Store {
     pub(crate) db: Connection,
 }
@@ -163,11 +230,21 @@ pub struct Store {
 impl Store {
     pub fn open(path: &str) -> rusqlite::Result<Self> {
         let mut db = Connection::open(path)?;
+        // Existing databases gain the daily breakdown tables on this open; mark their raw
+        // days dirty once so the next rebuild fills them.
+        let had_breakdown_daily = table_exists(&db, "perf_breakdown_daily")?
+            && table_exists(&db, "perf_slow_frames_daily")?;
         db.execute_batch(SCHEMA)?;
         db.execute_batch(crate::hub::SCHEMA)?;
         db.execute_batch(crate::intake::SCHEMA)?;
         db.execute_batch(crate::history::SCHEMA)?;
         migrate(&mut db)?;
+        if !had_breakdown_daily {
+            db.execute(
+                "INSERT OR IGNORE INTO dirty (day) SELECT DISTINCT day FROM perf",
+                [],
+            )?;
+        }
         Ok(Self { db })
     }
 
@@ -305,6 +382,15 @@ impl Store {
         n += self
             .db
             .execute("DELETE FROM reports WHERE day < ?1", [oldest_day])?;
+        // These summaries only covered the retained raw rows; they go with them.
+        self.db.execute(
+            "DELETE FROM perf_breakdown_daily WHERE day < ?1",
+            [oldest_day],
+        )?;
+        self.db.execute(
+            "DELETE FROM perf_slow_frames_daily WHERE day < ?1",
+            [oldest_day],
+        )?;
         self.db.execute(
             "DELETE FROM systems WHERE id NOT IN (SELECT system FROM perf)
              AND id NOT IN (SELECT system FROM reports WHERE system IS NOT NULL)",
@@ -343,28 +429,71 @@ impl Store {
         }
         let tx = self.db.transaction()?;
         let mut groups: HashMap<(String, String, &'static str, u8), Group> = HashMap::new();
+        let mut cells: [HashMap<&'static str, BreakdownCell>; 5] = Default::default();
+        let mut steps: HashMap<(String, String), SlowStep> = HashMap::new();
         {
             let mut q = tx.prepare(
-                "SELECT perf.install, perf.version, systems.os, systems.gpu, perf.render_distance,
-                 perf.seconds, perf.frames FROM perf JOIN systems ON systems.id = perf.system
+                "SELECT perf.install, perf.version, systems.os, systems.gpu, systems.ram_gb,
+                 systems.extra, perf.render_distance, perf.seconds, perf.frames, perf.slow_frames
+                 FROM perf JOIN systems ON systems.id = perf.system
                  WHERE perf.day = ?1",
             )?;
             let mut rows = q.query([day])?;
             while let Some(r) = rows.next()? {
-                let gpu: String = r.get(3)?;
-                let key = (r.get(1)?, r.get(2)?, gpu_vendor(&gpu), r.get(4)?);
-                let Some(frames) = unpack(&r.get::<_, Vec<u8>>(6)?) else {
+                let install: Vec<u8> = r.get(0)?;
+                let version: String = r.get(1)?;
+                if let Some(slow_frames) = r.get::<_, Option<String>>(9)? {
+                    let list: Vec<horizon_telemetry::payload::SlowFrames> =
+                        serde_json::from_str(&slow_frames).unwrap_or_default();
+                    for entry in list {
+                        let step = steps.entry((version.clone(), entry.span)).or_default();
+                        step.frames += u64::from(entry.frames);
+                        step.sessions += 1;
+                        step.installs.insert(install.clone());
+                        step.frame_max_ms = step.frame_max_ms.max(entry.frame_max_ms);
+                        step.span_max_ms = step.span_max_ms.max(entry.span_max_ms);
+                    }
+                }
+                let seconds: u64 = r.get(7)?;
+                let Some(frames) = unpack(&r.get::<_, Vec<u8>>(8)?) else {
                     continue;
                 };
+                let gpu: String = r.get(3)?;
+                let key = (
+                    version,
+                    r.get::<_, String>(2)?,
+                    gpu_vendor(&gpu),
+                    r.get::<_, u8>(6)?,
+                );
                 let g = groups.entry(key).or_default();
                 g.sessions += 1;
-                g.installs.insert(r.get(0)?);
-                g.seconds += r.get::<_, u64>(5)?;
+                g.installs.insert(install.clone());
+                g.seconds += seconds;
                 for (sum, n) in g.buckets.iter_mut().zip(&frames.buckets) {
                     *sum += u64::from(*n);
                 }
                 g.p50_sum += f64::from(frames.p50_ms);
                 g.p99_sum += f64::from(frames.p99_ms);
+
+                let extra: Extra =
+                    serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default();
+                let system = System {
+                    os: r.get(2)?,
+                    ram_gb: r.get(4)?,
+                    gpu_kind: extra.gpu_kind,
+                    vram_mb: extra.vram_mb,
+                    storage: extra.storage,
+                    ..System::default()
+                };
+                for (dim, class) in crate::classes::of_system(&system).into_iter().enumerate() {
+                    let Some(class) = class else { continue };
+                    let c = cells[dim].entry(class).or_default();
+                    c.installs.insert(install.clone());
+                    c.sessions += 1;
+                    c.seconds += seconds;
+                    c.p50_sum += f64::from(frames.p50_ms);
+                    c.p99_sum += f64::from(frames.p99_ms);
+                }
             }
         }
         tx.execute("DELETE FROM perf_daily WHERE day = ?1", [day])?;
@@ -383,6 +512,44 @@ impl Store {
                     serde_json::to_string(&g.buckets.to_vec()).unwrap_or_default(),
                     g.p50_sum,
                     g.p99_sum,
+                ],
+            )?;
+        }
+        tx.execute("DELETE FROM perf_breakdown_daily WHERE day = ?1", [day])?;
+        for (dim, by_class) in cells.into_iter().enumerate() {
+            for (class, c) in by_class {
+                tx.execute(
+                    "INSERT INTO perf_breakdown_daily
+                     (day, dim, class, sessions, seconds, p50_sum, p99_sum, installs)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        day,
+                        dim as i64,
+                        class,
+                        c.sessions,
+                        c.seconds,
+                        c.p50_sum,
+                        c.p99_sum,
+                        pack_installs(&c.installs),
+                    ],
+                )?;
+            }
+        }
+        tx.execute("DELETE FROM perf_slow_frames_daily WHERE day = ?1", [day])?;
+        for ((version, span), s) in steps {
+            tx.execute(
+                "INSERT INTO perf_slow_frames_daily
+                 (day, version, span, frames, sessions, frame_max_ms, span_max_ms, installs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    day,
+                    version,
+                    span,
+                    s.frames,
+                    s.sessions,
+                    f64::from(s.frame_max_ms),
+                    f64::from(s.span_max_ms),
+                    pack_installs(&s.installs),
                 ],
             )?;
         }
@@ -467,38 +634,28 @@ impl Store {
 
     /// What froze in `from..=to`: per release and step (`span`, `""` when no step was timed),
     /// the frames of 250 ms or more spent mostly in it, the sessions and installs that had one,
-    /// and the longest frame and step. Only steps seen by at least `k` installs. From the raw
-    /// rows, so only within the retention period.
+    /// and the longest frame and step. Only steps seen by at least `k` installs. Read from the
+    /// daily step totals, which cover the same retention period as the raw rows.
     fn slow_frames(&self, from: u32, to: u32, k: u64) -> rusqlite::Result<serde_json::Value> {
-        #[derive(Default)]
-        struct Step {
-            frames: u64,
-            sessions: u64,
-            installs: HashSet<Vec<u8>>,
-            frame_max_ms: f32,
-            span_max_ms: f32,
-        }
-        let mut steps: HashMap<(String, String), Step> = HashMap::new();
+        let mut steps: HashMap<(String, String), SlowStep> = HashMap::new();
         let mut q = self.db.prepare(
-            "SELECT install, version, slow_frames FROM perf
-             WHERE day BETWEEN ?1 AND ?2 AND slow_frames IS NOT NULL",
+            "SELECT version, span, frames, sessions, frame_max_ms, span_max_ms, installs
+             FROM perf_slow_frames_daily WHERE day BETWEEN ?1 AND ?2",
         )?;
         let mut rows = q.query([from, to])?;
         while let Some(r) = rows.next()? {
-            let install: Vec<u8> = r.get(0)?;
-            let version: String = r.get(1)?;
-            let list: Vec<horizon_telemetry::payload::SlowFrames> =
-                serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default();
-            for entry in list {
-                let step = steps.entry((version.clone(), entry.span)).or_default();
-                step.frames += u64::from(entry.frames);
-                step.sessions += 1;
-                step.installs.insert(install.clone());
-                step.frame_max_ms = step.frame_max_ms.max(entry.frame_max_ms);
-                step.span_max_ms = step.span_max_ms.max(entry.span_max_ms);
-            }
+            let key = (r.get::<_, String>(0)?, r.get::<_, String>(1)?);
+            let s = steps.entry(key).or_default();
+            s.frames += r.get::<_, u64>(2)?;
+            s.sessions += r.get::<_, u64>(3)?;
+            let frame_max_ms: f64 = r.get(4)?;
+            let span_max_ms: f64 = r.get(5)?;
+            s.frame_max_ms = s.frame_max_ms.max(frame_max_ms as f32);
+            s.span_max_ms = s.span_max_ms.max(span_max_ms as f32);
+            let installs: Vec<u8> = r.get(6)?;
+            unpack_installs_into(&installs, &mut s.installs);
         }
-        let mut out: Vec<((String, String), Step)> = steps
+        let mut out: Vec<((String, String), SlowStep)> = steps
             .into_iter()
             .filter(|(_, s)| s.installs.len() as u64 >= k)
             .collect();
@@ -518,51 +675,35 @@ impl Store {
 
     /// Play sessions in `from..=to` per hardware class (`classes`): for each RAM, VRAM, drive,
     /// OS and GPU kind class with at least `MIN_INSTALLS` different installs, its installs,
-    /// sessions, hours and mean p50 and p99 frame times. From the raw rows, so only within the
-    /// retention period.
+    /// sessions, hours and mean p50 and p99 frame times. Read from the daily class totals,
+    /// which cover the same retention period as the raw rows.
     fn breakdowns(&self, from: u32, to: u32) -> rusqlite::Result<serde_json::Value> {
-        #[derive(Default)]
-        struct Cell {
-            installs: HashSet<Vec<u8>>,
-            sessions: u64,
-            seconds: u64,
-            p50_sum: f64,
-            p99_sum: f64,
-        }
-        let mut cells: [HashMap<&'static str, Cell>; 5] = Default::default();
+        let mut cells: [HashMap<String, BreakdownCell>; 5] = Default::default();
         let mut q = self.db.prepare(
-            "SELECT perf.install, perf.seconds, perf.frames, systems.os, systems.ram_gb, systems.extra
-             FROM perf JOIN systems ON systems.id = perf.system WHERE perf.day BETWEEN ?1 AND ?2",
+            "SELECT dim, class, sessions, seconds, p50_sum, p99_sum, installs
+             FROM perf_breakdown_daily WHERE day BETWEEN ?1 AND ?2",
         )?;
         let mut rows = q.query([from, to])?;
         while let Some(r) = rows.next()? {
-            let Some(frames) = unpack(&r.get::<_, Vec<u8>>(2)?) else {
+            let dim: i64 = r.get(0)?;
+            let Ok(dim) = usize::try_from(dim) else {
                 continue;
             };
-            let extra: Extra = serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default();
-            let system = System {
-                os: r.get(3)?,
-                ram_gb: r.get(4)?,
-                gpu_kind: extra.gpu_kind,
-                vram_mb: extra.vram_mb,
-                storage: extra.storage,
-                ..System::default()
+            let Some(by_class) = cells.get_mut(dim) else {
+                continue;
             };
-            let install: Vec<u8> = r.get(0)?;
-            let seconds: u64 = r.get(1)?;
-            for (dim, class) in crate::classes::of_system(&system).into_iter().enumerate() {
-                let Some(class) = class else { continue };
-                let c = cells[dim].entry(class).or_default();
-                c.installs.insert(install.clone());
-                c.sessions += 1;
-                c.seconds += seconds;
-                c.p50_sum += f64::from(frames.p50_ms);
-                c.p99_sum += f64::from(frames.p99_ms);
-            }
+            let class: String = r.get(1)?;
+            let c = by_class.entry(class).or_default();
+            c.sessions += r.get::<_, u64>(2)?;
+            c.seconds += r.get::<_, u64>(3)?;
+            c.p50_sum += r.get::<_, f64>(4)?;
+            c.p99_sum += r.get::<_, f64>(5)?;
+            let installs: Vec<u8> = r.get(6)?;
+            unpack_installs_into(&installs, &mut c.installs);
         }
         let mut out = serde_json::Map::new();
         for (dim, by_class) in crate::classes::DIMENSIONS.iter().zip(cells) {
-            let mut list: Vec<(&str, Cell)> = by_class
+            let mut list: Vec<(String, BreakdownCell)> = by_class
                 .into_iter()
                 .filter(|(_, c)| c.installs.len() >= crate::summary::MIN_INSTALLS)
                 .collect();
@@ -570,7 +711,7 @@ impl Store {
                 b.1.installs
                     .len()
                     .cmp(&a.1.installs.len())
-                    .then(a.0.cmp(b.0))
+                    .then(a.0.cmp(&b.0))
             });
             if list.is_empty() {
                 continue;
@@ -832,5 +973,565 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{path_str}{suffix}"));
         }
+    }
+
+    use horizon_telemetry::payload::{Item, Perf, Settings, SlowFrames, Source};
+
+    fn install_id(n: u32) -> String {
+        format!("{n:032x}")
+    }
+
+    fn test_system(i: usize) -> System {
+        let (os, ram_gb, gpu_kind, vram_mb, storage, gpu) = match i % 5 {
+            0 => (
+                "linux",
+                32,
+                "discrete",
+                16376,
+                "nvme",
+                "NVIDIA GeForce RTX 4080",
+            ),
+            1 => (
+                "linux",
+                32,
+                "discrete",
+                16376,
+                "nvme",
+                "NVIDIA GeForce RTX 4070",
+            ),
+            2 => (
+                "windows",
+                16,
+                "discrete",
+                8192,
+                "ssd",
+                "AMD Radeon RX 7800 XT",
+            ),
+            3 => ("macos", 16, "integrated", 0, "ssd", "Apple M4 Pro"),
+            _ => (
+                "windows",
+                64,
+                "discrete",
+                24576,
+                "nvme",
+                "Intel(R) Arc A770",
+            ),
+        };
+        System {
+            os: os.into(),
+            os_version: format!("os-{i}"),
+            arch: "x86_64".into(),
+            cpu: format!("cpu-{i}"),
+            threads: 16,
+            ram_gb,
+            gpu: gpu.into(),
+            driver: format!("driver-{i}"),
+            backend: "Vulkan".into(),
+            gpu_kind: gpu_kind.into(),
+            vram_mb,
+            storage: storage.into(),
+            ..System::default()
+        }
+    }
+
+    fn slow_entries(n: u32, day: u32) -> Vec<SlowFrames> {
+        let x = n * 3 + day;
+        let mut entries = Vec::new();
+        if x.is_multiple_of(2) {
+            entries.push(SlowFrames {
+                span: "render.upload".into(),
+                frames: 1 + x % 4,
+                frame_max_ms: 300.0 + (x % 5) as f32 * 100.0,
+                span_max_ms: 150.0 + (x % 3) as f32 * 10.0,
+            });
+        }
+        if n.is_multiple_of(3) {
+            entries.push(SlowFrames {
+                span: "tick".into(),
+                frames: 2,
+                frame_max_ms: 400.0 + day as f32,
+                span_max_ms: 250.0 + day as f32,
+            });
+        }
+        if x.is_multiple_of(5) {
+            entries.push(SlowFrames {
+                span: String::new(),
+                frames: 1,
+                frame_max_ms: 260.0,
+                span_max_ms: 100.0,
+            });
+        }
+        entries
+    }
+
+    fn perf_item(
+        version: &str,
+        system: System,
+        seconds: u32,
+        p50: f32,
+        p99: f32,
+        slow_frames: Vec<SlowFrames>,
+    ) -> Item {
+        Item::new(
+            Source::Game,
+            version,
+            Payload::Perf(Perf {
+                system,
+                settings: Settings {
+                    render_distance: 12,
+                    ..Settings::default()
+                },
+                seconds,
+                frames: Summary {
+                    count: 1000,
+                    p50_ms: p50,
+                    p95_ms: p99,
+                    p99_ms: p99,
+                    max_ms: p99 + 10.0,
+                    buckets: vec![1; BUCKETS],
+                },
+                slow_frames,
+                ..Perf::default()
+            }),
+        )
+    }
+
+    fn insert_dataset(store: &mut Store, base: u32) {
+        for day in 0..4 {
+            for n in 0..9u32 {
+                if (n + day * 3) % 5 == 4 {
+                    continue;
+                }
+                let version = if n == 4 { "v2026.10.16" } else { "v2026.10.15" };
+                let item = perf_item(
+                    version,
+                    test_system((n % 5) as usize),
+                    60 * (1 + (n + day) % 5),
+                    8.0 + ((n * 3 + day) % 17) as f32 / 2.0,
+                    20.0 + ((n * 5 + day) % 23) as f32 / 2.0,
+                    slow_entries(n, day),
+                );
+                let mut batch = Batch::new(&install_id(n), vec![item]);
+                batch.delete_hash =
+                    horizon_telemetry::consent::delete_hash_hex(&format!("secret-{n}"));
+                store.insert(&batch, base + day).unwrap();
+            }
+        }
+    }
+
+    /// The old raw-row breakdown computation, kept as the oracle for the daily table.
+    fn raw_breakdowns(store: &Store, from: u32, to: u32) -> serde_json::Value {
+        #[derive(Default)]
+        struct Cell {
+            installs: HashSet<Vec<u8>>,
+            sessions: u64,
+            seconds: u64,
+            p50_sum: f64,
+            p99_sum: f64,
+        }
+        let mut cells: [HashMap<&'static str, Cell>; 5] = Default::default();
+        let mut q = store
+            .db
+            .prepare(
+                "SELECT perf.install, perf.seconds, perf.frames, systems.os, systems.ram_gb, systems.extra
+                 FROM perf JOIN systems ON systems.id = perf.system WHERE perf.day BETWEEN ?1 AND ?2",
+            )
+            .unwrap();
+        let mut rows = q.query([from, to]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            let Some(frames) = unpack(&r.get::<_, Vec<u8>>(2).unwrap()) else {
+                continue;
+            };
+            let extra: Extra =
+                serde_json::from_str(&r.get::<_, String>(5).unwrap()).unwrap_or_default();
+            let system = System {
+                os: r.get(3).unwrap(),
+                ram_gb: r.get(4).unwrap(),
+                gpu_kind: extra.gpu_kind,
+                vram_mb: extra.vram_mb,
+                storage: extra.storage,
+                ..System::default()
+            };
+            let install: Vec<u8> = r.get(0).unwrap();
+            let seconds: u64 = r.get(1).unwrap();
+            for (dim, class) in crate::classes::of_system(&system).into_iter().enumerate() {
+                let Some(class) = class else { continue };
+                let c = cells[dim].entry(class).or_default();
+                c.installs.insert(install.clone());
+                c.sessions += 1;
+                c.seconds += seconds;
+                c.p50_sum += f64::from(frames.p50_ms);
+                c.p99_sum += f64::from(frames.p99_ms);
+            }
+        }
+        let mut out = serde_json::Map::new();
+        for (dim, by_class) in crate::classes::DIMENSIONS.iter().zip(cells) {
+            let mut list: Vec<(&str, Cell)> = by_class
+                .into_iter()
+                .filter(|(_, c)| c.installs.len() >= crate::summary::MIN_INSTALLS)
+                .collect();
+            list.sort_by(|a, b| {
+                b.1.installs
+                    .len()
+                    .cmp(&a.1.installs.len())
+                    .then(a.0.cmp(b.0))
+            });
+            if list.is_empty() {
+                continue;
+            }
+            let avg = |sum: f64, n: u64| (sum / n as f64 * 10.0).round() / 10.0;
+            out.insert(
+                dim.to_string(),
+                list.into_iter()
+                    .map(|(class, c)| {
+                        serde_json::json!({
+                            "class": class, "installs": c.installs.len(), "sessions": c.sessions,
+                            "hours": (c.seconds as f64 / 360.0).round() / 10.0,
+                            "p50_ms": avg(c.p50_sum, c.sessions), "p99_ms": avg(c.p99_sum, c.sessions),
+                        })
+                    })
+                    .collect(),
+            );
+        }
+        serde_json::Value::Object(out)
+    }
+
+    /// The old raw-row slow-frame computation, kept as the oracle for the daily table.
+    fn raw_slow_frames(store: &Store, from: u32, to: u32, k: u64) -> serde_json::Value {
+        #[derive(Default)]
+        struct Step {
+            frames: u64,
+            sessions: u64,
+            installs: HashSet<Vec<u8>>,
+            frame_max_ms: f32,
+            span_max_ms: f32,
+        }
+        let mut steps: HashMap<(String, String), Step> = HashMap::new();
+        let mut q = store
+            .db
+            .prepare(
+                "SELECT install, version, slow_frames FROM perf
+                 WHERE day BETWEEN ?1 AND ?2 AND slow_frames IS NOT NULL",
+            )
+            .unwrap();
+        let mut rows = q.query([from, to]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            let install: Vec<u8> = r.get(0).unwrap();
+            let version: String = r.get(1).unwrap();
+            let list: Vec<SlowFrames> =
+                serde_json::from_str(&r.get::<_, String>(2).unwrap()).unwrap_or_default();
+            for entry in list {
+                let step = steps.entry((version.clone(), entry.span)).or_default();
+                step.frames += u64::from(entry.frames);
+                step.sessions += 1;
+                step.installs.insert(install.clone());
+                step.frame_max_ms = step.frame_max_ms.max(entry.frame_max_ms);
+                step.span_max_ms = step.span_max_ms.max(entry.span_max_ms);
+            }
+        }
+        let mut out: Vec<((String, String), Step)> = steps
+            .into_iter()
+            .filter(|(_, s)| s.installs.len() as u64 >= k)
+            .collect();
+        out.sort_by(|a, b| b.1.frames.cmp(&a.1.frames).then(a.0.cmp(&b.0)));
+        let round = |ms: f32| (f64::from(ms) * 10.0).round() / 10.0;
+        out.into_iter()
+            .map(|((version, span), s)| {
+                serde_json::json!({
+                    "version": version, "span": span, "frames": s.frames, "sessions": s.sessions,
+                    "installs": s.installs.len(), "frame_max_ms": round(s.frame_max_ms),
+                    "span_max_ms": round(s.span_max_ms),
+                })
+            })
+            .collect()
+    }
+
+    fn check_matches_raw(store: &mut Store, from: u32, to: u32, k: u64, context: &str) {
+        let totals = store.aggregate(from, to, k).unwrap();
+        assert_eq!(
+            totals["breakdowns"],
+            raw_breakdowns(store, from, to),
+            "breakdowns {context} {from}..={to}"
+        );
+        assert_eq!(
+            totals["slow_frames"],
+            raw_slow_frames(store, from, to, k),
+            "slow_frames k={k} {context} {from}..={to}"
+        );
+    }
+
+    fn scratch_db(name: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("store-test-db");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}-{}.sqlite", std::process::id()));
+        remove_db(&path);
+        path
+    }
+
+    fn remove_db(path: &std::path::Path) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn daily_summaries_match_raw_rows_across_windows_k_and_empty_data() {
+        let base = 20_750;
+        let mut store = Store::open(":memory:").unwrap();
+        // Empty database: exact empty shapes.
+        for k in [0, 1, 5] {
+            let totals = store.aggregate(base, base + 4, k).unwrap();
+            assert_eq!(totals["breakdowns"], serde_json::json!({}));
+            assert_eq!(totals["slow_frames"], serde_json::json!([]));
+            assert_eq!(totals["groups"], serde_json::json!([]));
+            assert_eq!(totals["totals"]["sessions"], 0);
+            assert_eq!(totals["totals"]["hours"], 0.0);
+            check_matches_raw(&mut store, base, base + 4, k, "empty");
+        }
+
+        insert_dataset(&mut store, base);
+        for (from, to, k) in [
+            (base, base, 1),
+            (base, base, 3),
+            (base + 1, base + 2, 2),
+            (base, base + 3, 1),
+            (base, base + 3, 2),
+            (base, base + 3, 3),
+            (base, base + 3, 4),
+            (base + 3, base + 3, 1),
+            (base + 4, base + 5, 1),
+        ] {
+            check_matches_raw(&mut store, from, to, k, "dataset");
+        }
+
+        let totals = store.aggregate(base, base + 3, 1).unwrap();
+        let list = |dim: &str| -> Vec<(String, u64)> {
+            totals["breakdowns"][dim]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| {
+                    (
+                        c["class"].as_str().unwrap().to_owned(),
+                        c["installs"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        // Distinct installs across days, sorted by installs then class; below MIN_INSTALLS hidden.
+        assert_eq!(
+            list("ram"),
+            vec![("16 GB".to_owned(), 4), ("32 GB".to_owned(), 4)]
+        );
+        assert_eq!(list("vram"), vec![("16 GB".to_owned(), 4)]);
+        assert_eq!(
+            list("storage"),
+            vec![("nvme".to_owned(), 5), ("ssd".to_owned(), 4)]
+        );
+        assert_eq!(
+            list("os"),
+            vec![("linux".to_owned(), 4), ("windows".to_owned(), 3)]
+        );
+        assert_eq!(list("gpu_kind"), vec![("discrete".to_owned(), 7)]);
+
+        let slow = totals["slow_frames"].as_array().unwrap();
+        let tick = slow
+            .iter()
+            .find(|s| s["version"] == "v2026.10.15" && s["span"] == "tick")
+            .unwrap();
+        assert_eq!(
+            tick,
+            &serde_json::json!({
+                "version": "v2026.10.15", "span": "tick", "frames": 18, "sessions": 9,
+                "installs": 3, "frame_max_ms": 403.0, "span_max_ms": 253.0,
+            })
+        );
+        let strict = store.aggregate(base, base + 3, 4).unwrap();
+        assert!(
+            !strict["slow_frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["span"] == "tick"),
+            "the tick span has only 3 installs"
+        );
+    }
+
+    #[test]
+    fn daily_summaries_follow_dirty_days_deletions_and_expiry() {
+        let base = 20_760;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        check_matches_raw(&mut store, base, base + 3, 1, "initial");
+        let before = store.aggregate(base, base + 3, 1).unwrap();
+
+        // Later writes on an already-built day mark it dirty again; new sessions and new installs
+        // both show up on the next aggregate.
+        let item = perf_item(
+            "v2026.10.15",
+            test_system(0),
+            360,
+            7.0,
+            19.0,
+            vec![SlowFrames {
+                span: "render.upload".into(),
+                frames: 5,
+                frame_max_ms: 999.0,
+                span_max_ms: 500.0,
+            }],
+        );
+        let mut added = Batch::new(&install_id(100), vec![item.clone()]);
+        added.delete_hash = horizon_telemetry::consent::delete_hash_hex("secret-100");
+        store.insert(&added, base + 1).unwrap();
+        let mut existing = Batch::new(&install_id(0), vec![item]);
+        existing.delete_hash = horizon_telemetry::consent::delete_hash_hex("secret-0");
+        store.insert(&existing, base + 1).unwrap();
+        for k in [1, 2, 3, 4, 8] {
+            check_matches_raw(&mut store, base, base + 3, k, "after dirty insert");
+        }
+        let after = store.aggregate(base, base + 3, 1).unwrap();
+        assert_ne!(before["breakdowns"], after["breakdowns"]);
+        assert_ne!(before["slow_frames"], after["slow_frames"]);
+
+        // Deleting an install rebuilds the days it touched.
+        let key = install_key(&install_id(0)).unwrap();
+        let digest = horizon_telemetry::consent::delete_digest("secret-0");
+        assert!(matches!(
+            store.delete_install(&key, Some(&digest)).unwrap(),
+            Deleted::Gone(n) if n > 0
+        ));
+        let after_delete = store.aggregate(base, base + 3, 1).unwrap();
+        assert_ne!(after["breakdowns"], after_delete["breakdowns"]);
+        check_matches_raw(&mut store, base, base + 3, 1, "after deletion");
+        check_matches_raw(&mut store, base, base + 3, 3, "after deletion");
+
+        // Expiring raw rows keeps the group totals (`perf_daily`) but drops the breakdown and
+        // slow-frame summaries for those days, exactly as the old raw-row queries did.
+        assert!(store.expire(base + 2).unwrap() > 0);
+        let after_expire = store.aggregate(base, base + 3, 1).unwrap();
+        assert_eq!(after_expire["groups"], after_delete["groups"]);
+        assert_eq!(after_expire["totals"], after_delete["totals"]);
+        check_matches_raw(&mut store, base, base + 3, 1, "after expiry");
+        let expired = store.aggregate(base, base + 1, 1).unwrap();
+        assert_eq!(expired["breakdowns"], serde_json::json!({}));
+        assert_eq!(expired["slow_frames"], serde_json::json!([]));
+        assert_ne!(expired["groups"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn existing_database_gains_daily_breakdown_and_slow_frame_days() {
+        let base = 20_770;
+        let path = scratch_db("migrate-daily");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE systems (
+                    id INTEGER PRIMARY KEY,
+                    os TEXT NOT NULL, os_version TEXT NOT NULL, arch TEXT NOT NULL, cpu TEXT NOT NULL,
+                    threads INTEGER NOT NULL, ram_gb INTEGER NOT NULL,
+                    gpu TEXT NOT NULL, driver TEXT NOT NULL, backend TEXT NOT NULL, extra TEXT NOT NULL DEFAULT '{}',
+                    UNIQUE (os, os_version, arch, cpu, threads, ram_gb, gpu, driver, backend, extra)
+                );
+                CREATE TABLE perf (
+                    install BLOB NOT NULL, day INTEGER NOT NULL, version TEXT NOT NULL, system INTEGER NOT NULL,
+                    render_distance INTEGER NOT NULL, simulation_distance INTEGER NOT NULL, max_fps INTEGER NOT NULL,
+                    vsync INTEGER NOT NULL, fullscreen INTEGER NOT NULL, graphics TEXT NOT NULL,
+                    seconds INTEGER NOT NULL, frames BLOB NOT NULL, ticks BLOB,
+                    peak_ram_mb INTEGER NOT NULL, to_title_ms INTEGER, to_world_ms INTEGER, slow_frames TEXT
+                );",
+            )
+            .unwrap();
+            let system = test_system(0);
+            let extra = serde_json::to_string(&Extra::of(&system)).unwrap();
+            db.execute(
+                "INSERT INTO systems (id, os, os_version, arch, cpu, threads, ram_gb, gpu, driver, backend, extra)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    system.os,
+                    system.os_version,
+                    system.arch,
+                    system.cpu,
+                    system.threads,
+                    system.ram_gb,
+                    system.gpu,
+                    system.driver,
+                    system.backend,
+                    extra,
+                ],
+            )
+            .unwrap();
+            for n in 0..3u32 {
+                let summary = Summary {
+                    count: 100,
+                    p50_ms: 9.0 + n as f32,
+                    p95_ms: 15.0,
+                    p99_ms: 21.0,
+                    max_ms: 30.0,
+                    buckets: vec![1; BUCKETS],
+                };
+                let slow = serde_json::to_string(&vec![SlowFrames {
+                    span: "render.upload".into(),
+                    frames: 2 + n,
+                    frame_max_ms: 400.0 + n as f32,
+                    span_max_ms: 250.0,
+                }])
+                .unwrap();
+                db.execute(
+                    "INSERT INTO perf (install, day, version, system, render_distance,
+                     simulation_distance, max_fps, vsync, fullscreen, graphics, seconds, frames, ticks,
+                     peak_ram_mb, to_title_ms, to_world_ms, slow_frames)
+                     VALUES (?1, ?2, ?3, 1, ?4, 0, 0, 0, 0, 'fancy', ?5, ?6, NULL, 0, NULL, NULL, ?7)",
+                    params![
+                        install_key(&install_id(n)).unwrap(),
+                        base,
+                        "v2026.10.15",
+                        12,
+                        360,
+                        pack(&summary),
+                        slow,
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        let path_str = path.to_str().unwrap();
+        {
+            let mut store = Store::open(path_str).unwrap();
+            let dirty: i64 = store
+                .db
+                .query_row("SELECT count(*) FROM dirty WHERE day = ?1", [base], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(dirty, 1, "the migration queues existing raw days once");
+            let totals = store.aggregate(base, base, 1).unwrap();
+            assert_eq!(totals["breakdowns"]["ram"][0]["installs"], 3);
+            let slow = &totals["slow_frames"][0];
+            assert_eq!(
+                (slow["span"].as_str(), slow["frames"].as_u64()),
+                (Some("render.upload"), Some(9))
+            );
+            assert_eq!(slow["installs"], 3);
+            assert_eq!(slow["sessions"], 3);
+            check_matches_raw(&mut store, base, base, 1, "migrated");
+        }
+        {
+            let store = Store::open(path_str).unwrap();
+            let dirty: i64 = store
+                .db
+                .query_row("SELECT count(*) FROM dirty", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(dirty, 0, "a second open does not queue rebuilds again");
+            let daily: i64 = store
+                .db
+                .query_row("SELECT count(*) FROM perf_breakdown_daily", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert!(daily > 0);
+        }
+        remove_db(&path);
     }
 }
