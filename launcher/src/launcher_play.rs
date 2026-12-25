@@ -482,6 +482,7 @@ impl Launcher {
         if self.pending_build_import.is_some() || self.play_blocked_by_migration() {
             return;
         }
+        self.reconcile_accounts();
         let Some((tag, instance)) = self
             .selected()
             .cloned()
@@ -546,6 +547,7 @@ impl Launcher {
         if self.pending_build_import.is_some() {
             return;
         }
+        self.reconcile_accounts();
         self.deferred_play_after_build = None;
         let id = self
             .selected_instance()
@@ -993,6 +995,17 @@ impl Launcher {
         let resources = self.game_resources();
         self.profile_heads
             .request(&self.accounts.accounts, resources, &self.tx);
+    }
+
+    /// Reads accounts changed by another process (selection, name or skin) before an explicit
+    /// action, so the window shows the player Play will use. Status-only results leave the file
+    /// unread on the UI thread.
+    pub(crate) fn reconcile_accounts(&mut self) {
+        let saved = Accounts::load();
+        if saved != self.accounts {
+            self.accounts = saved;
+            self.load_profile_heads();
+        }
     }
 
     pub(crate) fn begin_auth_job(&mut self, uuid: &str) -> Option<u64> {

@@ -1244,6 +1244,29 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn reconcile_accounts_reads_a_profile_saved_by_another_process(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_ACCOUNT_RECONCILE";
+        if std::env::var_os(CHILD).is_none() {
+            run_status_test(
+                "launcher_messages::tests::reconcile_accounts_reads_a_profile_saved_by_another_process",
+                CHILD,
+                "Old Name",
+            );
+            return;
+        }
+        let home = backend::data_dir();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.accounts.accounts[0].name, "Old Name");
+            write_accounts(&home, "New Name");
+            this.reconcile_accounts();
+            assert_eq!(this.accounts.accounts[0].name, "New Name");
+            assert_eq!(this.accounts.selected.as_deref(), Some(STATUS_TEST_UUID));
+            cx.notify();
+        });
+    }
+
     #[test]
     fn the_mojang_download_offer_keeps_the_version_that_failed() {
         assert_eq!(
