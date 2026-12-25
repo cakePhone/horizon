@@ -1330,57 +1330,6 @@ impl SecretStore for Bounded {
 /// process. The keychain takes its secrets back at the first start it answers ([`Layered`]).
 pub struct FileStore {
     path: PathBuf,
-    /// The last decrypted and parsed file, kept only while the file and its install secret have
-    /// the same identity on disk. Every access to it is under the file's lock.
-    cache: Mutex<Option<CachedSecrets>>,
-}
-
-/// What identifies a file on disk: a replacement (new inode), a rewrite (length, mtime, ctime),
-/// an in-place overwrite of the same length (ctime and mtime), or a mode change all change it.
-#[derive(Clone, PartialEq, Eq)]
-struct FileIdentity {
-    len: u64,
-    modified: Option<SystemTime>,
-    #[cfg(unix)]
-    dev: u64,
-    #[cfg(unix)]
-    ino: u64,
-    #[cfg(unix)]
-    mtime: (i64, i64),
-    #[cfg(unix)]
-    ctime: (i64, i64),
-}
-
-impl FileIdentity {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Self {
-            len: meta.len(),
-            modified: meta.modified().ok(),
-            #[cfg(unix)]
-            dev: meta.dev(),
-            #[cfg(unix)]
-            ino: meta.ino(),
-            #[cfg(unix)]
-            mtime: (meta.mtime(), meta.mtime_nsec()),
-            #[cfg(unix)]
-            ctime: (meta.ctime(), meta.ctime_nsec()),
-        }
-    }
-}
-
-/// The identities of the files a cached parse was made from: the secrets file (`None` when it is
-/// not there) and `account-secrets.key` (`None` when it is not there).
-#[derive(Clone, PartialEq, Eq)]
-struct SourceIdentity {
-    file: Option<FileIdentity>,
-    key: Option<FileIdentity>,
-}
-
-struct CachedSecrets {
-    source: SourceIdentity,
-    entries: std::sync::Arc<std::collections::BTreeMap<String, String>>,
 }
 
 /// The secrets file's name in the launcher's data folder.
@@ -1388,10 +1337,7 @@ pub const SECRETS_FILE: &str = "account-secrets.json";
 
 impl FileStore {
     pub fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            cache: Mutex::new(None),
-        }
+        Self { path }
     }
 
     /// The launcher's own: [`SECRETS_FILE`] in its data folder.
@@ -1438,89 +1384,15 @@ impl FileStore {
         .unwrap_or(false)
     }
 
-    fn key_identity(&self) -> Result<Option<FileIdentity>, String> {
-        let path = self.path.with_extension("key");
-        match std::fs::metadata(&path) {
-            Ok(meta) => Ok(Some(FileIdentity::of(&meta))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
-    }
-
-    /// The identity of the secrets file and its install secret as they are on disk now.
-    fn source_identity(&self) -> Result<SourceIdentity, String> {
-        let file = match std::fs::metadata(&self.path) {
-            Ok(meta) => Some(FileIdentity::of(&meta)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(self.shown(e)),
-        };
-        Ok(SourceIdentity {
-            file,
-            key: self.key_identity()?,
-        })
-    }
-
-    fn cached_entries(
-        &self,
-        source: &SourceIdentity,
-    ) -> Option<std::sync::Arc<std::collections::BTreeMap<String, String>>> {
-        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache
-            .as_ref()
-            .filter(|cached| &cached.source == source)
-            .map(|cached| cached.entries.clone())
-    }
-
-    fn store_cache(
-        &self,
-        source: SourceIdentity,
-        entries: std::sync::Arc<std::collections::BTreeMap<String, String>>,
-    ) {
-        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(CachedSecrets { source, entries });
-    }
-
-    fn invalidate_cache(&self) {
-        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
-    /// The file's decrypted and parsed entries, from the cache when both files have the identity
-    /// they had when it was filled, else read, decrypted and parsed once. Caller holds the lock.
+    /// The file's decrypted and parsed entries, read, decrypted and parsed on every call so an
+    /// external change is always seen. Caller holds the lock.
     fn read_snapshot(
         &self,
     ) -> Result<std::sync::Arc<std::collections::BTreeMap<String, String>>, String> {
-        let source = self.source_identity()?;
-        if let Some(entries) = self.cached_entries(&source) {
-            return Ok(entries);
-        }
-        // Past this point the file changed or could not be identified: never leave an older
-        // parse behind if reading or parsing this one fails.
-        self.invalidate_cache();
-        if source.file.is_none() {
-            let entries: std::sync::Arc<std::collections::BTreeMap<String, String>> =
-                std::sync::Arc::new(Default::default());
-            self.store_cache(source, entries.clone());
-            return Ok(entries);
-        };
-        let mut bytes = Vec::new();
-        let file_identity = match std::fs::File::open(&self.path) {
-            Ok(mut file) => {
-                let meta = file.metadata().map_err(|e| self.shown(e))?;
-                let identity = FileIdentity::of(&meta);
-                std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| self.shown(e))?;
-                identity
-            }
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let entries: std::sync::Arc<std::collections::BTreeMap<String, String>> =
-                    std::sync::Arc::new(Default::default());
-                self.store_cache(
-                    SourceIdentity {
-                        file: None,
-                        key: source.key,
-                    },
-                    entries.clone(),
-                );
-                return Ok(entries);
+                return Ok(std::sync::Arc::new(Default::default()));
             }
             Err(e) => return Err(self.shown(e)),
         };
@@ -1547,45 +1419,13 @@ impl FileStore {
         // lock; a write that fails leaves the old file, read again next time.
         if old {
             let _ = self.write(&entries);
-        } else {
-            let key_after = self.key_identity()?;
-            if source.key == key_after {
-                self.store_cache(
-                    SourceIdentity {
-                        file: Some(file_identity),
-                        key: key_after,
-                    },
-                    entries.clone(),
-                );
-            } else {
-                self.invalidate_cache();
-            }
         }
         Ok(entries)
     }
 
     /// Replaces the file with `secrets` through a temporary file of this write's own beside it, so
-    /// a crash leaves the old file or the new one; removes it when there are none left. The cache
-    /// follows the new file, or is dropped when the write fails.
+    /// a crash leaves the old file or the new one; removes it when there are none left.
     fn write(&self, secrets: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
-        let result = self.write_file(secrets);
-        if result.is_ok() {
-            match self.source_identity() {
-                Ok(source) => {
-                    self.store_cache(source, std::sync::Arc::new(secrets.clone()));
-                }
-                Err(_) => self.invalidate_cache(),
-            }
-        } else {
-            self.invalidate_cache();
-        }
-        result
-    }
-
-    fn write_file(
-        &self,
-        secrets: &std::collections::BTreeMap<String, String>,
-    ) -> Result<(), String> {
         if secrets.is_empty() {
             return match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(self.shown(e)),
@@ -2519,8 +2359,9 @@ pub struct Layered {
 
 impl Layered {
     /// Starts by handing the keychain what the file kept while it was away, one secret at a time,
-    /// up to the first it refuses; sign-outs it missed are done there too. Each is read again under
-    /// the keychain's lock: one another process renewed or signed out meanwhile isn't handed over.
+    /// up to the first it refuses; sign-outs it missed are done there too. The file is read once
+    /// under the keychain's lock for the whole batch: one another process renewed or signed out
+    /// meanwhile isn't handed over.
     pub fn new(keychain: Box<dyn SecretStore>, file: FileStore) -> Self {
         let layered = Self {
             keychain,
@@ -2541,24 +2382,29 @@ impl Layered {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(keys.iter().cloned());
-        let mut handed = Vec::new();
-        for key in keys {
-            let outcome = layered.keychain_writes(|| {
-                let Some(secret) = layered.file.entry(&key)? else {
-                    return Ok(None);
-                };
-                layered.ask(|keychain| match secret.as_str() {
-                    SIGNED_OUT => keychain.delete(&key),
-                    _ => keychain.set(&key, &secret),
-                })?;
-                Ok(Some(secret))
-            });
-            match outcome {
-                Ok(Some(secret)) => handed.push((key, secret)),
-                Ok(None) => {}
-                Err(_) => break,
-            }
+        if keys.is_empty() {
+            return layered;
         }
+        let mut handed = Vec::new();
+        // One keychain lock and one file snapshot for the batch: another launcher's renewal or
+        // sign-out waits for it, and no key is handed over from a stale read.
+        let _ = layered.keychain_writes(|| {
+            let entries = layered.file.snapshot()?;
+            for key in &keys {
+                let Some(secret) = entries.get(key) else {
+                    continue;
+                };
+                let outcome = layered.ask(|keychain| match secret.as_str() {
+                    SIGNED_OUT => keychain.delete(key),
+                    _ => keychain.set(key, secret),
+                });
+                match outcome {
+                    Ok(()) => handed.push((key.clone(), secret.clone())),
+                    Err(_) => break,
+                }
+            }
+            Ok(())
+        });
         // One full-file read and at most one rewrite for every secret handed over, instead of one
         // per key; a key another process renewed or signed out meanwhile is kept by `settle_many`.
         if !handed.is_empty() {
