@@ -599,6 +599,17 @@ impl AutomatonBuilder {
         for node in 0..nodes {
             let start = edge_start[node] as usize;
             let end = edge_start[node + 1] as usize;
+            if end - start > 16 {
+                let mut edges: Vec<(u32, u32)> = (start..end)
+                    .map(|index| (edge_keys[index], edge_child[index]))
+                    .collect();
+                edges.sort_unstable_by_key(|&(key, _)| key);
+                for (offset, (key, child)) in edges.into_iter().enumerate() {
+                    edge_keys[start + offset] = key;
+                    edge_child[start + offset] = child;
+                }
+                continue;
+            }
             for i in (start + 1)..end {
                 let key = edge_keys[i];
                 let child = edge_child[i];
@@ -749,25 +760,23 @@ fn lookup_edge(
     }
 }
 
-/// The canonical equivalence key of a character under [`matches_at`]'s comparison:
-/// `h == w || h.to_lowercase() == w.to_lowercase()`. Single ASCII lowercase chars use their
-/// byte value directly; other lowercase sequences are interned.
-fn fold_key_build(ch: char, interner: &mut HashMap<String, u32>) -> u32 {
+/// The single ASCII lowercase character key of `ch`, if its lowercase form is one ASCII char.
+/// ASCII keys are their lowercase byte (`0..128`); longer lowercase forms are interned above.
+fn ascii_lowercase_key(ch: char) -> Option<u32> {
     if ch.is_ascii() {
-        return ch.to_ascii_lowercase() as u32;
+        return Some(ch.to_ascii_lowercase() as u32);
     }
     let mut lower = ch.to_lowercase();
-    let first = lower.next().unwrap_or(ch);
-    let second = lower.next();
-    if second.is_none() && first.is_ascii() {
-        return first as u32;
+    let first = lower.next()?;
+    (lower.next().is_none() && first.is_ascii()).then_some(first as u32)
+}
+
+/// The canonical equivalence key of a character built into the pattern trie.
+fn fold_key_build(ch: char, interner: &mut HashMap<String, u32>) -> u32 {
+    if let Some(key) = ascii_lowercase_key(ch) {
+        return key;
     }
-    let mut folded = String::with_capacity(4);
-    folded.push(first);
-    if let Some(second) = second {
-        folded.push(second);
-        folded.extend(lower);
-    }
+    let folded: String = ch.to_lowercase().collect();
     if let Some(&id) = interner.get(&folded) {
         id
     } else {
@@ -779,24 +788,13 @@ fn fold_key_build(ch: char, interner: &mut HashMap<String, u32>) -> u32 {
 
 impl Automaton {
     fn text_key(&self, ch: char) -> Option<u32> {
-        if ch.is_ascii() {
-            return Some(ch.to_ascii_lowercase() as u32);
-        }
-        let mut lower = ch.to_lowercase();
-        let first = lower.next()?;
-        let second = lower.next();
-        if second.is_none() && first.is_ascii() {
-            return Some(first as u32);
+        if let Some(key) = ascii_lowercase_key(ch) {
+            return Some(key);
         }
         if self.interner.is_empty() {
             return None;
         }
-        let mut folded = String::with_capacity(4);
-        folded.push(first);
-        if let Some(second) = second {
-            folded.push(second);
-            folded.extend(lower);
-        }
+        let folded: String = ch.to_lowercase().collect();
         self.interner.get(&folded).copied()
     }
 
@@ -946,12 +944,14 @@ fn user_folders(text: &str) -> Option<String> {
                         )
                     })
                     .unwrap_or(after.len());
+                if name_len == 0 {
+                    i += head.len();
+                    continue;
+                }
                 let output = out.get_or_insert_with(|| String::with_capacity(text.len()));
                 output.push_str(&text[copied..i]);
                 output.push_str(head);
-                if name_len > 0 {
-                    output.push_str(USER);
-                }
+                output.push_str(USER);
                 i += head.len() + name_len;
                 copied = i;
                 continue;
@@ -1466,5 +1466,468 @@ mod tests {
         );
         // Longer terms still match inside words.
         assert_eq!(Scrubber::bare().term("abc").scrub("xabcx"), "x<private>x");
+    }
+
+    /// The pre-optimization scrub pipeline, kept as a byte-identical oracle for the fast paths.
+    fn sequential_scrub(text: &str, terms: &[String], user: Option<&str>) -> String {
+        let mut out = replace_tokens(text, email_at).unwrap_or_else(|| text.to_owned());
+        let mut ordered: Vec<&String> = terms.iter().collect();
+        ordered.sort_by_key(|term| std::cmp::Reverse(term.len()));
+        for term in ordered {
+            let replaced = if term.trim().len() >= 3 {
+                replace_any_case(&out, term, PRIVATE)
+            } else {
+                replace_word(&out, term, PRIVATE)
+            };
+            if let Some(replaced) = replaced {
+                out = replaced;
+            }
+        }
+        out = legacy_user_folders(&out);
+        out = replace_tokens(&out, ipv4_at).unwrap_or(out);
+        out = replace_tokens(&out, legacy_ipv6_at).unwrap_or(out);
+        out = replace_tokens(&out, uuid_at).unwrap_or(out);
+        if let Some(user) = user
+            && let Some(replaced) = replace_word(&out, user, USER)
+        {
+            out = replaced;
+        }
+        out
+    }
+
+    /// The original folder scan, before the byte scanner replaced it.
+    fn legacy_user_folders(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        'scan: while !rest.is_empty() {
+            for parent in ["Users", "home"] {
+                for sep in ["/", "\\\\", "\\"] {
+                    let head = format!("{sep}{parent}{sep}");
+                    if let Some(after) = rest.strip_prefix(head.as_str()) {
+                        let name_len = after
+                            .find(|c: char| {
+                                matches!(
+                                    c,
+                                    '/' | '\\' | '"' | '\'' | '\n' | '\r' | ')' | ']' | ',' | ';'
+                                )
+                            })
+                            .unwrap_or(after.len());
+                        out.push_str(&head);
+                        if name_len > 0 {
+                            out.push_str(USER);
+                        }
+                        rest = &after[name_len..];
+                        continue 'scan;
+                    }
+                }
+            }
+            let c = rest.chars().next().unwrap_or_default();
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        out
+    }
+
+    /// The original IPv6 scan, before it was rewritten over bytes.
+    fn legacy_ipv6_at(bytes: &[u8], i: usize) -> Option<(usize, &'static str)> {
+        if !starts_token(bytes, i) {
+            return None;
+        }
+        let len = bytes[i..]
+            .iter()
+            .take_while(|b| b.is_ascii_hexdigit() || **b == b':')
+            .count();
+        let token = std::str::from_utf8(&bytes[i..i + len]).ok()?;
+        // One colon after it ends the sentence (`2001:db8::1: refused`); a `::` is the address's.
+        let trimmed = token.trim_end_matches(':');
+        let mut token = if token.len() - trimmed.len() >= 2 {
+            &token[..trimmed.len() + 2]
+        } else {
+            trimmed
+        };
+        let mut end = i + token.len();
+        // An IPv4 address in the last two groups' place: the hex part is what comes before it.
+        let mut quad = false;
+        if bytes.get(end) == Some(&b'.')
+            && let Some(colon) = token.rfind(':')
+            && let Some(quad_end) = dotted_quad(bytes, i + colon + 1)
+        {
+            token = &token[..=colon];
+            end = quad_end;
+            quad = true;
+        }
+        let hex = if quad {
+            &token[..token.len() - 1]
+        } else {
+            token
+        };
+        let groups: Vec<&str> = hex.split(':').collect();
+        let filled = groups.iter().filter(|g| !g.is_empty()).count() + if quad { 2 } else { 0 };
+        let digit = |g: &&str| g.bytes().any(|b| b.is_ascii_digit());
+        // Every colon in a `::`, as in a code path (`a::b`): only a digit tells an address apart.
+        // A single colon never stands in a path, so an address of letters only
+        // (`fdab:cdef::abcd`) is hidden too.
+        let pathish = !token.replace("::", "").contains(':');
+        let path_like = !quad && filled == 2 && pathish;
+        let ok = groups.iter().all(|g| g.len() <= 4)
+            && (filled == 8 || (token.contains("::") && filled >= 2))
+            && (quad || !pathish || groups.iter().any(digit))
+            && (!path_like
+                || groups
+                    .iter()
+                    .rev()
+                    .find(|g| !g.is_empty())
+                    .is_some_and(digit));
+        (ok && ends_token(bytes, end)).then_some((end - i, IP))
+    }
+
+    fn scrubber_for_terms(terms: &[String], user: Option<&str>) -> (Scrubber, Vec<String>) {
+        let mut scrubber = match user {
+            Some(user) => Scrubber::bare().with_user(user),
+            None => Scrubber::bare(),
+        };
+        let mut kept: Vec<String> = Vec::new();
+        for term in terms {
+            if !term.trim().is_empty() && !kept.contains(term) {
+                kept.push(term.clone());
+                scrubber = scrubber.term(term.as_str());
+            }
+        }
+        (scrubber, kept)
+    }
+
+    struct DetRng(u64);
+
+    impl DetRng {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, choices: &[&'a str]) -> &'a str {
+            choices[self.below(choices.len())]
+        }
+    }
+
+    fn random_terms_and_text(seed: u64, edge_cases: bool) -> (Vec<String>, String) {
+        let mut rng = DetRng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let term_atoms: &[&str] = if edge_cases {
+            &[
+                "a",
+                "b",
+                "A",
+                "z",
+                "Z",
+                "0",
+                "_",
+                " ",
+                "  ",
+                "\t",
+                "<",
+                ">",
+                "<p",
+                "e>",
+                "ab",
+                "AB",
+                "aB",
+                "abc",
+                "ABC",
+                "foo",
+                "FOO",
+                "bar",
+                "foo bar",
+                "foo<bar",
+                "<private>",
+                "private",
+                "email",
+                "<email>",
+                "é",
+                "É",
+                "K",
+                "İ",
+                "i\u{307}",
+                "ß",
+                "ſ",
+                "中",
+                "Σ",
+                "ς",
+                "σ",
+                "-",
+                ".",
+                ":",
+                "/",
+                "\\",
+                "@",
+            ]
+        } else {
+            &[
+                "a", "b", "A", "z", "Z", "0", "_", "-", ".", ":", "/", "\\", "@", "ab", "AB", "aB",
+                "abc", "ABC", "foo", "FOO", "bar", "foo bar", "secret", "é", "É", "K", "İ",
+                "i\u{307}", "ß", "ſ", "中", "Σ", "ς", "σ",
+            ]
+        };
+        let text_atoms: &[&str] = &[
+            "a",
+            "b",
+            " ",
+            "  ",
+            "\t",
+            "\n",
+            "ab",
+            "abc",
+            "foo",
+            "bar",
+            "foo bar",
+            "FOO",
+            "secret-smp.example.net",
+            "bücher.example",
+            "<private>",
+            "<email>",
+            "<user>",
+            "<ab>",
+            "<K>",
+            "<x>",
+            "é",
+            "É",
+            "K",
+            "k",
+            "K",
+            "İ",
+            "i\u{307}",
+            "ß",
+            "ſ",
+            "中",
+            "Σ",
+            "ς",
+            "σ",
+            "-",
+            ".",
+            ":",
+            "/",
+            "\\",
+            "@",
+            ",",
+            ";",
+            ")",
+            "]",
+            "'",
+            "\"",
+            "ana.b+mc@example.org",
+            "192.168.1.20:25565",
+            "fd00::1",
+            "2001:db8::1:",
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+            "/home/ana/x",
+            "C:\\Users\\Ana Silva\\x",
+        ];
+        let nterms = rng.below(8);
+        let mut terms = Vec::new();
+        for _ in 0..nterms {
+            let parts = 1 + rng.below(3);
+            let mut term = String::new();
+            for _ in 0..parts {
+                term.push_str(rng.pick(term_atoms));
+            }
+            if edge_cases && rng.below(6) == 0 {
+                term.push(' ');
+            }
+            if edge_cases && rng.below(10) == 0 {
+                term.insert(0, ' ');
+            }
+            terms.push(term);
+        }
+        let ntext = rng.below(24);
+        let mut text = String::new();
+        for _ in 0..ntext {
+            if !terms.is_empty() && rng.below(4) == 0 {
+                let term = &terms[rng.below(terms.len())];
+                match rng.below(3) {
+                    0 => text.push_str(term),
+                    1 => text.push_str(&term.to_uppercase()),
+                    _ => text.push_str(&term.to_lowercase()),
+                }
+            } else {
+                text.push_str(rng.pick(text_atoms));
+            }
+        }
+        (terms, text)
+    }
+
+    #[test]
+    fn scrub_matches_sequential_reference_on_deterministic_random_cases() {
+        for seed in 0..300u64 {
+            let edge_cases = seed.is_multiple_of(3);
+            let (terms, text) = random_terms_and_text(seed, edge_cases);
+            let user = (seed % 4 == 0).then_some("Ana");
+            let (scrubber, kept) = scrubber_for_terms(&terms, user);
+            assert_eq!(
+                scrubber.scrub(&text),
+                sequential_scrub(&text, &kept, user),
+                "seed={seed} terms={terms:?} text={text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_terms_are_ignored_and_knows_is_exact() {
+        let s = Scrubber::bare()
+            .term("")
+            .term("   ")
+            .term("\t\n")
+            .term("Secret");
+        assert_eq!(s.terms.len(), 1);
+        assert_eq!(
+            s.scrub("Secret secret SECRET"),
+            "<private> <private> <private>"
+        );
+        assert!(s.knows("Secret"));
+        assert!(!s.knows("secret"));
+        assert!(!s.knows(""));
+        assert!(!s.knows("   "));
+        assert!(!s.knows("Secret "));
+
+        let s = s.term("Secret").term("").term("  ");
+        assert_eq!(s.terms.len(), 1);
+        assert_eq!(s.scrub("Secret"), "<private>");
+
+        let empty = Scrubber::bare().term("").term(" \u{2003}\n");
+        assert!(empty.terms.is_empty());
+        assert_eq!(empty.scrub("plain /home/ana/x"), "plain /home/<user>/x");
+    }
+
+    #[test]
+    fn dedup_growth_duplicates_and_clone_keep_terms_and_matcher() {
+        let mut s = Scrubber::bare();
+        let mut expected = Vec::new();
+        for i in 0..300 {
+            let term = format!("term{i}");
+            s = s.term(term.as_str()).term(term.as_str());
+            expected.push(term);
+            if i % 11 == 0 {
+                let other = format!("Term{i}");
+                s = s.term(other.as_str());
+                expected.push(other);
+            }
+        }
+        assert_eq!(s.terms.len(), expected.len());
+        for term in &expected {
+            assert!(s.knows(term), "{term:?}");
+        }
+        assert!(!s.knows("term9999"));
+
+        let before = s.scrub("term0 term299 Term0 missing");
+        assert_eq!(before, "<private> <private> <private> missing");
+        let cloned = s.clone();
+        assert_eq!(cloned.scrub("term0 term299 Term0 missing"), before);
+        let extended = cloned.clone().term("newterm");
+        assert!(extended.knows("newterm"));
+        assert!(!cloned.knows("newterm"));
+        assert_eq!(extended.scrub("newterm term0"), "<private> <private>");
+        assert_eq!(cloned.scrub("newterm term0"), "newterm <private>");
+    }
+
+    #[test]
+    fn whole_word_terms_keep_padded_and_non_ascii_rules() {
+        let terms: Vec<String> = [
+            "ab",
+            "Z",
+            "é",
+            "a?",
+            " ab ",
+            "secret<tag>",
+            "<private>",
+            "private",
+            "foo bar",
+            "foo",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let (s, kept) = scrubber_for_terms(&terms, Some("Ana"));
+        for text in [
+            "ab xab ab_x <ab> <é> é xé éx é!",
+            "a? xa? a?x a?",
+            "x ab y  ab  z",
+            "secret<tag> <private> private ana ANA",
+            "foo bar foo foobar <private>secret<tag>",
+        ] {
+            assert_eq!(
+                s.scrub(text),
+                sequential_scrub(text, &kept, Some("Ana")),
+                "text={text:?}"
+            );
+        }
+        assert_eq!(
+            s.scrub("<private> <email> <ab> private"),
+            "<private> <email> <ab> <private>"
+        );
+    }
+
+    #[test]
+    fn unicode_fold_keys_match_per_character_case_folding() {
+        let atoms = [
+            "a", "A", "b", "B", "k", "K", "s", "S", "i", "I", "İ", "ı", "i\u{307}", "ſ", "K", "é",
+            "É", "ß", "ẞ", "Σ", "σ", "ς", "中", "ǅ", "ǆ", "Ǆ", "ﬀ",
+        ];
+        for atom in atoms {
+            let terms = vec![format!("x{atom}z")];
+            let (s, kept) = scrubber_for_terms(&terms, None);
+            for other in atoms {
+                let text = format!("x{other}z");
+                assert_eq!(
+                    s.scrub(&text),
+                    sequential_scrub(&text, &kept, None),
+                    "term={terms:?} text={text:?}"
+                );
+            }
+            let mixed = format!("x{}z X{}Z", atom.to_uppercase(), atom);
+            assert_eq!(
+                s.scrub(&mixed),
+                sequential_scrub(&mixed, &kept, None),
+                "term={terms:?} text={mixed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dense_match_overflow_falls_back_at_the_bound() {
+        let s = Scrubber::bare().term("abc");
+        let at_bound = "abc".repeat(MAX_OCCURRENCES);
+        assert_eq!(s.scrub(&at_bound), PRIVATE.repeat(MAX_OCCURRENCES));
+        let over_bound = "abc".repeat(MAX_OCCURRENCES + 1);
+        assert_eq!(s.scrub(&over_bound), PRIVATE.repeat(MAX_OCCURRENCES + 1));
+    }
+
+    #[test]
+    fn address_and_folder_scans_match_previous_algorithms() {
+        let atoms = [
+            "a", "b", "c", "d", "e", "f", "0", "1", "9", "A", "B", "F", ":", "::", ":::", ".",
+            "255", "256", "/", "\\", "Users", "home", "x", "\"", "'", "\n", "\r", ")", "]", ",",
+            ";", " ", "é", "中", "İ", "K",
+        ];
+        let mut rng = DetRng(0x0abc_def1_2345_6789);
+        for _ in 0..1_000 {
+            let mut text = String::new();
+            for _ in 0..rng.below(10) {
+                text.push_str(rng.pick(&atoms));
+            }
+            for (index, _) in text.char_indices() {
+                assert_eq!(
+                    ipv6_at(text.as_bytes(), index),
+                    legacy_ipv6_at(text.as_bytes(), index),
+                    "ipv6 text={text:?} index={index}"
+                );
+            }
+            let folders = user_folders(&text).unwrap_or_else(|| text.clone());
+            assert_eq!(folders, legacy_user_folders(&text), "folders text={text:?}");
+        }
     }
 }
