@@ -59,7 +59,7 @@ Frame rates are whole numbers, milliseconds have one decimal under 10, megabytes
 - `reports`: crash and bug reports and benchmarks, their data compressed with zstd.
 - `install_secrets`: per install, the SHA-256 of its delete secret (never the secret), from the `delete_hash` its batches carry; the first hash registered sticks. An install with rows but no registered hash cannot be deleted remotely until a batch registers one, and its rows expire as usual meanwhile — but that first registration is unauthenticated, so anyone who knows such an install's ID can register a hash of their choosing and then delete its rows, or block the owner by registering first; once the owner's own batch registers a hash, deleting the install removes all its rows.
 - `perf_daily`: the totals per day, rebuilt from `perf` when a day changes (new sessions, a deletion).
-- `perf_breakdown_daily`, `perf_slow_frames_daily`: the hardware-class and slow-frame totals per day, with that day's distinct installs, rebuilt with `perf_daily` and dropped with the raw rows when they expire.
+- `perf_breakdown_daily`, `perf_slow_frames_daily`: the hardware-class and slow-frame totals per day, with that day's distinct installs, rebuilt with `perf_daily` and dropped with the raw rows when they expire. They carry install IDs while retained; an executable rollback to a build from before these tables must drop both (and `schema_migrations`) so deletion and retention still cover them. `schema_migrations` records that their creation and historical-day backfill completed atomically.
 
 Measured: **about 200 bytes per play session** on disk, indexes included (`tests/server.rs`, 10 000 sessions). 1 000 players playing twice a day for 180 days is about 70 MB.
 

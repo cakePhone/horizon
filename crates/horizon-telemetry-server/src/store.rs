@@ -392,32 +392,31 @@ impl Store {
     pub fn expire(&mut self, oldest_day: u32) -> rusqlite::Result<usize> {
         // A day's totals are final before its rows go.
         self.rebuild_dirty()?;
-        let mut n = self
-            .db
-            .execute("DELETE FROM perf WHERE day < ?1", [oldest_day])?;
-        n += self
-            .db
-            .execute("DELETE FROM reports WHERE day < ?1", [oldest_day])?;
-        // These summaries only covered the retained raw rows; they go with them.
-        self.db.execute(
+        // Raw rows and both install-bearing summaries leave together; a failure must not leave
+        // a summary for raw rows that are already gone.
+        let tx = self.db.transaction()?;
+        let mut n = tx.execute("DELETE FROM perf WHERE day < ?1", [oldest_day])?;
+        n += tx.execute("DELETE FROM reports WHERE day < ?1", [oldest_day])?;
+        tx.execute(
             "DELETE FROM perf_breakdown_daily WHERE day < ?1",
             [oldest_day],
         )?;
-        self.db.execute(
+        tx.execute(
             "DELETE FROM perf_slow_frames_daily WHERE day < ?1",
             [oldest_day],
         )?;
-        self.db.execute(
+        tx.execute(
             "DELETE FROM systems WHERE id NOT IN (SELECT system FROM perf)
              AND id NOT IN (SELECT system FROM reports WHERE system IS NOT NULL)",
             [],
         )?;
         // A hash with no rows left protects nothing (its install can register fresh).
-        self.db.execute(
+        tx.execute(
             "DELETE FROM install_secrets WHERE install NOT IN (SELECT install FROM perf)
              AND install NOT IN (SELECT install FROM reports)",
             [],
         )?;
+        tx.commit()?;
         Ok(n)
     }
 
@@ -1434,6 +1433,43 @@ mod tests {
         assert_eq!(expired["breakdowns"], serde_json::json!({}));
         assert_eq!(expired["slow_frames"], serde_json::json!([]));
         assert_ne!(expired["groups"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn expiry_rolls_back_raw_rows_when_a_summary_delete_fails() {
+        let base = 20_765;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        store.rebuild_dirty().unwrap();
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER fail_slow_delete BEFORE DELETE ON perf_slow_frames_daily
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        assert!(store.expire(base + 2).is_err());
+        let perf_rows: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM perf", [], |r| r.get(0))
+            .unwrap();
+        let breakdown_rows: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM perf_breakdown_daily", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(perf_rows > 0, "raw rows stay when a summary delete fails");
+        assert!(
+            breakdown_rows > 0,
+            "earlier summary deletes roll back with the raw rows"
+        );
+        store
+            .db
+            .execute_batch("DROP TRIGGER fail_slow_delete;")
+            .unwrap();
+        assert!(store.expire(base + 2).unwrap() > 0);
+        check_matches_raw(&mut store, base, base + 3, 1, "after retried expiry");
     }
 
     #[test]
