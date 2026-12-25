@@ -70,6 +70,9 @@ pub enum Msg {
     Owner(bool),
     /// Credential-free result from a background account operation.
     AccountStatus(String, u64, crate::account::session::Status),
+    /// Like [`Msg::AccountStatus`], and the job also saved a changed profile name or skin to
+    /// accounts.json, so the window reloads its account list.
+    AccountRefreshed(String, u64, crate::account::session::Status),
     AccountProgress(String, u64, crate::account::session::Phase),
     AccountHead(String, Option<String>, Option<Vec<[u8; 4]>>, bool),
     AccountRemoved(String, u64, Result<bool, String>),

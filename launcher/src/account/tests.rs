@@ -2804,8 +2804,17 @@ fn a_refresh_saves_a_renewed_profile_and_leaves_an_unchanged_one() {
     let file = dir.join("accounts.json");
     accounts.save_to(&file).unwrap();
     // The services' profile has a skin and a cape now; the saved one has neither.
-    let status = session::refresh_with(&ep, Some("test-client"), &store, &notch(), &file);
-    assert_eq!(status.state, session::State::Ready);
+    let refreshed = session::refresh_account_tracked(
+        &ep,
+        Some("test-client"),
+        &store,
+        &notch(),
+        &file,
+        true,
+        &|_| {},
+    );
+    assert_eq!(refreshed.status.state, session::State::Ready);
+    assert!(refreshed.profile_changed, "the saved profile changed");
     let saved = Accounts::load_from(&file);
     let account = saved.find(UUID).unwrap();
     assert!(account.skin.is_some() && account.cape.is_some());
@@ -2814,7 +2823,20 @@ fn a_refresh_saves_a_renewed_profile_and_leaves_an_unchanged_one() {
     let text = serde_json::to_string(&saved).unwrap();
     std::fs::write(&file, &text).unwrap();
     let renewed = saved.find(UUID).unwrap().clone();
-    session::refresh_with(&ep, Some("test-client"), &store, &renewed, &file);
+    let unchanged = session::refresh_account_tracked(
+        &ep,
+        Some("test-client"),
+        &store,
+        &renewed,
+        &file,
+        false,
+        &|_| {},
+    );
+    assert_eq!(unchanged.status.state, session::State::Ready);
+    assert!(
+        !unchanged.profile_changed,
+        "an unchanged profile does not reload accounts"
+    );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     let _ = std::fs::remove_dir_all(&dir);
 }

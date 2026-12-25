@@ -1052,15 +1052,21 @@ impl Launcher {
                 let store = account::store();
                 let mut status =
                     account::session::status_with_progress(store, &account.uuid, &progress);
+                let mut profile_changed = false;
                 if renew_due && account::session::renew_ahead(&status, account::session::now_secs())
                 {
-                    if let Ok(renewed) =
-                        account::session::refresh_with_progress(&account.uuid, &progress)
+                    if let Ok(refreshed) =
+                        account::session::refresh_with_progress_tracked(&account.uuid, &progress)
                     {
-                        status = renewed;
+                        status = refreshed.status;
+                        profile_changed = refreshed.profile_changed;
                     }
                 }
-                let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
+                let _ = tx.send(if profile_changed {
+                    Msg::AccountRefreshed(account.uuid, generation, status)
+                } else {
+                    Msg::AccountStatus(account.uuid, generation, status)
+                });
             });
         }
     }
@@ -1083,9 +1089,16 @@ impl Launcher {
             let progress = |phase| {
                 let _ = tx.send(Msg::AccountProgress(uuid.clone(), generation, phase));
             };
-            let status = account::session::recheck_with_progress(&uuid, &progress)
-                .unwrap_or_else(|_| account::session::status(account::store(), &uuid));
-            let _ = tx.send(Msg::AccountStatus(uuid, generation, status));
+            let (status, profile_changed) =
+                match account::session::recheck_with_progress_tracked(&uuid, &progress) {
+                    Ok(refreshed) => (refreshed.status, refreshed.profile_changed),
+                    Err(_) => (account::session::status(account::store(), &uuid), false),
+                };
+            let _ = tx.send(if profile_changed {
+                Msg::AccountRefreshed(uuid, generation, status)
+            } else {
+                Msg::AccountStatus(uuid, generation, status)
+            });
         });
     }
 
@@ -1129,8 +1142,13 @@ impl Launcher {
                 let _ = tx.send(Msg::AccountProgress(uuid.clone(), generation, phase));
             };
             progress(account::session::Phase::Keychain);
-            if let Ok(status) = account::session::refresh_with_progress(&uuid, &progress) {
-                let _ = tx.send(Msg::AccountStatus(uuid, generation, status));
+            if let Ok(refreshed) = account::session::refresh_with_progress_tracked(&uuid, &progress)
+            {
+                let _ = tx.send(if refreshed.profile_changed {
+                    Msg::AccountRefreshed(uuid, generation, refreshed.status)
+                } else {
+                    Msg::AccountStatus(uuid, generation, refreshed.status)
+                });
             } else {
                 // It may have been removed through the CLI while this window was open.
                 let _ = tx.send(Msg::AccountRemoved(

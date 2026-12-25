@@ -2,6 +2,44 @@
 use super::*;
 
 impl Launcher {
+    /// Applies one background account status; a refresh that saved a new profile name or skin
+    /// reloads the account list and profile heads.
+    fn apply_account_status(
+        &mut self,
+        uuid: String,
+        generation: u64,
+        status: account::session::Status,
+        profile_changed: bool,
+    ) {
+        if self.auth_busy.get(&uuid) != Some(&generation) {
+            return;
+        }
+        self.auth_busy.remove(&uuid);
+        self.auth_progress.remove(&uuid);
+        // A recheck Play asked for behind this job runs now that it has ended.
+        self.retry_pending_recheck();
+        if self.accounts.find(&uuid).is_some() {
+            if status.state == account::session::State::Ready {
+                self.owner = Some(true);
+            }
+            self.auth_status.insert(uuid, status);
+            // A refresh that saved a new name or skin: show it now. Status-only answers leave
+            // accounts.json unread on the UI thread.
+            if profile_changed {
+                let saved = Accounts::load();
+                if saved != self.accounts {
+                    self.accounts = saved;
+                    self.load_profile_heads();
+                }
+            }
+        }
+        self.keychain = account::no_keychain(&self.accounts.accounts);
+        // A start under way shows it itself, with the rest it has to say.
+        if self.starting_client.is_none() {
+            self.client_error = account::with_unsaved(self.client_error.take());
+        }
+    }
+
     pub(crate) fn drain(&mut self, window: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let mut changed = false;
         // A game said which shader API it serves: the packs judged by the launcher's own line
@@ -92,30 +130,10 @@ impl Launcher {
                     }
                 }
                 Msg::AccountStatus(uuid, generation, status) => {
-                    if self.auth_busy.get(&uuid) != Some(&generation) {
-                        continue;
-                    }
-                    self.auth_busy.remove(&uuid);
-                    self.auth_progress.remove(&uuid);
-                    // A recheck Play asked for behind this job runs now that it has ended.
-                    self.retry_pending_recheck();
-                    if self.accounts.find(&uuid).is_some() {
-                        if status.state == account::session::State::Ready {
-                            self.owner = Some(true);
-                        }
-                        self.auth_status.insert(uuid, status);
-                        // A refresh may have saved a new name or skin: show it now.
-                        let saved = Accounts::load();
-                        if saved != self.accounts {
-                            self.accounts = saved;
-                            self.load_profile_heads();
-                        }
-                    }
-                    self.keychain = account::no_keychain(&self.accounts.accounts);
-                    // A start under way shows it itself, with the rest it has to say.
-                    if self.starting_client.is_none() {
-                        self.client_error = account::with_unsaved(self.client_error.take());
-                    }
+                    self.apply_account_status(uuid, generation, status, false);
+                }
+                Msg::AccountRefreshed(uuid, generation, status) => {
+                    self.apply_account_status(uuid, generation, status, true);
                 }
                 Msg::AccountRemoved(uuid, generation, result) => {
                     if self.auth_busy.get(&uuid) != Some(&generation) {
@@ -1073,6 +1091,157 @@ fn format_start_crash_action(action: backend::StartCrashAction, home: &std::path
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::VisualContext as _;
+    use std::path::Path;
+
+    const STATUS_TEST_UUID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn write_accounts(home: &Path, name: &str) {
+        let accounts = serde_json::json!({
+            "accounts": [{
+                "uuid": STATUS_TEST_UUID,
+                "name": name,
+                "skin": ["local-test-skin", "classic"],
+                "cape": null,
+            }],
+            "selected": STATUS_TEST_UUID,
+        });
+        std::fs::create_dir_all(home).unwrap();
+        std::fs::write(
+            home.join("accounts.json"),
+            serde_json::to_vec_pretty(&accounts).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn ready_status() -> account::session::Status {
+        account::session::Status {
+            state: account::session::State::Ready,
+            expires_at: None,
+            message: "Ready for online play".into(),
+        }
+    }
+
+    /// Runs one window-level status test in a child process: the launcher's homes and page
+    /// environment are process-global, and the specimen page skips startup threads.
+    fn run_status_test(test: &str, marker: &str, initial_name: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let launcher_home = root.path().join("launcher");
+        write_accounts(&launcher_home, initial_name);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--include-ignored", "--exact", test, "--nocapture"]);
+        for (name, path) in [
+            ("HORIZON_LAUNCHER_HOME", launcher_home),
+            ("HORIZON_HOME", root.path().join("game")),
+            (
+                "HORIZON_LAUNCHER_LOCATION_FILE",
+                root.path().join("location.json"),
+            ),
+            ("XDG_DATA_HOME", root.path().join("data")),
+            ("XDG_CONFIG_HOME", root.path().join("config")),
+            ("XDG_CACHE_HOME", root.path().join("cache")),
+            ("HORIZON_LAUNCHER_TRASH", root.path().join("trash")),
+            ("HORIZON_LAUNCHER_CLIPBOARD", root.path().join("clipboard")),
+            ("HORIZON_LAUNCHER_DESKTOP", root.path().join("desktop")),
+            ("HOME", root.path().join("home")),
+        ] {
+            child.env(name, path);
+        }
+        let out = child
+            .env("HORIZON_LAUNCHER_PAGE", "specimen")
+            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+            .env("HORIZON_NO_AUDIO", "1")
+            .env("HORIZON_NO_KEYCHAIN", "1")
+            .env("HORIZON_TELEMETRY_URL", "off")
+            .env(marker, "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[gpui::test]
+    fn a_status_without_a_profile_change_does_not_reload_accounts(cx: &mut gpui::TestAppContext) {
+        const CHILD: &str = "HORIZON_ACCOUNT_STATUS_NO_RELOAD";
+        if std::env::var_os(CHILD).is_none() {
+            run_status_test(
+                "launcher_messages::tests::a_status_without_a_profile_change_does_not_reload_accounts",
+                CHILD,
+                "Old Name",
+            );
+            return;
+        }
+        let home = backend::data_dir();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.accounts.accounts[0].name, "Old Name");
+            // Another process changes accounts.json while the window is open. A status-only
+            // answer must not read it back on the UI thread.
+            write_accounts(&home, "Disk Name");
+            let generation = this.begin_auth_job(STATUS_TEST_UUID).unwrap();
+            this.tx
+                .send(Msg::AccountStatus(
+                    STATUS_TEST_UUID.into(),
+                    generation,
+                    ready_status(),
+                ))
+                .unwrap();
+            this.drain(window, cx);
+            assert_eq!(
+                this.accounts.accounts[0].name, "Old Name",
+                "a status-only answer reloaded accounts.json"
+            );
+            assert_eq!(
+                this.auth_status.get(STATUS_TEST_UUID).unwrap().state,
+                account::session::State::Ready
+            );
+            assert_eq!(this.owner, Some(true));
+            assert!(this.auth_busy.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_status_that_saved_a_changed_profile_reloads_the_account_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        const CHILD: &str = "HORIZON_ACCOUNT_STATUS_PROFILE_CHANGED";
+        if std::env::var_os(CHILD).is_none() {
+            run_status_test(
+                "launcher_messages::tests::a_status_that_saved_a_changed_profile_reloads_the_account_row",
+                CHILD,
+                "Old Name",
+            );
+            return;
+        }
+        let home = backend::data_dir();
+        let (launcher, cx) = cx.add_window_view(Launcher::new);
+        let window = cx.window_handle();
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.accounts.accounts[0].name, "Old Name");
+            // A refresh saved the account's new name and skin.
+            write_accounts(&home, "New Name");
+            let generation = this.begin_auth_job(STATUS_TEST_UUID).unwrap();
+            this.tx
+                .send(Msg::AccountRefreshed(
+                    STATUS_TEST_UUID.into(),
+                    generation,
+                    ready_status(),
+                ))
+                .unwrap();
+            this.drain(window, cx);
+            assert_eq!(this.accounts.accounts[0].name, "New Name");
+            assert_eq!(this.accounts.selected.as_deref(), Some(STATUS_TEST_UUID));
+            assert_eq!(
+                this.auth_status.get(STATUS_TEST_UUID).unwrap().state,
+                account::session::State::Ready
+            );
+        });
+    }
 
     #[test]
     fn the_mojang_download_offer_keeps_the_version_that_failed() {
