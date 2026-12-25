@@ -976,8 +976,6 @@ impl Downloader {
             if artifact.sha1.len() != 40 || !artifact.sha1.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(Failure::permanent("Artifact requires a 40-character SHA-1"));
             }
-            let slot = SlotGate::new(self.files.clone(), self.metrics.clone());
-            slot.acquire(cancel).await?;
             let lock = {
                 let mut paths = self.paths.lock().unwrap_or_else(|e| e.into_inner());
                 match paths.get(&artifact.path).and_then(Weak::upgrade) {
@@ -990,6 +988,10 @@ impl Downloader {
                 }
             };
             let _unique = cancellable(cancel, lock.acquire()).await?.unwrap();
+            // After the path's lock: a retry gives its slot up and must get it back, so a second
+            // download of the same file may not wait for that lock with the slot.
+            let slot = SlotGate::new(self.files.clone(), self.metrics.clone());
+            slot.acquire(cancel).await?;
             let parent = artifact
                 .path
                 .parent()

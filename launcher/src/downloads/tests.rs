@@ -539,6 +539,32 @@ async fn retrying_files_wait_for_retry_after_without_holding_a_file_slot() {
 }
 
 #[tokio::test]
+async fn a_retry_gets_its_slot_back_while_the_same_file_is_asked_for_twice() {
+    let body = data(64);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Downloader::new(Config {
+        files: 1,
+        ..config()
+    })
+    .unwrap();
+    let artifact = server.artifact(&dir.path().join("same"), "/unavailable", &body);
+    let cancel = AtomicBool::new(false);
+    let both = async {
+        tokio::join!(
+            engine.download(&artifact, &cancel),
+            engine.download(&artifact, &cancel)
+        )
+    };
+    let (first, second) = tokio::time::timeout(Duration::from_secs(5), both)
+        .await
+        .expect("the two downloads wait for each other");
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
+}
+
+#[tokio::test]
 async fn repeated_transient_failures_stop_at_the_retry_limit_with_backoff() {
     let body = data(64);
     let dir = tempfile::tempdir().unwrap();
