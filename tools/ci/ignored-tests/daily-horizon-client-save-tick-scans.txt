@@ -1,0 +1,2 @@
+# Save and tick-unload scan order regression (prepared resources).
+horizon-client game::persist::tests::save_bytes_match_single_batch_and_eager_paths_across_chunk_borders lib daily resources

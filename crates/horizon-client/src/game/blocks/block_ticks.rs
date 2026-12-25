@@ -13,6 +13,32 @@ pub(super) struct TickingList {
     generation: u64,
 }
 
+/// Drops the comparator outputs, hopper states and moving pistons of chunks
+/// that left. More than two removals at once share one retain per map, so a
+/// mass unload scans each map once instead of once per chunk; one or two keep
+/// the direct per-key path. Surviving entries keep their map order either way.
+fn retain_removed_chunk_machines(
+    removed: &[(i32, i32)],
+    comparators: &mut FxHashMap<BlockPos, i32>,
+    hoppers: &mut FxHashMap<(i32, i32, i32), super::machines::HopperState>,
+    moving_pistons: &mut Vec<(BlockPos, horizon_world::level::MovingPiston)>,
+) {
+    if removed.len() > 2 {
+        let removed: horizon_client::fast_hash::FxHashSet<(i32, i32)> =
+            removed.iter().copied().collect();
+        comparators.retain(|p, _| !removed.contains(&(p.x >> 4, p.z >> 4)));
+        hoppers.retain(|p, _| !removed.contains(&(p.0 >> 4, p.2 >> 4)));
+        // Its moving pistons were saved with it and load back with it.
+        moving_pistons.retain(|(p, _)| !removed.contains(&(p.x >> 4, p.z >> 4)));
+    } else {
+        for &key in removed {
+            comparators.retain(|p, _| (p.x >> 4, p.z >> 4) != key);
+            hoppers.retain(|p, _| (p.0 >> 4, p.2 >> 4) != key);
+            moving_pistons.retain(|(p, _)| (p.x >> 4, p.z >> 4) != key);
+        }
+    }
+}
+
 impl Game<'_> {
     /// ServerLevel.tick block phases: scheduled ticks, random ticks in the
     /// chunks the tickets simulate, block events and moving pistons.
@@ -632,7 +658,17 @@ impl Game<'_> {
         for &key in &returned {
             self.register_returned_chunk_ticks(key);
         }
-        for &key in self.tick_chunks.removed() {
+        let removed = self.tick_chunks.removed();
+        {
+            let ticks = &mut self.block_ticks;
+            retain_removed_chunk_machines(
+                removed,
+                &mut ticks.comparator_outputs,
+                &mut self.hoppers,
+                &mut ticks.moving_pistons,
+            );
+        }
+        for &key in removed {
             self.random_tick_sections.remove(&key);
             self.portals.sections.remove(&key);
             self.portals.travel_sections.remove(&key);
@@ -641,14 +677,6 @@ impl Game<'_> {
             self.end.gateway_sections.remove(&key);
             self.block_ticks
                 .remove_chunk(horizon_core::position::ChunkPos::new(key.0, key.1));
-            self.block_ticks
-                .comparator_outputs
-                .retain(|p, _| (p.x >> 4, p.z >> 4) != key);
-            self.hoppers.retain(|p, _| (p.0 >> 4, p.2 >> 4) != key);
-            // Its moving pistons were saved with it and load back with it.
-            self.block_ticks
-                .moving_pistons
-                .retain(|(p, _)| (p.x >> 4, p.z >> 4) != key);
             // Modified chunks already wrote inhabited time in `attach_save_data` and reload it in
             // `register_chunk_ticks`; unmodified chunks drop unsaved increments, matching vanilla's
             // `ChunkAccess.inhabitedTime` field lifetime.
@@ -876,6 +904,86 @@ pub(in crate::game) fn standing_feet(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removed_chunk_machine_pruning_matches_per_key_retains() {
+        use super::retain_removed_chunk_machines;
+        use crate::game::machines::HopperState;
+        use horizon_client::fast_hash::FxHashMap;
+        use horizon_core::geometry::Direction;
+        use horizon_core::position::BlockPos;
+        use horizon_world::level::MovingPiston;
+        use horizon_world::registry::BlockStateId;
+
+        let mut comparators: FxHashMap<BlockPos, i32> = FxHashMap::default();
+        let mut hoppers: FxHashMap<(i32, i32, i32), HopperState> = FxHashMap::default();
+        let mut pistons: Vec<(BlockPos, MovingPiston)> = Vec::new();
+        for cx in -2..=2 {
+            for cz in -2..=2 {
+                for slot in 0..5 {
+                    let p = BlockPos::new(cx * 16 + slot, 64 + slot, cz * 16 + slot);
+                    comparators.insert(p, cx * 7 + cz * 3 + slot);
+                    hoppers.insert((p.x, 65 + slot, p.z), HopperState::with_cooldown(slot));
+                    pistons.push((
+                        BlockPos::new(p.x, 80 + slot, p.z),
+                        MovingPiston {
+                            moved_state: BlockStateId(slot as u32),
+                            direction: Direction::East,
+                            extending: slot % 2 == 0,
+                            source: false,
+                            progress: slot as f32 / 8.0,
+                            progress_o: slot as f32 / 8.0,
+                            last_ticked: slot.into(),
+                            death_ticks: 0,
+                            id: (cx * 100 + cz * 10 + slot) as u64,
+                        },
+                    ));
+                }
+            }
+        }
+        let removed_sets = [
+            Vec::new(),
+            vec![(0, 0)],
+            vec![(1, -1), (-2, 0)],
+            vec![(0, 0), (1, 1), (-2, -2)],
+            vec![(0, 0), (1, 1), (-2, -2), (2, 2), (0, 2), (-1, 1), (2, -1)],
+            (0..14).map(|i| (i % 5 - 2, i / 5 - 1)).collect(),
+        ];
+        for removed in &removed_sets {
+            let mut old_comparators = comparators.clone();
+            let mut old_hoppers = hoppers.clone();
+            let mut old_pistons = pistons.clone();
+            for &key in removed {
+                old_comparators.retain(|p, _| (p.x >> 4, p.z >> 4) != key);
+                old_hoppers.retain(|p, _| (p.0 >> 4, p.2 >> 4) != key);
+                old_pistons.retain(|(p, _)| (p.x >> 4, p.z >> 4) != key);
+            }
+
+            let mut new_comparators = comparators.clone();
+            let mut new_hoppers = hoppers.clone();
+            let mut new_pistons = pistons.clone();
+            retain_removed_chunk_machines(
+                removed,
+                &mut new_comparators,
+                &mut new_hoppers,
+                &mut new_pistons,
+            );
+
+            let old_comparators: Vec<_> = old_comparators.into_iter().collect();
+            let new_comparators: Vec<_> = new_comparators.into_iter().collect();
+            assert_eq!(old_comparators, new_comparators, "{removed:?} comparators");
+            let old_hoppers: Vec<_> = old_hoppers
+                .into_iter()
+                .map(|(p, state)| (p, state.cooldown))
+                .collect();
+            let new_hoppers: Vec<_> = new_hoppers
+                .into_iter()
+                .map(|(p, state)| (p, state.cooldown))
+                .collect();
+            assert_eq!(old_hoppers, new_hoppers, "{removed:?} hoppers");
+            assert_eq!(old_pistons, new_pistons, "{removed:?} moving pistons");
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn air_chunks_draw_the_same_however_the_ticking_list_is_kept() {

@@ -693,28 +693,139 @@ pub(super) fn read_inhabited_time(
     }
 }
 
+/// Machine entries for one chunk in a save batch, grouped from the level's
+/// global maps in one pass. Each list keeps the order of its global map.
+#[derive(Default)]
+struct ChunkSaveMachineData {
+    attachments: Vec<((i32, i32, i32), horizon_mod_runtime::attachments::Attachments)>,
+    comparators: Vec<(BlockPos, i32)>,
+    hoppers: Vec<((i32, i32, i32), super::machines::HopperState)>,
+    moving_pistons: Vec<(BlockPos, MovingPiston)>,
+}
+
 impl Game<'_> {
     /// Saved ticks and the save time for a chunk about to be written.
     pub(super) fn attach_save_data(&self, chunk: &mut Chunk) {
-        let pos = ChunkPos::new(chunk.x, chunk.z);
-        let time = self.world.game_time;
-        let mut extras: ChunkExtras = chunk.saved.as_deref().cloned().unwrap_or_default();
-        extras.block_entity_attachments = self
+        let key = (chunk.x, chunk.z);
+        let attachments = self
             .world
             .block_entities
             .chunk_attachments(chunk.x, chunk.z);
+        self.attach_save_data_with(
+            chunk,
+            attachments,
+            self.block_ticks
+                .comparator_outputs
+                .iter()
+                .filter(move |(p, _)| (p.x >> 4, p.z >> 4) == key)
+                .map(|(p, output)| (*p, *output)),
+            self.hoppers
+                .iter()
+                .filter(move |(p, _)| (p.0 >> 4, p.2 >> 4) == key)
+                .map(|(p, state)| (*p, *state)),
+            self.block_ticks
+                .moving_pistons
+                .iter()
+                .filter(move |(p, _)| (p.x >> 4, p.z >> 4) == key)
+                .map(|(p, piston)| (*p, *piston)),
+        );
+    }
+    /// [`Self::attach_save_data`] for a save batch: scans the comparator,
+    /// hopper, moving-piston and block-entity-attachment maps once for all
+    /// chunks instead of once per chunk. A single chunk and a batch naming a
+    /// chunk twice keep the single-chunk path.
+    pub(super) fn attach_save_data_batch(&self, chunks: &mut [Chunk]) {
+        if chunks.len() <= 1 {
+            for chunk in chunks {
+                self.attach_save_data(chunk);
+            }
+            return;
+        }
+        let mut keys = horizon_client::fast_hash::FxHashSet::default();
+        keys.reserve(chunks.len());
+        if !chunks.iter().all(|chunk| keys.insert((chunk.x, chunk.z))) {
+            for chunk in chunks {
+                self.attach_save_data(chunk);
+            }
+            return;
+        }
+        let mut batch = self.collect_save_batch(&keys);
+        for chunk in chunks {
+            let data = batch.remove(&(chunk.x, chunk.z)).unwrap_or_default();
+            self.attach_save_data_with(
+                chunk,
+                data.attachments,
+                data.comparators.into_iter(),
+                data.hoppers.into_iter(),
+                data.moving_pistons.into_iter(),
+            );
+        }
+    }
+    fn collect_save_batch(
+        &self,
+        keys: &horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+    ) -> horizon_client::fast_hash::FxHashMap<(i32, i32), ChunkSaveMachineData> {
+        let mut batch: horizon_client::fast_hash::FxHashMap<(i32, i32), ChunkSaveMachineData> =
+            horizon_client::fast_hash::FxHashMap::default();
+        batch.reserve(keys.len());
+        for (key, attachments) in self
+            .world
+            .block_entities
+            .chunk_attachments_by_chunk(keys)
+        {
+            batch.entry(key).or_default().attachments = attachments;
+        }
+        for (p, output) in &self.block_ticks.comparator_outputs {
+            let key = (p.x >> 4, p.z >> 4);
+            if keys.contains(&key) {
+                batch
+                    .entry(key)
+                    .or_default()
+                    .comparators
+                    .push((*p, *output));
+            }
+        }
+        for (p, state) in &self.hoppers {
+            let key = (p.0 >> 4, p.2 >> 4);
+            if keys.contains(&key) {
+                batch.entry(key).or_default().hoppers.push((*p, *state));
+            }
+        }
+        for (p, piston) in &self.block_ticks.moving_pistons {
+            let key = (p.x >> 4, p.z >> 4);
+            if keys.contains(&key) {
+                batch
+                    .entry(key)
+                    .or_default()
+                    .moving_pistons
+                    .push((*p, *piston));
+            }
+        }
+        batch
+    }
+    fn attach_save_data_with(
+        &self,
+        chunk: &mut Chunk,
+        attachments: Vec<((i32, i32, i32), horizon_mod_runtime::attachments::Attachments)>,
+        comparators: impl Iterator<Item = (BlockPos, i32)>,
+        hoppers: impl Iterator<Item = ((i32, i32, i32), super::machines::HopperState)>,
+        moving_pistons: impl Iterator<Item = (BlockPos, MovingPiston)>,
+    ) {
+        let pos = ChunkPos::new(chunk.x, chunk.z);
+        let time = self.world.game_time;
+        let mut extras: ChunkExtras = chunk.saved.as_deref().cloned().unwrap_or_default();
+        extras.block_entity_attachments = attachments;
         // ComparatorBlockEntity.saveAdditional: the output belongs to the
         // circuit, not the inventory map. Overlay only that field on the raw
         // compound so components and other saved data survive.
-        for (p, output) in &self.block_ticks.comparator_outputs {
-            if (p.x >> 4, p.z >> 4) != (chunk.x, chunk.z)
-                || self
-                    .res
-                    .facts()
-                    .get(chunk.block(p.x & 15, p.y, p.z & 15))
-                    .name
-                    .as_ref()
-                    != "minecraft:comparator"
+        for (p, output) in comparators {
+            if self
+                .res
+                .facts()
+                .get(chunk.block(p.x & 15, p.y, p.z & 15))
+                .name
+                .as_ref()
+                != "minecraft:comparator"
             {
                 continue;
             }
@@ -744,30 +855,29 @@ impl Game<'_> {
                 ]);
             }
             if let Tag::Compound(c) = tag {
-                c.insert("OutputSignal".into(), Tag::Int(*output));
+                c.insert("OutputSignal".into(), Tag::Int(output));
             }
         }
         // HopperBlockEntity.saveAdditional: its inventory is modelled, but its
         // transfer phase lives in Game. The snapshot's source overlay preserves
         // the remaining NBT without changing the live source compound.
-        for (p, state) in &self.hoppers {
-            if (p.0 >> 4, p.2 >> 4) != (chunk.x, chunk.z)
-                || self
-                    .res
-                    .facts()
-                    .get(chunk.block(p.0 & 15, p.1, p.2 & 15))
-                    .name
-                    .as_ref()
-                    != "minecraft:hopper"
+        for (p, state) in hoppers {
+            if self
+                .res
+                .facts()
+                .get(chunk.block(p.0 & 15, p.1, p.2 & 15))
+                .name
+                .as_ref()
+                != "minecraft:hopper"
             {
                 continue;
             }
-            let index = extras.block_entity_sources.iter().position(|(q, _)| q == p);
+            let index = extras.block_entity_sources.iter().position(|(q, _)| *q == p);
             let tag = match index {
                 Some(i) => &mut extras.block_entity_sources[i].1,
                 None => {
                     extras.block_entity_sources.push((
-                        *p,
+                        p,
                         Tag::compound([
                             ("id", Tag::String("minecraft:hopper".into())),
                             ("x", Tag::Int(p.0)),
@@ -802,16 +912,13 @@ impl Game<'_> {
         extras.last_update = time;
         // PistonMovingBlockEntity.saveAdditional: a block caught mid-move is
         // saved with its chunk (arismoko/horizon#3310).
-        for (p, piston) in &self.block_ticks.moving_pistons {
-            if (p.x >> 4, p.z >> 4) != (chunk.x, chunk.z) {
-                continue;
-            }
+        for (p, piston) in moving_pistons {
             extras
                 .block_entities
                 .retain(|tag| block_entity_pos(tag) != [p.x, p.y, p.z]);
             extras
                 .block_entities
-                .push(self.saved_moving_piston(*p, piston));
+                .push(self.saved_moving_piston(p, &piston));
         }
         // TheEndGatewayBlockEntity saves its Age (the server copy's).
         for tag in &mut extras.block_entities {

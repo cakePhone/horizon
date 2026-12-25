@@ -1055,6 +1055,21 @@ impl BlockEntities {
             .map(|(p, data)| (*p, data.clone()))
             .collect()
     }
+    /// Attachment maps in the given chunks, grouped by chunk for a save batch:
+    /// one pass over the map, keeping each chunk's map order.
+    pub fn chunk_attachments_by_chunk(
+        &self,
+        chunks: &FxHashSet<(i32, i32)>,
+    ) -> FxHashMap<(i32, i32), Vec<(Pos, horizon_mod_runtime::attachments::Attachments)>> {
+        let mut grouped: FxHashMap<(i32, i32), Vec<_>> = FxHashMap::default();
+        for (p, data) in &self.attachments {
+            let key = (p.0 >> 4, p.2 >> 4);
+            if chunks.contains(&key) {
+                grouped.entry(key).or_default().push((*p, data.clone()));
+            }
+        }
+        grouped
+    }
     /// Restore a loaded block entity's attachment map.
     pub fn restore_attachments(
         &mut self,
