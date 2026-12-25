@@ -839,6 +839,7 @@ fn mods_screen_draw_hashes_and_culls_offscreen_lines() {
     use crate::screen_draw::test_hash::{hash_draws, test_language};
     let atlas = atlas();
     let m = Measure(&atlas.font);
+    let mods_prefix = concat!("horizon", ".mods.");
     let _ = crate::lang::scoped(test_language(), || {
         let expected = [
             (40usize, 49usize, 0x42ba_3da0_62cd_d5f2u64),
@@ -861,7 +862,7 @@ fn mods_screen_draw_hashes_and_culls_offscreen_lines() {
                 if *x + 1 >= px && *x <= px + pw && *y >= py + view {
                     let plain = text.plain();
                     assert!(
-                        plain.starts_with("horizon.mods.") || plain == "gui.back",
+                        plain.starts_with(mods_prefix) || plain == "gui.back",
                         "offscreen panel line {plain:?} at {y}"
                     );
                 }
