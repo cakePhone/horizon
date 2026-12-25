@@ -1080,6 +1080,11 @@ fn check_with(
 /// memory in tests.
 pub trait SecretStore: Send + Sync {
     fn get(&self, key: &str) -> Result<Option<String>, String>;
+    /// Reads several secrets, in order, from one snapshot where the store can. The default asks
+    /// [`Self::get`] for each key; one key's error doesn't stop the others.
+    fn get_many(&self, keys: &[&str]) -> Vec<Result<Option<String>, String>> {
+        keys.iter().map(|key| self.get(key)).collect()
+    }
     fn set(&self, key: &str, secret: &str) -> Result<(), String>;
     fn delete(&self, key: &str) -> Result<(), String>;
     /// False for memory: secrets are gone when the launcher closes.
@@ -1325,6 +1330,57 @@ impl SecretStore for Bounded {
 /// process. The keychain takes its secrets back at the first start it answers ([`Layered`]).
 pub struct FileStore {
     path: PathBuf,
+    /// The last decrypted and parsed file, kept only while the file and its install secret have
+    /// the same identity on disk. Every access to it is under the file's lock.
+    cache: Mutex<Option<CachedSecrets>>,
+}
+
+/// What identifies a file on disk: a replacement (new inode), a rewrite (length, mtime, ctime),
+/// an in-place overwrite of the same length (ctime and mtime), or a mode change all change it.
+#[derive(Clone, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    mtime: (i64, i64),
+    #[cfg(unix)]
+    ctime: (i64, i64),
+}
+
+impl FileIdentity {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            #[cfg(unix)]
+            dev: meta.dev(),
+            #[cfg(unix)]
+            ino: meta.ino(),
+            #[cfg(unix)]
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            #[cfg(unix)]
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+/// The identities of the files a cached parse was made from: the secrets file (`None` when it is
+/// not there) and `account-secrets.key` (`None` when it is not there).
+#[derive(Clone, PartialEq, Eq)]
+struct SourceIdentity {
+    file: Option<FileIdentity>,
+    key: Option<FileIdentity>,
+}
+
+struct CachedSecrets {
+    source: SourceIdentity,
+    entries: std::sync::Arc<std::collections::BTreeMap<String, String>>,
 }
 
 /// The secrets file's name in the launcher's data folder.
@@ -1332,7 +1388,10 @@ pub const SECRETS_FILE: &str = "account-secrets.json";
 
 impl FileStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            cache: Mutex::new(None),
+        }
     }
 
     /// The launcher's own: [`SECRETS_FILE`] in its data folder.
@@ -1367,45 +1426,166 @@ impl FileStore {
 
     /// Whether the file holds a sign-in: not only sign-out marks, and readable.
     fn holds_secrets(&self) -> bool {
-        self.entries()
-            .is_ok_and(|secrets| secrets.values().any(|secret| secret != SIGNED_OUT))
+        if !self.path.exists() {
+            return false;
+        }
+        self.locked(|| {
+            Ok(self
+                .read_snapshot()?
+                .values()
+                .any(|secret| secret != SIGNED_OUT))
+        })
+        .unwrap_or(false)
     }
 
-    fn read(&self) -> Result<std::collections::BTreeMap<String, String>, String> {
-        match std::fs::read(&self.path) {
-            // Only where the file breaks: serde's own message can quote what the file holds.
-            Ok(bytes) => {
-                let (json, old) = self.unseal(&bytes)?.ok_or_else(|| {
-                    format!(
-                        "{} can't be read on this computer: it was written on another one, or changed. \
-                         Remove it and sign in again.",
-                        self.path.display()
-                    )
-                })?;
-                let secrets = serde_json::from_slice(&json).map_err(|e| {
-                    format!(
-                        "{} can't be read ({:?} error at line {}, column {}).",
-                        self.path.display(),
-                        e.classify(),
-                        e.line(),
-                        e.column()
-                    )
-                })?;
-                // Sealed under the old key: sealed again under this install's. Every read runs
-                // under the lock; a write that fails leaves the old file, read again next time.
-                if old {
-                    let _ = self.write(&secrets);
-                }
-                Ok(secrets)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-            Err(e) => Err(self.shown(e)),
+    fn key_identity(&self) -> Result<Option<FileIdentity>, String> {
+        let path = self.path.with_extension("key");
+        match std::fs::metadata(&path) {
+            Ok(meta) => Ok(Some(FileIdentity::of(&meta))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
 
+    /// The identity of the secrets file and its install secret as they are on disk now.
+    fn source_identity(&self) -> Result<SourceIdentity, String> {
+        let file = match std::fs::metadata(&self.path) {
+            Ok(meta) => Some(FileIdentity::of(&meta)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(self.shown(e)),
+        };
+        Ok(SourceIdentity {
+            file,
+            key: self.key_identity()?,
+        })
+    }
+
+    fn cached_entries(
+        &self,
+        source: &SourceIdentity,
+    ) -> Option<std::sync::Arc<std::collections::BTreeMap<String, String>>> {
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .as_ref()
+            .filter(|cached| &cached.source == source)
+            .map(|cached| cached.entries.clone())
+    }
+
+    fn store_cache(
+        &self,
+        source: SourceIdentity,
+        entries: std::sync::Arc<std::collections::BTreeMap<String, String>>,
+    ) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(CachedSecrets { source, entries });
+    }
+
+    fn invalidate_cache(&self) {
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The file's decrypted and parsed entries, from the cache when both files have the identity
+    /// they had when it was filled, else read, decrypted and parsed once. Caller holds the lock.
+    fn read_snapshot(
+        &self,
+    ) -> Result<std::sync::Arc<std::collections::BTreeMap<String, String>>, String> {
+        let source = self.source_identity()?;
+        if let Some(entries) = self.cached_entries(&source) {
+            return Ok(entries);
+        }
+        // Past this point the file changed or could not be identified: never leave an older
+        // parse behind if reading or parsing this one fails.
+        self.invalidate_cache();
+        if source.file.is_none() {
+            let entries: std::sync::Arc<std::collections::BTreeMap<String, String>> =
+                std::sync::Arc::new(Default::default());
+            self.store_cache(source, entries.clone());
+            return Ok(entries);
+        };
+        let mut bytes = Vec::new();
+        let file_identity = match std::fs::File::open(&self.path) {
+            Ok(mut file) => {
+                let meta = file.metadata().map_err(|e| self.shown(e))?;
+                let identity = FileIdentity::of(&meta);
+                std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|e| self.shown(e))?;
+                identity
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let entries: std::sync::Arc<std::collections::BTreeMap<String, String>> =
+                    std::sync::Arc::new(Default::default());
+                self.store_cache(
+                    SourceIdentity {
+                        file: None,
+                        key: source.key,
+                    },
+                    entries.clone(),
+                );
+                return Ok(entries);
+            }
+            Err(e) => return Err(self.shown(e)),
+        };
+        // Only where the file breaks: serde's own message can quote what the file holds.
+        let (json, old) = self.unseal(&bytes)?.ok_or_else(|| {
+            format!(
+                "{} can't be read on this computer: it was written on another one, or changed. \
+                 Remove it and sign in again.",
+                self.path.display()
+            )
+        })?;
+        let secrets: std::collections::BTreeMap<String, String> = serde_json::from_slice(&json)
+            .map_err(|e| {
+                format!(
+                    "{} can't be read ({:?} error at line {}, column {}).",
+                    self.path.display(),
+                    e.classify(),
+                    e.line(),
+                    e.column()
+                )
+            })?;
+        let entries = std::sync::Arc::new(secrets);
+        // Sealed under the old key: sealed again under this install's. Every read runs under the
+        // lock; a write that fails leaves the old file, read again next time.
+        if old {
+            let _ = self.write(&entries);
+        } else {
+            let key_after = self.key_identity()?;
+            if source.key == key_after {
+                self.store_cache(
+                    SourceIdentity {
+                        file: Some(file_identity),
+                        key: key_after,
+                    },
+                    entries.clone(),
+                );
+            } else {
+                self.invalidate_cache();
+            }
+        }
+        Ok(entries)
+    }
+
     /// Replaces the file with `secrets` through a temporary file of this write's own beside it, so
-    /// a crash leaves the old file or the new one; removes it when there are none left.
+    /// a crash leaves the old file or the new one; removes it when there are none left. The cache
+    /// follows the new file, or is dropped when the write fails.
     fn write(&self, secrets: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+        let result = self.write_file(secrets);
+        if result.is_ok() {
+            match self.source_identity() {
+                Ok(source) => {
+                    self.store_cache(source, std::sync::Arc::new(secrets.clone()));
+                }
+                Err(_) => self.invalidate_cache(),
+            }
+        } else {
+            self.invalidate_cache();
+        }
+        result
+    }
+
+    fn write_file(
+        &self,
+        secrets: &std::collections::BTreeMap<String, String>,
+    ) -> Result<(), String> {
         if secrets.is_empty() {
             return match std::fs::remove_file(&self.path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(self.shown(e)),
@@ -1439,7 +1619,7 @@ impl FileStore {
         if !self.path.exists() {
             return Ok(None);
         }
-        self.locked(|| Ok(self.read()?.remove(key)))
+        self.locked(|| Ok(self.read_snapshot()?.get(key).cloned()))
     }
 
     /// Everything the file holds, if it is there.
@@ -1447,12 +1627,21 @@ impl FileStore {
         if !self.path.exists() {
             return Ok(Default::default());
         }
-        self.locked(|| self.read())
+        self.locked(|| Ok((*self.read_snapshot()?).clone()))
+    }
+
+    fn snapshot(
+        &self,
+    ) -> Result<std::sync::Arc<std::collections::BTreeMap<String, String>>, String> {
+        if !self.path.exists() {
+            return Ok(std::sync::Arc::new(std::collections::BTreeMap::new()));
+        }
+        self.locked(|| self.read_snapshot())
     }
 
     fn put(&self, key: &str, value: &str) -> Result<(), String> {
         self.locked(|| {
-            let mut secrets = self.read()?;
+            let mut secrets = (*self.read_snapshot()?).clone();
             secrets.insert(key.into(), value.into());
             self.write(&secrets)
         })
@@ -1466,13 +1655,43 @@ impl FileStore {
             return Ok(false);
         }
         self.locked(|| {
-            let mut secrets = self.read()?;
+            let secrets = self.read_snapshot()?;
             if before.is_some() && secrets.get(key).map(String::as_str) == before {
+                let mut secrets = (*secrets).clone();
                 secrets.remove(key);
                 self.write(&secrets)?;
                 return Ok(false);
             }
             Ok(secrets.contains_key(key))
+        })
+    }
+
+    /// [`Self::settle`] for several keys the keychain took, from one read and at most one rewrite.
+    /// Each returned bool says whether its key is still in the file.
+    fn settle_many(&self, handed: &[(String, String)]) -> Result<Vec<(String, bool)>, String> {
+        if handed.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !self.path.exists() {
+            return Ok(handed.iter().map(|(key, _)| (key.clone(), false)).collect());
+        }
+        self.locked(|| {
+            let entries = self.read_snapshot()?;
+            let mut updated = None;
+            let mut still_there = Vec::with_capacity(handed.len());
+            for (key, before) in handed {
+                if entries.get(key).map(String::as_str) == Some(before.as_str()) {
+                    let secrets = updated.get_or_insert_with(|| (*entries).clone());
+                    secrets.remove(key);
+                    still_there.push((key.clone(), false));
+                } else {
+                    still_there.push((key.clone(), entries.contains_key(key)));
+                }
+            }
+            if let Some(secrets) = updated {
+                self.write(&secrets)?;
+            }
+            Ok(still_there)
         })
     }
 
@@ -1601,21 +1820,35 @@ const SIGNED_OUT: &str = "";
 
 impl SecretStore for FileStore {
     fn get(&self, key: &str) -> Result<Option<String>, String> {
-        self.locked(|| Ok(self.read()?.remove(key)))
+        self.locked(|| Ok(self.read_snapshot()?.get(key).cloned()))
+    }
+    fn get_many(&self, keys: &[&str]) -> Vec<Result<Option<String>, String>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        match self.locked(|| self.read_snapshot()) {
+            Ok(entries) => keys
+                .iter()
+                .map(|key| Ok(entries.get(*key).cloned()))
+                .collect(),
+            Err(e) => (0..keys.len()).map(|_| Err(e.clone())).collect(),
+        }
     }
     fn set(&self, key: &str, secret: &str) -> Result<(), String> {
         self.locked(|| {
-            let mut secrets = self.read()?;
+            let mut secrets = (*self.read_snapshot()?).clone();
             secrets.insert(key.into(), secret.into());
             self.write(&secrets)
         })
     }
     fn delete(&self, key: &str) -> Result<(), String> {
         self.locked(|| {
-            let mut secrets = self.read()?;
-            if secrets.remove(key).is_none() {
+            let secrets = self.read_snapshot()?;
+            if !secrets.contains_key(key) {
                 return Ok(());
             }
+            let mut secrets = (*secrets).clone();
+            secrets.remove(key);
             self.write(&secrets)
         })
     }
@@ -2308,22 +2541,45 @@ impl Layered {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .extend(keys.iter().cloned());
+        let mut handed = Vec::new();
         for key in keys {
-            let handed = layered.keychain_writes(|| {
+            let outcome = layered.keychain_writes(|| {
                 let Some(secret) = layered.file.entry(&key)? else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 layered.ask(|keychain| match secret.as_str() {
                     SIGNED_OUT => keychain.delete(&key),
                     _ => keychain.set(&key, &secret),
                 })?;
-                layered.unpark(&key, Some(secret))
+                Ok(Some(secret))
             });
-            if handed.is_err() {
-                break;
+            match outcome {
+                Ok(Some(secret)) => handed.push((key, secret)),
+                Ok(None) => {}
+                Err(_) => break,
             }
         }
+        // One full-file read and at most one rewrite for every secret handed over, instead of one
+        // per key; a key another process renewed or signed out meanwhile is kept by `settle_many`.
+        if !handed.is_empty() {
+            let _ = layered.settle_handed(&handed);
+        }
         layered
+    }
+
+    /// Settles all keys handed to the keychain in one file operation, updating [`Self::parked`]
+    /// for each.
+    fn settle_handed(&self, handed: &[(String, String)]) -> Result<(), String> {
+        let still = self.file.settle_many(handed)?;
+        let mut parked = self.parked.lock().unwrap_or_else(|e| e.into_inner());
+        for (key, still_there) in still {
+            if still_there {
+                parked.insert(key);
+            } else {
+                parked.remove(&key);
+            }
+        }
+        Ok(())
     }
 
     /// Runs `f`, a write to the keychain and what it reads first, holding the keychain's lock.
@@ -2375,21 +2631,10 @@ impl Layered {
     }
 }
 
-impl SecretStore for Layered {
-    fn get(&self, key: &str) -> Result<Option<String>, String> {
-        match self.file.entry(key)? {
-            Some(secret) if secret == SIGNED_OUT => return Ok(None),
-            Some(secret) => {
-                self.parked
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key.into());
-                return Ok(Some(secret));
-            }
-            None => {}
-        }
-        // Seen in the file and gone from it: another process handed it to the keychain, which
-        // answers again.
+impl Layered {
+    /// A key the file no longer has: another process may have handed it to the keychain, which
+    /// answers again.
+    fn get_from_keychain(&self, key: &str) -> Result<Option<String>, String> {
         if self.is_away()
             && self
                 .parked
@@ -2400,6 +2645,44 @@ impl SecretStore for Layered {
             self.away.store(false, std::sync::atomic::Ordering::Relaxed);
         }
         self.ask(|keychain| keychain.get(key))
+    }
+}
+
+impl SecretStore for Layered {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        match self.file.entry(key)? {
+            Some(secret) if secret == SIGNED_OUT => Ok(None),
+            Some(secret) => {
+                self.parked
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(key.into());
+                Ok(Some(secret))
+            }
+            None => self.get_from_keychain(key),
+        }
+    }
+    fn get_many(&self, keys: &[&str]) -> Vec<Result<Option<String>, String>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let entries = match self.file.snapshot() {
+            Ok(entries) => entries,
+            Err(e) => return (0..keys.len()).map(|_| Err(e.clone())).collect(),
+        };
+        keys.iter()
+            .map(|key| match entries.get(*key) {
+                Some(secret) if secret == SIGNED_OUT => Ok(None),
+                Some(secret) => {
+                    self.parked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert((*key).into());
+                    Ok(Some(secret.clone()))
+                }
+                None => self.get_from_keychain(key),
+            })
+            .collect()
     }
     fn set(&self, key: &str, secret: &str) -> Result<(), String> {
         if self.is_away() {
@@ -2680,10 +2963,30 @@ impl Accounts {
     pub fn has_owner(&self, store: &dyn SecretStore) -> bool {
         // The selected account first: it owning the game ends the search after one account's
         // item — every account's item read can ask for the keychain (macOS, #4912).
-        self.selected()
-            .into_iter()
-            .chain(self.accounts.iter().filter(|a| Some(*a) != self.selected()))
-            .any(|a| secrets_in(store, &a.uuid).is_some_and(|s| s.owns))
+        let selected = self.selected();
+        if let Some(account) = selected {
+            if secrets_in(store, &account.uuid).is_some_and(|s| s.owns) {
+                return true;
+            }
+        }
+        let rest: Vec<&str> = self
+            .accounts
+            .iter()
+            .filter(|a| Some(*a) != selected)
+            .map(|a| a.uuid.as_str())
+            .collect();
+        if rest.is_empty() {
+            return false;
+        }
+        // The rest from one snapshot where the store can (one file decrypt/parse, no per-account
+        // lock): only reached when the selected account doesn't own it.
+        store.get_many(&rest).into_iter().any(|result| {
+            result
+                .ok()
+                .flatten()
+                .and_then(|text| serde_json::from_str::<Secrets>(&text).ok())
+                .is_some_and(|s| s.owns)
+        })
     }
 
     /// Plays as the signed-in account `uuid`.

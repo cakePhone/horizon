@@ -1939,6 +1939,167 @@ fn a_file_sealed_under_the_old_key_is_read_and_sealed_again() {
     remove_secrets_dir(&path);
 }
 
+#[test]
+fn a_cached_secrets_file_sees_an_external_overwrite_of_the_same_length() {
+    let path = secrets_file("cache-overwrite");
+    let store = FileStore::new(path.clone());
+    store.set("a", "first").unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("first"));
+    // Another process (or an external edit) replaces the sealed file with one of the same
+    // length, without going through this instance.
+    let mut other = std::collections::BTreeMap::new();
+    other.insert("a".to_string(), "other".to_string());
+    let sealed = store.seal(&serde_json::to_vec(&other).unwrap()).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), sealed.len());
+    std::fs::write(&path, &sealed).unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("other"));
+    remove_secrets_dir(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cached_secrets_file_sees_a_same_length_overwrite_with_the_mtime_kept() {
+    let path = secrets_file("cache-overwrite-mtime");
+    let store = FileStore::new(path.clone());
+    store.set("a", "first").unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("first"));
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut other = std::collections::BTreeMap::new();
+    other.insert("a".to_string(), "other".to_string());
+    let sealed = store.seal(&serde_json::to_vec(&other).unwrap()).unwrap();
+    std::fs::write(&path, &sealed).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("other"));
+    remove_secrets_dir(&path);
+}
+
+#[test]
+fn a_cached_secrets_file_sees_another_stores_change() {
+    let path = secrets_file("cache-two-stores");
+    let first = FileStore::new(path.clone());
+    let second = FileStore::new(path.clone());
+    first.set("a", "one").unwrap();
+    assert_eq!(first.get("a").unwrap().as_deref(), Some("one"));
+    second.set("a", "two").unwrap();
+    assert_eq!(first.get("a").unwrap().as_deref(), Some("two"));
+    second.delete("a").unwrap();
+    assert_eq!(first.get("a").unwrap(), None);
+    remove_secrets_dir(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_keeps_the_cached_secrets_file_at_its_last_good_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = secrets_file("failed-save");
+    let store = FileStore::new(path.clone());
+    store.set("a", "old").unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("old"));
+    let dir = path.parent().unwrap().to_path_buf();
+    let permissions = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let set = store.set("a", "new");
+    let delete = store.delete("a");
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    assert!(set.is_err(), "a read-only folder refuses the new file");
+    assert!(
+        delete.is_err(),
+        "a read-only folder refuses removing the file"
+    );
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("old"));
+    // Writable again: a failed save didn't leave the cache holding a value it never wrote.
+    store.set("a", "new").unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("new"));
+    remove_secrets_dir(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_reseal_still_reads_the_old_file_and_seals_it_when_able() {
+    use chacha20poly1305::{aead::Aead, KeyInit};
+    use std::os::unix::fs::PermissionsExt;
+    let path = secrets_file("failed-reseal");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let nonce = [7u8; 12];
+    let sealed = chacha20poly1305::ChaCha20Poly1305::new(&super::file_key_v1())
+        .encrypt(&nonce.into(), &b"{\"a\":\"old-secret\"}"[..])
+        .unwrap();
+    std::fs::write(&path, [b"HZSECv1\n".as_slice(), &nonce, &sealed].concat()).unwrap();
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    let dir = path.parent().unwrap().to_path_buf();
+    let permissions = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let store = FileStore::new(path.clone());
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("old-secret"));
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("old-secret"));
+    assert!(std::fs::read(&path).unwrap().starts_with(b"HZSECv1\n"));
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    assert_eq!(store.get("a").unwrap().as_deref(), Some("old-secret"));
+    assert!(std::fs::read(&path).unwrap().starts_with(b"HZSECv2\n"));
+    assert!(path.with_extension("key").exists());
+    remove_secrets_dir(&path);
+}
+
+#[test]
+fn statuses_and_has_owner_read_many_accounts_from_the_file() {
+    let path = secrets_file("statuses-batch");
+    let store = FileStore::new(path.clone());
+    let rows = [
+        ("a", secrets("one", true)),
+        (
+            "b",
+            Secrets {
+                sign_in_required: true,
+                ..secrets("two", true)
+            },
+        ),
+        (
+            "c",
+            Secrets {
+                owns: false,
+                ..secrets("three", true)
+            },
+        ),
+    ];
+    let mut accounts = Accounts::default();
+    for (uuid, saved) in &rows {
+        store
+            .set(uuid, &serde_json::to_string(saved).unwrap())
+            .unwrap();
+        accounts.accounts.push(Account {
+            uuid: (*uuid).into(),
+            name: (*uuid).to_uppercase(),
+            skin: None,
+            cape: None,
+        });
+    }
+    accounts.selected = Some("c".into());
+    let uuids: Vec<String> = rows.iter().map(|(uuid, _)| (*uuid).into()).collect();
+    let statuses = session::statuses(&store, &uuids);
+    let states: Vec<session::State> = statuses.iter().map(|status| status.state).collect();
+    assert_eq!(
+        states,
+        [
+            session::State::Ready,
+            session::State::SignInRequired,
+            session::State::OwnershipRequired
+        ]
+    );
+    // `c` is selected and doesn't own the game; `a` does, found in the batch of the rest.
+    assert!(accounts.has_owner(&store));
+    remove_secrets_dir(&path);
+}
+
 const WRITER: &str = "HORIZON_TEST_SECRETS_WRITER";
 
 /// One of the processes [`processes_sharing_the_secrets_file_lose_nothing`] starts: does nothing
@@ -2352,6 +2513,79 @@ fn a_hand_over_never_writes_over_a_token_renewed_meanwhile() {
         Some("renewed-a".into())
     );
     assert!(!path.exists());
+    remove_secrets_dir(&path);
+}
+
+#[test]
+fn a_batched_hand_over_settles_what_it_handed_and_keeps_the_rest() {
+    let path = secrets_file("batch-half");
+    let file = FileStore::new(path.clone());
+    for key in ["A", "B", "C", "D"] {
+        file.set(key, &format!("secret-{key}")).unwrap();
+    }
+    file.put("signed-out", SIGNED_OUT).unwrap();
+    let keychain = Arc::new(Keychain::default());
+    keychain.kept.set("signed-out", "old-copy").unwrap();
+    keychain.refuses.lock().unwrap().push("C".into());
+    let started = launcher_with(&keychain, &path);
+    // A and B were handed before C was refused; the batch settlement removed only them.
+    assert_eq!(keychain.kept.get("A").unwrap(), Some("secret-A".into()));
+    assert_eq!(keychain.kept.get("B").unwrap(), Some("secret-B".into()));
+    assert_eq!(keychain.kept.get("C").unwrap(), None);
+    assert_eq!(
+        keychain.kept.get("signed-out").unwrap(),
+        Some("old-copy".into())
+    );
+    let remaining = FileStore::new(path.clone());
+    assert_eq!(remaining.get("A").unwrap(), None);
+    assert_eq!(remaining.get("B").unwrap(), None);
+    assert_eq!(remaining.get("C").unwrap().as_deref(), Some("secret-C"));
+    assert_eq!(remaining.get("D").unwrap().as_deref(), Some("secret-D"));
+    assert_eq!(
+        remaining.get("signed-out").unwrap().as_deref(),
+        Some(SIGNED_OUT)
+    );
+    assert_eq!(started.get("C").unwrap().as_deref(), Some("secret-C"));
+    // The next start hands the rest over and removes the file.
+    keychain.refuses.lock().unwrap().clear();
+    let later = launcher_with(&keychain, &path);
+    assert!(!path.exists());
+    assert_eq!(keychain.kept.get("signed-out").unwrap(), None);
+    assert_eq!(keychain.kept.get("C").unwrap(), Some("secret-C".into()));
+    assert_eq!(later.get("C").unwrap().as_deref(), Some("secret-C"));
+    assert_eq!(started.get("C").unwrap().as_deref(), Some("secret-C"));
+    remove_secrets_dir(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_batched_hand_over_write_keeps_every_key_for_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = secrets_file("batch-fail-write");
+    let file = FileStore::new(path.clone());
+    file.set("A", "secret-a").unwrap();
+    file.set("B", "secret-b").unwrap();
+    let keychain = Arc::new(Keychain::default());
+    let dir = path.parent().unwrap().to_path_buf();
+    let permissions = std::fs::metadata(&dir).unwrap().permissions();
+    *keychain.while_taking.lock().unwrap() = Some(Box::new(move || {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }));
+    let started = launcher_with(&keychain, &path);
+    let dir = path.parent().unwrap().to_path_buf();
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    // Both secrets reached the keychain, but the one settlement write failed: the file still holds
+    // both, so nothing is lost and the next start can settle them.
+    assert_eq!(keychain.kept.get("A").unwrap(), Some("secret-a".into()));
+    assert_eq!(keychain.kept.get("B").unwrap(), Some("secret-b".into()));
+    assert_eq!(started.get("A").unwrap().as_deref(), Some("secret-a"));
+    let remaining = FileStore::new(path.clone());
+    assert_eq!(remaining.get("A").unwrap().as_deref(), Some("secret-a"));
+    assert_eq!(remaining.get("B").unwrap().as_deref(), Some("secret-b"));
+    let later = launcher_with(&keychain, &path);
+    assert!(!path.exists());
+    assert_eq!(later.get("A").unwrap().as_deref(), Some("secret-a"));
+    assert_eq!(later.get("B").unwrap().as_deref(), Some("secret-b"));
     remove_secrets_dir(&path);
 }
 
@@ -3024,6 +3258,50 @@ fn refresh_serializes_with_sign_out_and_cannot_restore_a_deleted_credential() {
     let _ = refresh.join().unwrap();
     assert!(store.get(UUID).unwrap().is_none());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refresh_and_sign_out_share_the_secrets_file_without_a_stale_cache() {
+    let path = secrets_file("refresh-sign-out");
+    let dir = path.parent().unwrap().parent().unwrap().to_path_buf();
+    let accounts_path = dir.join("accounts.json");
+    let store = Arc::new(FileStore::new(path.clone()));
+    let mut accounts = Accounts::default();
+    accounts
+        .add(&*store, notch(), &secrets("old-minecraft", true))
+        .unwrap();
+    accounts.save_to(&accounts_path).unwrap();
+    // A cached read before another store signs out must not hide the sign-out.
+    assert_eq!(session::status(&*store, UUID).state, session::State::Ready);
+    let other = FileStore::new(path.clone());
+    Accounts::sign_out_from(&other, UUID, &accounts_path).unwrap();
+    assert_eq!(store.get(UUID).unwrap(), None);
+    assert_eq!(
+        session::status(&*store, UUID).state,
+        session::State::SignInRequired
+    );
+    // Interleaved refresh: whichever operation takes the account lock first, the sign-out wins
+    // and the refresh never restores the credential.
+    accounts
+        .add(&*store, notch(), &secrets("old-minecraft", true))
+        .unwrap();
+    accounts.save_to(&accounts_path).unwrap();
+    let (_, ep) = mock(|_| {});
+    let refresh_store = store.clone();
+    let refresh = std::thread::spawn(move || {
+        session::refresh_with(
+            &ep,
+            Some("test-client"),
+            &*refresh_store,
+            &notch(),
+            &nowhere(),
+        )
+    });
+    let signed_out = Accounts::sign_out_from(&other, UUID, &accounts_path).unwrap();
+    let _ = refresh.join().unwrap();
+    assert_eq!(store.get(UUID).unwrap(), None);
+    assert!(signed_out.accounts.is_empty());
+    remove_secrets_dir(&path);
 }
 
 /// A memory store that tells when an operation is about to wait for its lock.

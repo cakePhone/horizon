@@ -2210,15 +2210,18 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     };
     match action {
         AccountCmd::List => {
+            let store = account::store();
+            let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
+            let statuses = account::session::statuses(store, &uuids);
             if as_json {
                 json(serde_json::json!({
-                    "accounts": accounts.accounts.iter().map(|a| serde_json::json!({
+                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| serde_json::json!({
                         "name": a.name, "uuid": a.uuid,
                         "selected": accounts.selected.as_ref() == Some(&a.uuid),
-                        "authentication": account::session::status(account::store(), &a.uuid),
+                        "authentication": status,
                     })).collect::<Vec<_>>(),
                     "sign_in_configured": account::client_id().is_some(),
-                    "owner": accounts.has_owner(account::store()),
+                    "owner": accounts.has_owner(store),
                 }));
             } else if accounts.accounts.is_empty() {
                 println!(
@@ -2226,13 +2229,12 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                      Edition: horizon-launcher account sign-in"
                 );
             } else {
-                for a in &accounts.accounts {
+                for (a, status) in accounts.accounts.iter().zip(statuses) {
                     let mark = if accounts.selected.as_ref() == Some(&a.uuid) {
                         "*"
                     } else {
                         " "
                     };
-                    let status = account::session::status(account::store(), &a.uuid);
                     // Why it couldn't be checked (a keyring that didn't answer, #12179).
                     let why = match status.state {
                         account::session::State::Retry => format!(": {}", status.message),
@@ -2240,7 +2242,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     };
                     println!("{mark} {}  {}  {}{why}", a.name, a.uuid, status.label());
                 }
-                if !accounts.has_owner(account::store()) {
+                if !accounts.has_owner(store) {
                     println!(
                         "{} {}",
                         account::NoOwner::default(),

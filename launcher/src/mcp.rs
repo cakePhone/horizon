@@ -277,8 +277,11 @@ impl Session {
                     SignInState::Done(Ok(a)) => json!({ "state": "signed in", "name": a.name }),
                     SignInState::Done(Err(e)) => json!({ "state": "failed", "error": e }),
                 });
+                let store = account::store();
+                let uuids: Vec<String> = accounts.accounts.iter().map(|a| a.uuid.clone()).collect();
+                let statuses = account::session::statuses(store, &uuids);
                 Ok(serde_json::to_string_pretty(&json!({
-                    "accounts": accounts.accounts.iter().map(|a| json!({ "name": a.name, "uuid": a.uuid, "authentication": account::session::status(account::store(), &a.uuid) })).collect::<Vec<_>>(),
+                    "accounts": accounts.accounts.iter().zip(statuses).map(|(a, status)| json!({ "name": a.name, "uuid": a.uuid, "authentication": status })).collect::<Vec<_>>(),
                     "plays_as": accounts.selected().map(|a| a.name.clone()),
                     "sign_in_configured": account::client_id().is_some(),
                     // Sign-ins outlast the launcher: in the keychain, or in the secrets file
@@ -286,7 +289,7 @@ impl Session {
                     "keychain": account::no_keychain(&accounts.accounts).is_none(),
                     "secrets_file": account::in_secrets_file(),
                     // Play needs an account that owns the game (the owner gate).
-                    "owner": accounts.has_owner(account::store()),
+                    "owner": accounts.has_owner(store),
                     "sign_in": sign_in,
                 }))
                 .unwrap())

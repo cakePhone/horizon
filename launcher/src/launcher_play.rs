@@ -1035,34 +1035,62 @@ impl Launcher {
     /// `renew_due`: renew a token with less than [`account::RENEW_AHEAD`] left, ahead of Play.
     pub(crate) fn load_auth_statuses(&mut self, renew_due: bool) {
         self.auth_checked = Some(Instant::now());
+        let mut jobs = Vec::new();
         for account in self.accounts.accounts.clone() {
             let Some(generation) = self.begin_auth_job(&account.uuid) else {
                 continue;
             };
-            let tx = self.tx.clone();
-            std::thread::spawn(move || {
-                let progress = |phase| {
-                    let _ = tx.send(Msg::AccountProgress(
-                        account.uuid.clone(),
-                        generation,
-                        phase,
-                    ));
-                };
-                progress(account::session::Phase::Keychain);
-                let store = account::store();
-                let mut status =
-                    account::session::status_with_progress(store, &account.uuid, &progress);
-                if renew_due && account::session::renew_ahead(&status, account::session::now_secs())
-                {
-                    if let Ok(renewed) =
-                        account::session::refresh_with_progress(&account.uuid, &progress)
-                    {
-                        status = renewed;
-                    }
-                }
-                let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
-            });
+            jobs.push((account, generation));
         }
+        if jobs.is_empty() {
+            return;
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = account::store();
+            let uuids: Vec<String> = jobs.iter().map(|(a, _)| a.uuid.clone()).collect();
+            let generations: HashMap<String, u64> = jobs
+                .iter()
+                .map(|(a, generation)| (a.uuid.clone(), *generation))
+                .collect();
+            for (account, generation) in &jobs {
+                let _ = tx.send(Msg::AccountProgress(
+                    account.uuid.clone(),
+                    *generation,
+                    account::session::Phase::Keychain,
+                ));
+            }
+            let statuses =
+                account::session::statuses_with_progress(store, &uuids, &|uuid, phase| {
+                    if let Some(&generation) = generations.get(uuid) {
+                        let _ = tx.send(Msg::AccountProgress(uuid.to_string(), generation, phase));
+                    }
+                });
+            let now = account::session::now_secs();
+            for ((account, generation), status) in jobs.into_iter().zip(statuses) {
+                if renew_due && account::session::renew_ahead(&status, now) {
+                    let tx = tx.clone();
+                    std::thread::spawn(move || {
+                        let progress = |phase| {
+                            let _ = tx.send(Msg::AccountProgress(
+                                account.uuid.clone(),
+                                generation,
+                                phase,
+                            ));
+                        };
+                        let status =
+                            match account::session::refresh_with_progress(&account.uuid, &progress)
+                            {
+                                Ok(renewed) => renewed,
+                                Err(_) => status,
+                            };
+                        let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
+                    });
+                } else {
+                    let _ = tx.send(Msg::AccountStatus(account.uuid, generation, status));
+                }
+            }
+        });
     }
 
     /// Asks the services again whether `uuid` owns the game, after a Play that started on its kept
