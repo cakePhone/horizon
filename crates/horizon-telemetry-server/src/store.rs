@@ -15,7 +15,8 @@
 //! - `perf_breakdown_daily` and `perf_slow_frames_daily`: the day's hardware-class and
 //!   slow-frame totals beside `perf_daily`, including the day's distinct installs per cell
 //!   (length-prefixed binary) so window counts and `k` filters stay exact. Rebuilt with the
-//!   day and dropped with its raw rows when they expire.
+//!   day and dropped with its raw rows when they expire; `perf` triggers clear a day's
+//!   summaries on raw deletion and a `perf_summary_dirty` marker reconciles rolled-back writes.
 //!
 //! - `live_minute`, `live_hour`, `live_day`: the live count over time (`history`).
 //!
@@ -213,6 +214,17 @@ const DAILY_BREAKDOWN_MIGRATION: &str = "perf_breakdown_daily_v1";
 
 fn migrate_daily_breakdowns(db: &mut Connection) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
+    // Checked before CREATE ... IF NOT EXISTS: a marker with a table or trigger missing means a
+    // partial rollback, manual cleanup, or an upgrade from the pre-trigger build, so the
+    // retained days must be seeded again.
+    let ready_before: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'perf_breakdown_daily')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'perf_slow_frames_daily')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'perf_summary_insert')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'perf_summary_delete')",
+        [],
+        |r| r.get(0),
+    )?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             name TEXT PRIMARY KEY
@@ -228,23 +240,45 @@ fn migrate_daily_breakdowns(db: &mut Connection) -> rusqlite::Result<()> {
             frames INTEGER NOT NULL, sessions INTEGER NOT NULL,
             frame_max_ms REAL NOT NULL, span_max_ms REAL NOT NULL, installs BLOB NOT NULL,
             PRIMARY KEY (day, version, span)
-        ) WITHOUT ROWID;",
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS perf_summary_dirty (
+            day INTEGER PRIMARY KEY
+        ) WITHOUT ROWID;
+        -- When an older build rolls back onto this database it rebuilds only perf_daily and
+        -- tears its own dirty table. These triggers hand a deleted day's summaries to the next
+        -- new build at once (no install IDs stay after a rollback deletion or expiry) and mark
+        -- every inserted or deleted day so the next new build reconciles it.
+        CREATE TRIGGER IF NOT EXISTS perf_summary_insert AFTER INSERT ON perf BEGIN
+            INSERT OR IGNORE INTO perf_summary_dirty (day) VALUES (NEW.day);
+        END;
+        CREATE TRIGGER IF NOT EXISTS perf_summary_delete AFTER DELETE ON perf BEGIN
+            DELETE FROM perf_breakdown_daily WHERE day = OLD.day;
+            DELETE FROM perf_slow_frames_daily WHERE day = OLD.day;
+            INSERT OR IGNORE INTO perf_summary_dirty (day) VALUES (OLD.day);
+        END;",
     )?;
     let applied: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name = ?1)",
         [DAILY_BREAKDOWN_MIGRATION],
         |r| r.get(0),
     )?;
-    if !applied {
+    if !applied || !ready_before {
         tx.execute(
             "INSERT OR IGNORE INTO dirty (day) SELECT DISTINCT day FROM perf",
             [],
         )?;
         tx.execute(
-            "INSERT INTO schema_migrations (name) VALUES (?1)",
+            "INSERT OR IGNORE INTO schema_migrations (name) VALUES (?1)",
             [DAILY_BREAKDOWN_MIGRATION],
         )?;
     }
+    // Summaries never outlive their raw day; this also clears days left behind by a rolled-back
+    // build expiring or deleting before the triggers existed.
+    tx.execute_batch(
+        "DELETE FROM perf_breakdown_daily WHERE day NOT IN (SELECT DISTINCT day FROM perf);
+         DELETE FROM perf_slow_frames_daily WHERE day NOT IN (SELECT DISTINCT day FROM perf);
+         DELETE FROM perf_summary_dirty WHERE day NOT IN (SELECT DISTINCT day FROM perf);",
+    )?;
     tx.commit()
 }
 
@@ -383,8 +417,17 @@ impl Store {
         let mut deleted = tx.execute("DELETE FROM perf WHERE install = ?1", [install])?;
         deleted += tx.execute("DELETE FROM reports WHERE install = ?1", [install])?;
         tx.execute("DELETE FROM install_secrets WHERE install = ?1", [install])?;
+        // The summaries are rebuilt before the delete commits, so a successful response cannot
+        // leave the install's ID in a summary and a failure leaves the rows and proof to retry.
+        let days: Vec<u32> = {
+            let mut q =
+                tx.prepare("SELECT day FROM dirty UNION SELECT day FROM perf_summary_dirty")?;
+            q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+        };
+        for day in days {
+            Self::rebuild_day(&tx, day)?;
+        }
         tx.commit()?;
-        self.rebuild_dirty()?;
         Ok(Deleted::Gone(deleted))
     }
 
@@ -416,6 +459,10 @@ impl Store {
              AND install NOT IN (SELECT install FROM reports)",
             [],
         )?;
+        tx.execute(
+            "DELETE FROM perf_summary_dirty WHERE day < ?1",
+            [oldest_day],
+        )?;
         tx.commit()?;
         Ok(n)
     }
@@ -423,16 +470,20 @@ impl Store {
     /// Rebuilds the daily totals of every day marked changed.
     pub fn rebuild_dirty(&mut self) -> rusqlite::Result<()> {
         let days: Vec<u32> = {
-            let mut q = self.db.prepare("SELECT day FROM dirty")?;
+            let mut q = self.db.prepare(
+                "SELECT day FROM dirty UNION SELECT day FROM perf_summary_dirty ORDER BY day",
+            )?;
             q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         for day in days {
-            self.rebuild_day(day)?;
+            let tx = self.db.transaction()?;
+            Self::rebuild_day(&tx, day)?;
+            tx.commit()?;
         }
         Ok(())
     }
 
-    fn rebuild_day(&mut self, day: u32) -> rusqlite::Result<()> {
+    fn rebuild_day(tx: &rusqlite::Transaction, day: u32) -> rusqlite::Result<()> {
         #[derive(Default)]
         struct Group {
             sessions: u64,
@@ -442,7 +493,6 @@ impl Store {
             p50_sum: f64,
             p99_sum: f64,
         }
-        let tx = self.db.transaction()?;
         let mut groups: HashMap<(String, String, &'static str, u8), Group> = HashMap::new();
         let mut cells: [HashMap<&'static str, BreakdownCell>; 5] = Default::default();
         let mut steps: HashMap<(String, String), SlowStep> = HashMap::new();
@@ -569,7 +619,8 @@ impl Store {
             )?;
         }
         tx.execute("DELETE FROM dirty WHERE day = ?1", [day])?;
-        tx.commit()
+        tx.execute("DELETE FROM perf_summary_dirty WHERE day = ?1", [day])?;
+        Ok(())
     }
 
     /// The anonymous totals for the days `from..=to`, groups with fewer than `k` install-days
@@ -1311,12 +1362,15 @@ mod tests {
             (base, base, 1),
             (base, base, 3),
             (base + 1, base + 2, 2),
+            (base, base + 3, 0),
             (base, base + 3, 1),
             (base, base + 3, 2),
             (base, base + 3, 3),
             (base, base + 3, 4),
+            (base, base + 3, 100),
             (base + 3, base + 3, 1),
             (base + 4, base + 5, 1),
+            (base + 10, base + 20, 1),
         ] {
             check_matches_raw(&mut store, from, to, k, "dataset");
         }
@@ -1433,6 +1487,11 @@ mod tests {
         assert_eq!(expired["breakdowns"], serde_json::json!({}));
         assert_eq!(expired["slow_frames"], serde_json::json!([]));
         assert_ne!(expired["groups"], serde_json::json!([]));
+        let empty_window = store.aggregate(base + 10, base + 20, 1).unwrap();
+        assert_eq!(empty_window["breakdowns"], serde_json::json!({}));
+        assert_eq!(empty_window["slow_frames"], serde_json::json!([]));
+        assert_eq!(empty_window["groups"], serde_json::json!([]));
+        assert_eq!(empty_window["totals"]["sessions"], 0);
     }
 
     #[test]
@@ -1689,5 +1748,348 @@ mod tests {
             assert_eq!(dirty, 0, "the recovered migration is marked complete");
         }
         remove_db(&path);
+    }
+
+    /// The oldest supported schema (no `slow_frames` column, no `systems.extra`) upgrades through
+    /// both migrations and seeds the daily breakdowns on the same open.
+    #[test]
+    fn oldest_database_gains_slow_frames_extra_and_daily_summaries() {
+        let base = 20_792;
+        let path = scratch_db("oldest-schema");
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(
+                "CREATE TABLE systems (
+                    id INTEGER PRIMARY KEY,
+                    os TEXT NOT NULL, os_version TEXT NOT NULL, arch TEXT NOT NULL, cpu TEXT NOT NULL,
+                    threads INTEGER NOT NULL, ram_gb INTEGER NOT NULL,
+                    gpu TEXT NOT NULL, driver TEXT NOT NULL, backend TEXT NOT NULL,
+                    UNIQUE (os, os_version, arch, cpu, threads, ram_gb, gpu, driver, backend)
+                );
+                CREATE TABLE perf (
+                    install BLOB NOT NULL, day INTEGER NOT NULL, version TEXT NOT NULL, system INTEGER NOT NULL,
+                    render_distance INTEGER NOT NULL, simulation_distance INTEGER NOT NULL, max_fps INTEGER NOT NULL,
+                    vsync INTEGER NOT NULL, fullscreen INTEGER NOT NULL, graphics TEXT NOT NULL,
+                    seconds INTEGER NOT NULL, frames BLOB NOT NULL, ticks BLOB,
+                    peak_ram_mb INTEGER NOT NULL, to_title_ms INTEGER, to_world_ms INTEGER
+                );
+                INSERT INTO systems VALUES
+                    (1, 'linux', 'Fedora 43', 'x86_64', 'Ryzen', 32, 32, 'RTX 4070', '570', 'Vulkan');",
+            )
+            .unwrap();
+            let summary = Summary {
+                count: 100,
+                p50_ms: 9.0,
+                p95_ms: 15.0,
+                p99_ms: 21.0,
+                max_ms: 30.0,
+                buckets: vec![1; BUCKETS],
+            };
+            for n in 0..3u32 {
+                db.execute(
+                    "INSERT INTO perf (install, day, version, system, render_distance,
+                     simulation_distance, max_fps, vsync, fullscreen, graphics, seconds, frames, ticks,
+                     peak_ram_mb, to_title_ms, to_world_ms)
+                     VALUES (?1, ?2, 'v2026.10.15', 1, 12, 0, 0, 0, 0, 'fancy', 360, ?3, NULL, 0,
+                             NULL, NULL)",
+                    params![install_key(&install_id(n)).unwrap(), base, pack(&summary)],
+                )
+                .unwrap();
+            }
+        }
+        let mut store = Store::open(path.to_str().unwrap()).unwrap();
+        let totals = store.aggregate(base, base, 1).unwrap();
+        assert_eq!(totals["slow_frames"], serde_json::json!([]));
+        assert_eq!(totals["breakdowns"]["ram"][0]["class"], "32 GB");
+        assert_eq!(totals["breakdowns"]["ram"][0]["installs"], 3);
+        check_matches_raw(&mut store, base, base, 1, "oldest schema upgrade");
+        remove_db(&path);
+    }
+
+    fn summary_installs(store: &Store) -> HashSet<Vec<u8>> {
+        let mut out = HashSet::new();
+        let mut q = store
+            .db
+            .prepare(
+                "SELECT installs FROM perf_breakdown_daily
+                 UNION ALL SELECT installs FROM perf_slow_frames_daily",
+            )
+            .unwrap();
+        let mut rows = q.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            let blob: Vec<u8> = r.get(0).unwrap();
+            unpack_installs_into(&blob, &mut out);
+        }
+        out
+    }
+
+    /// A failed summary rebuild during deletion rolls back the raw delete and proof too, so the
+    /// install stays deletable and never reports success before its IDs leave the summaries.
+    #[test]
+    fn failed_delete_rebuild_rolls_back_rows_proof_and_summaries() {
+        let base = 20_780;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        store.rebuild_dirty().unwrap();
+        let key = install_key(&install_id(0)).unwrap();
+        let digest = horizon_telemetry::consent::delete_digest("secret-0");
+        assert!(summary_installs(&store).contains(&key));
+        let newest = store.newest_day(&key).unwrap();
+        assert!(newest.is_some());
+
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER fail_breakdown_insert BEFORE INSERT ON perf_breakdown_daily
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        assert!(store.delete_install(&key, Some(&digest)).is_err());
+        assert_eq!(
+            store.newest_day(&key).unwrap(),
+            newest,
+            "the raw rows roll back with the failed rebuild"
+        );
+        let secret: Option<Vec<u8>> = store
+            .db
+            .query_row(
+                "SELECT hash FROM install_secrets WHERE install = ?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(secret.is_some(), "the proof is kept to retry the deletion");
+        assert!(
+            summary_installs(&store).contains(&key),
+            "the old summaries are restored"
+        );
+        let dirty: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM dirty", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dirty, 0, "the rolled-back delete leaves no dirty day");
+
+        store
+            .db
+            .execute_batch("DROP TRIGGER fail_breakdown_insert;")
+            .unwrap();
+        assert!(matches!(
+            store.delete_install(&key, Some(&digest)).unwrap(),
+            Deleted::Gone(n) if n > 0
+        ));
+        assert_eq!(store.newest_day(&key).unwrap(), None);
+        assert!(!summary_installs(&store).contains(&key));
+        check_matches_raw(&mut store, base, base + 3, 1, "after retried delete");
+    }
+
+    /// A failed day rebuild keeps the dirty marker and the previous day's summaries intact for
+    /// the next retry.
+    #[test]
+    fn failed_rebuild_keeps_dirty_and_old_day_until_retry() {
+        let base = 20_785;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        store.rebuild_dirty().unwrap();
+        let old_day_sessions: i64 = store
+            .db
+            .query_row(
+                "SELECT coalesce(sum(sessions), 0) FROM perf_breakdown_daily WHERE day = ?1",
+                [base + 1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let item = perf_item(
+            "v2026.10.15",
+            test_system(0),
+            360,
+            7.0,
+            19.0,
+            vec![SlowFrames {
+                span: "render.upload".into(),
+                frames: 5,
+                frame_max_ms: 999.0,
+                span_max_ms: 500.0,
+            }],
+        );
+        let mut batch = Batch::new(&install_id(100), vec![item]);
+        batch.delete_hash = horizon_telemetry::consent::delete_hash_hex("secret-100");
+        store.insert(&batch, base + 1).unwrap();
+
+        store
+            .db
+            .execute_batch(
+                "CREATE TRIGGER fail_breakdown_insert BEFORE INSERT ON perf_breakdown_daily
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        assert!(store.aggregate(base, base + 3, 1).is_err());
+        let dirty: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM dirty WHERE day = ?1",
+                [base + 1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dirty, 1, "the dirty day survives a failed rebuild");
+        let kept_day_sessions: i64 = store
+            .db
+            .query_row(
+                "SELECT coalesce(sum(sessions), 0) FROM perf_breakdown_daily WHERE day = ?1",
+                [base + 1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            kept_day_sessions, old_day_sessions,
+            "the failed rebuild rolls back its summary delete"
+        );
+
+        store
+            .db
+            .execute_batch("DROP TRIGGER fail_breakdown_insert;")
+            .unwrap();
+        check_matches_raw(&mut store, base, base + 3, 1, "after retried rebuild");
+        assert!(summary_installs(&store).contains(&install_key(&install_id(100)).unwrap()));
+        let dirty: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM dirty", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dirty, 0);
+    }
+
+    /// A rollback that leaves the marker but drops a summary table must seed every retained day
+    /// again on open, and orphan days from raw expiry must be pruned.
+    #[test]
+    fn partial_rollback_reseeds_missing_table_and_prunes_orphans() {
+        let base = 20_790;
+        let path = scratch_db("partial-rollback");
+        {
+            let mut store = Store::open(path.to_str().unwrap()).unwrap();
+            insert_dataset(&mut store, base);
+            store.rebuild_dirty().unwrap();
+            store
+                .db
+                .execute_batch("DROP TABLE perf_slow_frames_daily;")
+                .unwrap();
+            let orphan = install_key(&install_id(77)).unwrap();
+            store
+                .db
+                .execute(
+                    "INSERT INTO perf_breakdown_daily
+                     (day, dim, class, sessions, seconds, p50_sum, p99_sum, installs)
+                     VALUES (?1, 0, '32 GB', 1, 60, 8.0, 20.0, ?2)",
+                    params![base - 5, pack_installs(&HashSet::from([orphan]))],
+                )
+                .unwrap();
+        }
+        let mut store = Store::open(path.to_str().unwrap()).unwrap();
+        let dirty: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM dirty", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(dirty, 4, "all retained days are queued once");
+        let orphan_rows: i64 = store
+            .db
+            .query_row(
+                "SELECT count(*) FROM perf_breakdown_daily WHERE day = ?1",
+                [base - 5],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan_rows, 0, "days with no raw rows are pruned on open");
+        check_matches_raw(&mut store, base, base + 3, 1, "after partial rollback");
+        let slow_rows: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM perf_slow_frames_daily", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(slow_rows > 0, "the dropped table is rebuilt");
+        remove_db(&path);
+    }
+
+    /// Raw writes, deletes and expiry from a build that predates these tables are reconciled by
+    /// the next aggregate, and a rollback deletion removes that day's install copies at once.
+    #[test]
+    fn older_build_writes_and_deletes_are_reconciled_without_leaking_install_ids() {
+        let base = 20_795;
+        let mut store = Store::open(":memory:").unwrap();
+        insert_dataset(&mut store, base);
+        store.rebuild_dirty().unwrap();
+        check_matches_raw(&mut store, base, base + 3, 1, "before rollback writes");
+
+        // Direct raw insert, as the old build's ingest does; its own rebuild clears shared dirty.
+        let key99 = install_key(&install_id(99)).unwrap();
+        let slow = serde_json::to_string(&vec![SlowFrames {
+            span: "tick".into(),
+            frames: 7,
+            frame_max_ms: 450.0,
+            span_max_ms: 280.0,
+        }])
+        .unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO perf (install, day, version, system, render_distance,
+                 simulation_distance, max_fps, vsync, fullscreen, graphics, seconds, frames, ticks,
+                 peak_ram_mb, to_title_ms, to_world_ms, slow_frames)
+                 SELECT ?1, ?2, version, system, render_distance, simulation_distance, max_fps,
+                        vsync, fullscreen, graphics, seconds, frames, ticks, peak_ram_mb,
+                        to_title_ms, to_world_ms, ?3
+                 FROM perf WHERE day = ?4 LIMIT 1",
+                params![key99, base + 1, slow, base],
+            )
+            .unwrap();
+        store.db.execute("DELETE FROM dirty", []).unwrap();
+        check_matches_raw(&mut store, base, base + 3, 1, "old build insert");
+        assert!(summary_installs(&store).contains(&key99));
+
+        // Direct raw delete as the old build's authorized deletion; its summary copy must leave
+        // immediately even before the new build runs the rebuild.
+        let key0 = install_key(&install_id(0)).unwrap();
+        let deleted = store
+            .db
+            .execute("DELETE FROM perf WHERE install = ?1", [&key0])
+            .unwrap();
+        assert!(deleted > 0);
+        store
+            .db
+            .execute("DELETE FROM install_secrets WHERE install = ?1", [&key0])
+            .unwrap();
+        store.db.execute("DELETE FROM dirty", []).unwrap();
+        assert!(
+            !summary_installs(&store).contains(&key0),
+            "the delete trigger drops the day's copies before rollback ends"
+        );
+        check_matches_raw(&mut store, base, base + 3, 1, "old build delete");
+        assert!(!summary_installs(&store).contains(&key0));
+        assert!(summary_installs(&store).contains(&key99));
+
+        // Direct raw expiry as the old build's upkeep deletes the day's summaries at once too.
+        store
+            .db
+            .execute("DELETE FROM perf WHERE day = ?1", [base])
+            .unwrap();
+        let expired_rows: i64 = store
+            .db
+            .query_row(
+                "SELECT (SELECT count(*) FROM perf_breakdown_daily WHERE day = ?1)
+                      + (SELECT count(*) FROM perf_slow_frames_daily WHERE day = ?1)",
+                [base],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            expired_rows, 0,
+            "rollback expiry leaves no summary for the day"
+        );
+        check_matches_raw(&mut store, base, base + 3, 1, "old build expiry");
+        let pending: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM perf_summary_dirty", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pending, 0, "the rebuild consumed the rollback markers");
     }
 }
