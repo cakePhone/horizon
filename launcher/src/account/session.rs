@@ -396,8 +396,7 @@ pub(super) fn refresh_account_tracked(
                         .any(|a| a.uuid == renewed.uuid && *a != renewed)
                     {
                         saved.update(renewed);
-                        let _ = saved.save_to(accounts);
-                        profile_changed = true;
+                        profile_changed = saved.save_to(accounts).is_ok();
                     }
                     (Status::from_secrets(Some(&s)), s)
                 }

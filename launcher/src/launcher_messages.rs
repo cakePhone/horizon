@@ -2,14 +2,14 @@
 use super::*;
 
 impl Launcher {
-    /// Applies one background account status; a refresh that saved a new profile name or skin
-    /// reloads the account list and profile heads.
+    /// Applies one background account status; a job that saved a new profile name or skin, or
+    /// an explicit Refresh reconciling with disk, reloads the account list and profile heads.
     fn apply_account_status(
         &mut self,
         uuid: String,
         generation: u64,
         status: account::session::Status,
-        profile_changed: bool,
+        reconcile_profile: bool,
     ) {
         if self.auth_busy.get(&uuid) != Some(&generation) {
             return;
@@ -23,9 +23,10 @@ impl Launcher {
                 self.owner = Some(true);
             }
             self.auth_status.insert(uuid, status);
-            // A refresh that saved a new name or skin: show it now. Status-only answers leave
+            // A refresh that saved a new name or skin, or an explicit Refresh reconciling a
+            // profile another process saved: show it now. Status-only answers leave
             // accounts.json unread on the UI thread.
-            if profile_changed {
+            if reconcile_profile {
                 let saved = Accounts::load();
                 if saved != self.accounts {
                     self.accounts = saved;
