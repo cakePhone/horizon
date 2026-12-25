@@ -322,7 +322,6 @@ impl Measure<'_> {
 /// with the style it currently carries (a split can restyle its remainder).
 struct SplitPart<'a> {
     text: &'a str,
-    chars: usize,
     style: Style,
 }
 
@@ -335,7 +334,6 @@ struct LineSplitter<'a, 't> {
     parts: Vec<SplitPart<'t>>,
     head: usize,
     start_byte: usize,
-    start_char: usize,
     force_new_line: bool,
 }
 
@@ -347,7 +345,6 @@ impl<'a, 't> LineSplitter<'a, 't> {
             .filter(|span| !span.text.is_empty())
             .map(|span| SplitPart {
                 text: span.text.as_str(),
-                chars: span.text.chars().count(),
                 style: span.style.clone(),
             })
             .collect();
@@ -357,7 +354,6 @@ impl<'a, 't> LineSplitter<'a, 't> {
             parts,
             head: 0,
             start_byte: 0,
-            start_char: 0,
             force_new_line: false,
         }
     }
@@ -365,7 +361,6 @@ impl<'a, 't> LineSplitter<'a, 't> {
     fn advance_head(&mut self) {
         self.head += 1;
         self.start_byte = 0;
-        self.start_char = 0;
     }
 
     fn next_line(&mut self) -> Option<Text> {
@@ -414,15 +409,15 @@ impl<'a, 't> LineSplitter<'a, 't> {
         let mut last_space: Option<(usize, Style)> = None;
         for pi in self.head..self.parts.len() {
             let part = &self.parts[pi];
-            let start_char = if pi == self.head { self.start_char } else { 0 };
             let start_byte = if pi == self.head { self.start_byte } else { 0 };
             let mut style = part.style.clone();
             let mut raw = 0usize;
             let mut chars = part.text[start_byte..].chars();
             while let Some(c) = chars.next() {
                 if c == '§' {
+                    raw += 1;
                     let Some(code) = chars.next() else { break };
-                    raw += 2;
+                    raw += 1;
                     style = legacy_format(&style, code, &reset);
                     continue;
                 }
@@ -445,7 +440,7 @@ impl<'a, 't> LineSplitter<'a, 't> {
                 }
                 had_visible |= step != 0.0;
             }
-            offset += part.chars - start_char;
+            offset += raw;
         }
         None
     }
@@ -465,27 +460,20 @@ impl<'a, 't> LineSplitter<'a, 't> {
         let mut inside = at == 0;
         while remaining > 0 {
             let part = &self.parts[self.head];
-            let avail = part.chars - self.start_char;
-            if remaining >= avail {
-                if let Some(line) = line.as_deref_mut() {
-                    let slice = &part.text[self.start_byte..];
-                    if !slice.is_empty() {
-                        line.push(styled_run(slice, &part.style));
-                    }
+            let suffix = &part.text[self.start_byte..];
+            let (end, chars, complete) = bounded_prefix(suffix, remaining);
+            if let Some(line) = line.as_deref_mut() {
+                let slice = &suffix[..end];
+                if !slice.is_empty() {
+                    line.push(styled_run(slice, &part.style));
                 }
-                remaining -= avail;
+            }
+            if complete {
+                remaining -= chars;
                 self.advance_head();
                 inside = false;
             } else {
-                let end = char_to_byte(&part.text[self.start_byte..], remaining);
-                if let Some(line) = line.as_deref_mut() {
-                    let slice = &part.text[self.start_byte..self.start_byte + end];
-                    if !slice.is_empty() {
-                        line.push(styled_run(slice, &part.style));
-                    }
-                }
                 self.start_byte += end;
-                self.start_char += remaining;
                 remaining = 0;
                 inside = true;
             }
@@ -498,8 +486,7 @@ impl<'a, 't> LineSplitter<'a, 't> {
                 .next()
                 .expect("a break points at a character");
             self.start_byte += ch.len_utf8();
-            self.start_char += 1;
-            if self.start_char == part.chars {
+            if self.start_byte >= part.text.len() {
                 self.advance_head();
             }
         }
@@ -511,7 +498,6 @@ impl<'a, 't> LineSplitter<'a, 't> {
     fn consume_remaining(&mut self) {
         self.head = self.parts.len();
         self.start_byte = 0;
-        self.start_char = 0;
         self.force_new_line = false;
     }
 
@@ -541,10 +527,18 @@ impl<'a, 't> LineSplitter<'a, 't> {
 }
 
 /// Byte index of the `chars`-th character of `s` (or its length).
-fn char_to_byte(s: &str, chars: usize) -> usize {
-    s.char_indices()
-        .nth(chars)
-        .map_or(s.len(), |(byte, _)| byte)
+/// The first at most `max` characters of `s`: their byte length, how many
+/// characters they are, and whether that reached the end of `s`. It walks only
+/// the prefix it returns (plus one character to tell whether more remain).
+fn bounded_prefix(s: &str, max: usize) -> (usize, usize, bool) {
+    let mut count = 0;
+    for (byte, _) in s.char_indices() {
+        if count == max {
+            return (byte, count, false);
+        }
+        count += 1;
+    }
+    (s.len(), count, true)
 }
 
 /// One output span of a split line, with the style and local origin

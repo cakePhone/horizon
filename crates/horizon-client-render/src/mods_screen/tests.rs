@@ -835,6 +835,26 @@ fn screen_with_description(len: usize) -> ModsScreen {
 }
 
 #[test]
+fn culling_keeps_underlined_text_at_the_scissors_top_edge() {
+    let atlas = atlas();
+    // The underline's shadow reaches one pixel below the nine-pixel row.
+    assert!(!line_outside(
+        &atlas.font,
+        &Text::legacy("§nunderlined"),
+        100,
+        109,
+        150
+    ));
+    assert!(line_outside(
+        &atlas.font,
+        &Text::literal("plain"),
+        100,
+        109,
+        150
+    ));
+}
+
+#[test]
 fn mods_screen_draw_hashes_and_culls_offscreen_lines() {
     use crate::screen_draw::test_hash::{hash_draws, test_language};
     let atlas = atlas();

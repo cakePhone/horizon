@@ -5,7 +5,7 @@
 //! [`ModsScreen::draw`] gives the screen's GUI calls; the options screens host it as
 //! `Page::Mods`.
 use crate::{
-    font::Patch,
+    font::{Font, Patch},
     hud::HudAtlas,
     mod_list::ModList,
     pack_screen,
@@ -255,6 +255,39 @@ pub struct ModsScreen {
     /// The panel's contents' height as last drawn, for scrolling.
     panel_content: Cell<i32>,
     panel_pinned: Cell<i32>,
+}
+
+/// Conservative vertical ink extent of a styled line relative to its draw y:
+/// glyph boxes, their shadow offset, underline and strikethrough. Returns
+/// None where a draw could not be bounded (inline objects, obfuscated text, or
+/// empty text), so the caller keeps the draw and lets the scissor clip it.
+fn text_vertical_bounds(font: &Font, text: &Text) -> Option<(f32, f32)> {
+    let resolved = text.resolve_legacy();
+    let (mut top, mut bottom) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (c, style) in resolved.chars() {
+        if c == '\u{fffc}' || style.inline_object.is_some() || style.obfuscated == Some(true) {
+            return None;
+        }
+        let glyph = font.glyph_styled(c, style);
+        top = top.min(glyph.top).min(glyph.top + glyph.offset);
+        bottom = bottom.max(glyph.bottom).max(glyph.bottom + glyph.offset);
+        if style.underlined == Some(true) {
+            bottom = bottom.max(9.0 + glyph.offset);
+        }
+        if style.strikethrough == Some(true) {
+            bottom = bottom.max(4.5 + glyph.offset);
+        }
+    }
+    top.is_finite().then_some((top, bottom))
+}
+
+fn line_outside(font: &Font, text: &Text, line_y: i32, body_top: i32, body_bottom: i32) -> bool {
+    let Some((top, bottom)) = text_vertical_bounds(font, text) else {
+        return false;
+    };
+    let top = line_y + top.floor() as i32;
+    let bottom = line_y + bottom.ceil() as i32;
+    top >= body_bottom || bottom <= body_top
 }
 
 impl ModsScreen {
@@ -1040,7 +1073,7 @@ impl ModsScreen {
                     Kind::Lines { lines, centered } => {
                         for (i, (line, w)) in lines.iter().enumerate() {
                             let line_y = y + 9 * i as i32;
-                            if body && (line_y >= body_bottom || line_y + 9 <= body_top) {
+                            if body && line_outside(m.0, line, line_y, body_top, body_bottom) {
                                 continue;
                             }
                             let x = if *centered { px + (width - w) / 2 } else { px };
@@ -1050,7 +1083,7 @@ impl ModsScreen {
                     Kind::Notice { lines } => {
                         for (i, (line, _)) in lines.iter().enumerate() {
                             let line_y = y + 9 * i as i32;
-                            if body && (line_y >= body_bottom || line_y + 9 <= body_top) {
+                            if body && line_outside(m.0, line, line_y, body_top, body_bottom) {
                                 continue;
                             }
                             d::text(&mut out, line.clone(), px + 6, line_y, d::WHITE, true);
