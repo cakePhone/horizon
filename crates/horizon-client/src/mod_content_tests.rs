@@ -6157,6 +6157,74 @@ fn suspicious_stew_effects_refuses_unknown_mob_effect() {
 /// Every generated table with distinct bytes that a parse/re-serialize would
 /// change; the NBT files are not even valid NBT, so a build that leaves them
 /// linked proves it never read them.
+#[test]
+fn an_item_only_mod_copying_a_block_item_keeps_nonempty_behaviour_states() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    table_mask_base(&base);
+    fs::write(
+        base.join("items.json"),
+        "{\n  \"minecraft:stone\": {\"minecraft:item_name\": {\"translate\": \"block.minecraft.stone\"}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("registries.json"),
+        "{\n  \"minecraft:item\": {\"entries\": {\"minecraft:stone\": {\"protocol_id\": 0}}},\n  \"minecraft:block\": {\"entries\": {\"minecraft:stone\": {\"protocol_id\": 0}}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("creative-inventory.json"),
+        "{\n  \"tabs\": []\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("command-registries.json"),
+        "{\n  \"blocks\": [],\n  \"items\": [],\n  \"by_registry\": {\"minecraft:item\": {\"ids\": []}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("block-behaviours.json"),
+        r#"{
+  "blocks": [],
+  "states": [[["stone"], 0], [["stone"], 0]],
+  "items": {"minecraft:stone": {"class": ["BlockItem", "Item"], "fields": {"block": "minecraft:stone"}}}
+}
+"#,
+    )
+    .unwrap();
+    let m = folder_mod(
+        &scratch.path().join("gems"),
+        &[
+            ("horizon-mod.toml", &manifest("gems", "")),
+            (
+                "data/gems/horizon/item/stone_copy.json",
+                r#"{"template": "minecraft:stone"}"#,
+            ),
+        ],
+    );
+    let root = scratch.path().join("root");
+    build_fixture(&base, Path::new(""), std::slice::from_ref(&m), &root).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    assert!(generated.contains("block-behaviours.json"));
+    let behaviours: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("block-behaviours.json")).unwrap()).unwrap();
+    assert_eq!(
+        behaviours["states"],
+        serde_json::json!([[["stone"], 0], [["stone"], 0]])
+    );
+    assert_eq!(
+        behaviours["items"]["gems:stone_copy"]["class"],
+        serde_json::json!(["BlockItem", "Item"])
+    );
+    let items: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("items.json")).unwrap()).unwrap();
+    assert_eq!(
+        items["gems:stone_copy"]["minecraft:item_name"]["translate"],
+        "block.gems.stone_copy"
+    );
+}
+
 fn table_mask_base(base: &Path) {
     fs::create_dir_all(base.join("worldgen/blocks")).unwrap();
     for name in JSON_TABLES {

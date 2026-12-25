@@ -2510,7 +2510,11 @@ impl<'a> Plan<'a> {
             "gameplay-facts.json" => states(doc, "states", false, true)?,
             "creative-inventory.json" => self.creative_tabs(doc)?,
             "block-behaviours.json" => {
-                states(doc, "states", false, false)?;
+                // Item-only copies rewrite items without adding blocks; their plan did not load
+                // facts (states == 0), so base state rows are neither checked nor rewritten.
+                if !self.blocks.is_empty() || self.states != 0 {
+                    states(doc, "states", false, false)?;
+                }
                 block_rules::patch_behaviours_states(&self.blocks, doc)?;
                 if let Some(J::Arr(state_rows)) = doc.at("states") {
                     for b in &self.blocks {
