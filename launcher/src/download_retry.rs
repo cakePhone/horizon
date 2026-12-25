@@ -3,8 +3,9 @@
 //! a body or reuses part of a file. A 4xx (a missing file, a rate limit) is final.
 use std::time::Duration;
 
-/// The waits before the second and the third try.
-pub(crate) const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// The waits before the second and the third try: one prompt retry after a dropped connection or
+/// early server error, then a bounded backoff for a repeated failure.
+pub(crate) const WAITS: [Duration; 2] = [Duration::from_millis(100), Duration::from_secs(2)];
 
 /// `request` sent with [`WAITS`].
 pub(crate) fn get(request: &ureq::Request) -> Result<ureq::Response, Box<ureq::Error>> {
@@ -36,9 +37,12 @@ mod tests {
     use std::io::{Read, Write};
 
     /// A local server giving `answers[n]` to its `n`th connection (`None`: close it unanswered),
-    /// then 200 to every later one; and `call` against it with zero waits: its status or body,
+    /// then 200 to every later one; and `call` against it with `waits`: its status or body,
     /// and how many requests were made.
-    fn run(answers: &'static [Option<&'static str>]) -> (Result<String, u16>, usize) {
+    fn run_with(
+        waits: &[Duration],
+        answers: &'static [Option<&'static str>],
+    ) -> (Result<String, u16>, usize) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/file", listener.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -57,7 +61,7 @@ mod tests {
         });
         let agent = ureq::AgentBuilder::new().build();
         let mut requests = 0;
-        let answer = call(&[Duration::ZERO; 2], || {
+        let answer = call(waits, || {
             requests += 1;
             agent.get(&url).call().map_err(Box::new)
         });
@@ -69,9 +73,24 @@ mod tests {
         (outcome, requests)
     }
 
+    fn run(answers: &'static [Option<&'static str>]) -> (Result<String, u16>, usize) {
+        run_with(&[Duration::ZERO; 2], answers)
+    }
+
     #[test]
     fn a_dropped_connection_is_tried_again_and_the_body_returned() {
         assert_eq!(run(&[None]), (Ok("body".into()), 2));
+    }
+
+    #[test]
+    fn the_first_retry_after_a_dropped_connection_is_prompt() {
+        let start = std::time::Instant::now();
+        assert_eq!(run_with(&WAITS, &[None]), (Ok("body".into()), 2));
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
