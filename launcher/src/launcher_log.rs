@@ -29,11 +29,16 @@ pub fn start() {
 pub(crate) fn learn(accounts: &Accounts) {
     if let Some(lock) = SCRUBBER.get() {
         let mut scrubber = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut known = std::mem::take(&mut *scrubber);
         for account in &accounts.accounts {
-            *scrubber = std::mem::take(&mut *scrubber)
-                .term(&account.name)
-                .term(&account.uuid);
+            if !known.knows(&account.name) {
+                known = known.term(account.name.as_str());
+            }
+            if !known.knows(&account.uuid) {
+                known = known.term(account.uuid.as_str());
+            }
         }
+        *scrubber = known;
     }
 }
 
