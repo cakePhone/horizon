@@ -6154,6 +6154,235 @@ fn suspicious_stew_effects_refuses_unknown_mob_effect() {
     fs::remove_dir_all(scratch).unwrap();
 }
 
+/// Every generated table with distinct bytes that a parse/re-serialize would
+/// change; the NBT files are not even valid NBT, so a build that leaves them
+/// linked proves it never read them.
+fn table_mask_base(base: &Path) {
+    fs::create_dir_all(base.join("worldgen/blocks")).unwrap();
+    for name in JSON_TABLES {
+        fs::write(base.join(name), format!("{{ \"table\": \"{name}\" }}\n")).unwrap();
+    }
+    for name in NBT_TABLES {
+        fs::write(base.join(name), format!("untouched {name}")).unwrap();
+    }
+    fs::write(base.join("horizon-resources.json"), "{}").unwrap();
+}
+
+#[test]
+fn a_file_only_mod_leaves_every_table_linked_to_the_base() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    table_mask_base(&base);
+    let m = folder_mod(
+        &scratch.path().join("files"),
+        &[
+            ("horizon-mod.toml", &manifest("files", "")),
+            (
+                "data/files/recipe/sticks.json",
+                r#"{"type":"minecraft:crafting_shapeless","ingredients":["minecraft:stick"],"result":{"id":"minecraft:stick"}}"#,
+            ),
+            ("data/files/function/hello.mcfunction", "say hello\n"),
+            ("assets/files/lang/en_us.json", r#"{"item.files.x": "X"}"#),
+        ],
+    );
+    let cache = scratch.path().join("cache");
+    let root =
+        resource_root_fixture(&base, Path::new(""), std::slice::from_ref(&m), &cache).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    for name in JSON_TABLES.iter().chain(&NBT_TABLES) {
+        assert!(
+            !generated.contains(*name),
+            "{name} was generated for a file-only mod"
+        );
+        assert_eq!(
+            fs::read(root.join(name)).unwrap(),
+            fs::read(base.join(name)).unwrap(),
+            "{name} was rewritten"
+        );
+    }
+    let stamp_text = fs::read_to_string(root.join(STAMP)).unwrap();
+    let stamp_value = stamp_text.lines().next().unwrap();
+    assert_eq!(super::root_check::check(&root, stamp_value), Ok(true));
+    let files: Vec<&str> = stamp_text
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.starts_with("end "))
+        .filter_map(|line| line.split_once(' ').map(|(_, name)| name))
+        .collect();
+    assert!(files.iter().all(|name| !JSON_TABLES.contains(name)));
+    assert!(files.iter().all(|name| !NBT_TABLES.contains(name)));
+}
+
+#[test]
+fn an_item_only_mod_rewrites_only_the_item_tables() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    table_mask_base(&base);
+    fs::write(
+        base.join("items.json"),
+        "{\n  \"minecraft:diamond\": {\"minecraft:item_name\": {\"translate\": \"item.minecraft.diamond\"}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("registries.json"),
+        "{\n  \"minecraft:item\": {\"entries\": {\"minecraft:diamond\": {\"protocol_id\": 0}}},\n  \"minecraft:block\": {\"entries\": {\"minecraft:stone\": {\"protocol_id\": 0}}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("creative-inventory.json"),
+        "{\n  \"tabs\": []\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("command-registries.json"),
+        "{\n  \"blocks\": [],\n  \"items\": [],\n  \"by_registry\": {\"minecraft:item\": {\"ids\": []}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("block-behaviours.json"),
+        "{\n  \"blocks\": [],\n  \"states\": [],\n  \"items\": {}\n}\n",
+    )
+    .unwrap();
+    let m = folder_mod(
+        &scratch.path().join("gems"),
+        &[
+            ("horizon-mod.toml", &manifest("gems", "")),
+            (
+                "data/gems/horizon/item/opal.json",
+                r#"{"template": "minecraft:diamond"}"#,
+            ),
+        ],
+    );
+    let root = scratch.path().join("root");
+    build_fixture(&base, Path::new(""), std::slice::from_ref(&m), &root).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    let affected = |name: &str| {
+        matches!(
+            name,
+            "items.json"
+                | "registries.json"
+                | "creative-inventory.json"
+                | "command-registries.json"
+        )
+    };
+    for name in JSON_TABLES.iter().chain(&NBT_TABLES) {
+        assert_eq!(generated.contains(*name), affected(name), "{name}");
+        if !affected(name) {
+            assert_eq!(
+                fs::read(root.join(name)).unwrap(),
+                fs::read(base.join(name)).unwrap(),
+                "{name} was rewritten"
+            );
+        }
+    }
+    let items: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("items.json")).unwrap()).unwrap();
+    assert_eq!(
+        items["gems:opal"]["minecraft:item_name"]["translate"],
+        "item.gems.opal"
+    );
+    let registries: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("registries.json")).unwrap()).unwrap();
+    assert_eq!(
+        registries["minecraft:item"]["entries"]["gems:opal"]["protocol_id"],
+        1
+    );
+    let creative: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("creative-inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        creative["mod_items"],
+        serde_json::json!([["gems:opal", "opal"]])
+    );
+    let commands: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("command-registries.json")).unwrap()).unwrap();
+    assert!(
+        commands["items"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("gems:opal"))
+    );
+    let templates: BTreeMap<String, String> = serde_json::from_slice(
+        &fs::read(root.join(horizon_items::items::MOD_ITEM_TEMPLATES)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(templates["gems:opal"], "minecraft:diamond");
+}
+
+#[test]
+fn a_block_mod_rewrites_block_tables_and_leaves_the_others() {
+    let (base, mods) = block_base("dirty-tables-block", &[r#"{"template":"minecraft:test"}"#]);
+    fs::write(
+        base.join("block-behaviours.json"),
+        "{\n  \"states\": [{}, {}],\n  \"blocks\": [{\"name\": \"minecraft:test\", \"class\": [\"Block\"], \"fields\": {}}],\n  \"items\": {\"minecraft:test\": {\"class\": [\"BlockItem\", \"Item\"], \"fields\": {\"block\": \"minecraft:test\"}}}\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        base.join("creative-inventory.json"),
+        "{\n  \"tabs\": []\n}\n",
+    )
+    .unwrap();
+    fs::write(base.join("entity-types.json"), "{ \"untouched\": true }\n").unwrap();
+    fs::create_dir_all(base.join("assets/minecraft/blockstates")).unwrap();
+    fs::write(base.join("assets/minecraft/blockstates/test.json"), "{}").unwrap();
+    let root = base.parent().unwrap().join("root");
+    build_fixture(&base, Path::new(""), &mods, &root).unwrap();
+    let generated: BTreeSet<String> =
+        serde_json::from_slice(&fs::read(root.join(GENERATED_FILES)).unwrap()).unwrap();
+    assert!(!generated.contains("entity-types.json"));
+    assert_eq!(
+        fs::read(root.join("entity-types.json")).unwrap(),
+        fs::read(base.join("entity-types.json")).unwrap()
+    );
+    for name in [
+        "facts.json",
+        "gameplay-facts.json",
+        "items.json",
+        "registries.json",
+        "block-behaviours.json",
+        "creative-inventory.json",
+    ] {
+        assert!(generated.contains(name), "{name} was not generated");
+    }
+    let facts: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("facts.json")).unwrap()).unwrap();
+    assert!(
+        facts["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row.get(0).and_then(serde_json::Value::as_str) == Some("testmod:test") })
+    );
+    let gameplay: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("gameplay-facts.json")).unwrap()).unwrap();
+    assert!(gameplay["states"].as_array().unwrap().iter().any(|row| {
+        row.get("item").and_then(serde_json::Value::as_str) == Some("testmod:test")
+    }));
+    let items: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("items.json")).unwrap()).unwrap();
+    assert!(items.get("testmod:test").is_some());
+    let registries: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("registries.json")).unwrap()).unwrap();
+    assert_eq!(
+        registries["minecraft:block"]["entries"]["testmod:test"]["protocol_id"],
+        1
+    );
+    let behaviours: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("block-behaviours.json")).unwrap()).unwrap();
+    assert_eq!(
+        behaviours["items"]["testmod:test"]["fields"]["block"],
+        "testmod:test"
+    );
+    let creative: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("creative-inventory.json")).unwrap()).unwrap();
+    assert_eq!(
+        creative["mod_items"],
+        serde_json::json!([["testmod:test", "test"]])
+    );
+    fs::remove_dir_all(base.parent().unwrap()).unwrap();
+}
+
 // These fixtures accept every listed content package on both sides. Production
 // captures the inventory after admission, including active code-only packages.
 fn fixture_inventory(mods: &[ContentMod]) -> horizon_mod_package::enabled::EnabledMods {

@@ -13,6 +13,7 @@ use std::{
     path::Path,
 };
 
+#[derive(Default)]
 pub(super) struct TemplateRules {
     pub skylight_rules: BTreeMap<String, SkylightRule>,
     pub custom_dampening: BTreeSet<String>,
