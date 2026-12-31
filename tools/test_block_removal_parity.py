@@ -32,10 +32,6 @@ except ImportError:
     import test_rust_parity as base
 
 
-def plain(item, count=1):
-    return d.plain(item, count)
-
-
 def named(item, count, name):
     return '{id:"minecraft:%s",count:%d,components:{"minecraft:custom_name":"%s"}}' % (item, count, name)
 
@@ -71,8 +67,8 @@ REPLACEMENTS = ['air', 'stone', 'glass', 'water', 'oak_planks', 'barrel', 'chest
 FLAGS = [3, 3, 3, 2, 18, 2 | 256, 816, 3 | 64, 1]
 # What a mining player holds: the right tool, a tool too weak or of another kind (swords and maces
 # wear 2 a block, shears any block but fire), or nothing.
-TOOLS = [plain('diamond_pickaxe'), plain('wooden_pickaxe'), plain('stone_axe'), plain('iron_shovel'), plain('iron_sword'),
-         plain('shears'), plain('mace'), '-']
+TOOLS = [d.plain('diamond_pickaxe'), d.plain('wooden_pickaxe'), d.plain('stone_axe'), d.plain('iron_shovel'), d.plain('iron_sword'),
+         d.plain('shears'), d.plain('mace'), '-']
 
 
 def contents(rng, name, slots, pool):
@@ -90,7 +86,7 @@ def contents(rng, name, slots, pool):
         elif rng.random() < 0.1 and count > 0:
             stack = named(item, count, 'Kept')
         else:
-            stack = plain(item, count)
+            stack = d.plain(item, count)
         items.append([0, 0, 0, slot, stack])
     return items
 
@@ -158,8 +154,8 @@ def cases(facts, count, seed, only, creative=True):
                 # player holding one cannot mine at all (`Item.canDestroyBlock`). That predicate
                 # has its own corpus (test_creative_mining_parity); these cases need a tool that
                 # does remove the block, and the empty hand does too.
-                if item in (plain('iron_sword'), plain('mace')):
-                    item = plain('diamond_pickaxe')
+                if item in (d.plain('iron_sword'), d.plain('mace')):
+                    item = d.plain('diamond_pickaxe')
                 op = {'op': 'mine', 'item': item, 'creative': True}
             else:
                 op = {'op': 'mine', 'item': item}
@@ -181,7 +177,7 @@ def mining_experience_cases(facts, only):
             for drops in (False, True):
                 for silk in (False, True):
                     item = 'diamond_hoe' if name.startswith('sculk') else 'diamond_pickaxe'
-                    tool = plain(item)
+                    tool = d.plain(item)
                     if silk:
                         tool = ('{id:"minecraft:%s",count:1,components:'
                                 '{"minecraft:enchantments":{"minecraft:silk_touch":1}}}' % item)

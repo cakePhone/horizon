@@ -10,6 +10,7 @@ sprites) and the `mipmap_probe` example loads the same sprites through
 identical."""
 import json
 import struct
+from pathlib import Path
 
 try:
     from . import oracle_harness as oh
@@ -37,7 +38,7 @@ def make_input(build):
             if meta.is_file() and 'animation' in json.loads(meta.read_text(encoding='utf-8')):
                 continue
             w, h = size(png)
-            if w != h or w & (w - 1) or w != 16:
+            if (w, h) != (16, 16):
                 continue
             names.append(f'minecraft:{folder}/{png.stem}')
     path = build / 'sprites.txt'
@@ -50,7 +51,7 @@ if __name__ == '__main__':
                     'MipmapGenerator.generateMipLevels (solidify, fillEmptyAreasWithDarkColor, meanLinear, '
                     'darkenedAlphaBlend, alphaTestCoverage, scaleAlphaToCoverage) on static 16x16 block and item sprites '
                     'with their .mcmeta texture settings',
-                    sources=[oh.lab.ROOT / 'crates/horizon-client-render/src/mipmap.rs',
+                    sources=[Path(__file__), oh.lab.ROOT / 'crates/horizon-client-render/src/mipmap.rs',
                              oh.lab.ROOT / 'crates/horizon-client-render/src/sprites.rs',
                              oh.lab.ROOT / 'crates/horizon-client-render/src/sprites/imaging.rs',
                              oh.lab.ROOT / 'crates/horizon-client-render/src/sprites/loading.rs'])

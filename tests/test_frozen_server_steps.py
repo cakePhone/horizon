@@ -5,7 +5,7 @@ import sys
 import tempfile
 import unittest
 
-from tools.frozen_server_steps import force_load, step, wait_for_chunk_border
+from tools.frozen_server_steps import force_load, read_entity_motion, step, wait_for_chunk_border
 from tools.test_dedicated_server_parity import Server, game_time
 
 
@@ -94,3 +94,41 @@ while (command := input()) != 'stop':
             self.assertEqual(game_time(server), 41)
             with self.assertRaisesRegex(AssertionError, 'from 41 to 43'):
                 step(server)
+
+    def test_entity_motion_queries_each_tag_in_order_and_formats_gone_entities(self):
+        commands = []
+        replies = {
+            ('beta', 'Pos'): 'Alpha has the following entity data: [1.5d, -2.0d, 3.25d]',
+            ('beta', 'Motion'): 'Alpha has the following entity data: [0.1d, -0.2d, 0.0d]',
+            ('alpha', 'Pos'): 'No entity was found',
+            ('alpha', 'Motion'): 'No entity was found',
+        }
+
+        class FakeServer:
+            def __init__(self):
+                self.lines = ['[11:59:59 INFO]: stale entity data: [9.0d, 9.0d, 9.0d]']
+
+            def console(self, command):
+                commands.append(command)
+                if command.startswith('data get'):
+                    tag = command.split('tag=', 1)[1].split(',', 1)[0]
+                    path = command.rsplit(' ', 1)[1]
+                    self.lines.append(f'[12:00:00 INFO]: {replies[tag, path]}')
+
+            def wait_for(self, pattern, timeout=None):
+                self.assertions = (pattern, timeout)
+
+        server = FakeServer()
+        lines = read_entity_motion(server, 2, ['beta', 'alpha'])
+        self.assertEqual(commands, [
+            'data get entity @e[tag=beta,limit=1] Pos',
+            'data get entity @e[tag=beta,limit=1] Motion',
+            'data get entity @e[tag=alpha,limit=1] Pos',
+            'data get entity @e[tag=alpha,limit=1] Motion',
+            'say END 2',
+        ])
+        self.assertEqual(server.assertions, (r'END 2\b', 120))
+        self.assertEqual(lines, [
+            'tick 2 beta pos 1.5 -2.0 3.25 motion 0.1 -0.2 0.0',
+            'tick 2 alpha gone',
+        ])

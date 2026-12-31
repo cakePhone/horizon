@@ -16,16 +16,15 @@ match vanilla's (the oracle) line for line, and vanilla's must show every projec
 Separate lanes compare the fall distance of an orb and an angled rocket grazing water or crossing a web, a
 rocket dropping through lava, and boats sweeping through water or webs on straight and diagonal paths.
 """
-import re
 import sys
 
 try:
     from . import test_locator_bar_parity as locator
-    from .frozen_server_steps import force_load, step
+    from .frozen_server_steps import read_entity_motion, force_load, step
     from .test_dedicated_server_parity import Server, game_time
 except ImportError:
     import test_locator_bar_parity as locator
-    from frozen_server_steps import force_load, step
+    from frozen_server_steps import read_entity_motion, force_load, step
     from test_dedicated_server_parity import Server, game_time
 
 NAME = 'projectile-fluid-current-parity'
@@ -36,7 +35,6 @@ LANES = [('water_arrow', 'arrow', STILL + 'NoGravity:1b,pickup:0b,', 4, 'water')
          ('water_snowball', 'snowball', STILL + 'NoGravity:1b,', 8, 'water'),
          ('water_wind_charge', 'wind_charge', STILL, 12, 'water'),
          ('lava_wind_charge', 'wind_charge', STILL, 16, 'lava')]
-NUMBER = re.compile(r'(-?[0-9][0-9.E-]*)[df]')
 
 
 def channel(z, fluid):
@@ -112,21 +110,7 @@ def run(label, command, world, build):
             if tick:
                 step(server)
             lines.extend(read_falls(server, tick))
-            start = len(server.lines)
-            for tag, *_rest in LANES:
-                for path in ('Pos', 'Motion'):
-                    server.console(f'data get entity @e[tag={tag},limit=1] {path}')
-            server.console(f'say END {tick}')
-            server.wait_for(rf'END {tick}\b', timeout=120)
-            answers = [l.split('INFO]: ', 1)[-1] for l in server.lines[start:]
-                       if 'entity data:' in l or 'No entity was found' in l or 'Found no' in l]
-            for i, (tag, *_rest) in enumerate(LANES):
-                pos, motion = answers[2 * i:2 * i + 2] if len(answers) >= 2 * i + 2 else ('', '')
-                if 'entity data:' not in pos:
-                    lines.append(f'tick {tick} {tag} gone')
-                else:
-                    lines.append(f'tick {tick} {tag} pos {" ".join(NUMBER.findall(pos))}'
-                                 f' motion {" ".join(NUMBER.findall(motion))}')
+            lines.extend(read_entity_motion(server, tick, [lane[0] for lane in LANES]))
     finally:
         server.stop()
     return lines

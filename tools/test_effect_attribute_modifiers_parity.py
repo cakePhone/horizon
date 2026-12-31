@@ -26,15 +26,6 @@ def corpus():
     def op(kind, **kw):
         row = dict(op=kind, key=0, template=0, target=0, amplifier=0, fail=-1, mutate=-1, mutations=[], read=False)
         row.update(kw); return row
-    def hashes(mode, n):
-        def unmix(x):
-            h = ((x ^ (x >> 16)) * pow(0x9e3779b9, -1, 2**32)) & 0xffffffff
-            return h if h < 0x80000000 else h - 2**32
-        if mode == 0: return [0] * n
-        if mode == 1: return [unmix(31)] * n
-        if mode == 2: return [unmix(127 + i % 4) for i in range(n)]
-        if mode == 3: return list(range(n))
-        return [rng.randrange(-2**31, 2**31) for _ in range(n)]
     def fixture(h, templates, setup, ops, routes=None):
         return dict(hashes=h, templates=templates, defaults=[bits(1), bits(20), bits(-0.)],
                     routes=routes if routes is not None else [i % 3 for i in range(len(h) + 1)], setup=setup, ops=ops)
@@ -49,7 +40,7 @@ def corpus():
                   [op('create'), op('add'), op('add', amplifier=2), op('remove'), op('remove')])
     for mode in range(5):
         for n in [0, 1, 8, 24, 25, 49, 64]:
-            h = hashes(mode, n)
+            h = base.fixture_hashes(rng, mode, n)
             pool = [template('horizon:m' + str(i), values[i % len(values)], i % 3) for i in range(max(n, 1))]
             for null in [False, True]:
                 setup = [op('define', key=i, template=i) for i in range(n)]
@@ -60,7 +51,7 @@ def corpus():
     # Native methods defer template reads until getInstance returns; add reads
     # the template again after removeModifier (including its dirty observer).
     for mode in range(5):
-        h = hashes(mode, 64)
+        h = base.fixture_hashes(rng, mode, 64)
         pool = [template('horizon:m' + str(i % 5), values[i % len(values)], i % 3) for i in range(64)]
         for n in [1, 24, 25, 49]:
             setup = [op('define', key=i, template=i) for i in range(n)]
@@ -90,7 +81,7 @@ def corpus():
     for _ in range(300):
         n = rng.choice([1, 8, 24, 25, 49])
         pool = [template(rng.choice(names + ['horizon:m' + str(i) for i in range(12)]), rng.choice(values), rng.randrange(3)) for __ in range(20)]
-        h = hashes(rng.randrange(5), n)
+        h = base.fixture_hashes(rng, rng.randrange(5), n)
         setup = [op('define', key=i, template=rng.randrange(len(pool))) for i in range(n)]
         def raw():
             return op(rng.choice(['define', 'define', 'null', 'drop', 'clear', 'route']), key=rng.randrange(-1, n),

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tools import test_portal_blast_parity as harness
+from tools import portal_blast_harness as harness
 
 
 class CompileDiagnosticsTests(unittest.TestCase):

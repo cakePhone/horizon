@@ -153,7 +153,7 @@ def main():
     tables = resources / 'data/minecraft/loot_table/entities'
     types = sorted('minecraft:' + p.stem for p in tables.glob('*.json') if p.stem not in SKIPPED)
     oracle = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity/VanillaEntityDeathLootOracle.java'
-    sources = [oracle, Path(__file__), lab.ROOT / 'crates/horizon-client/examples/probe/entity_death_loot_fixture.rs',
+    sources = [oracle, Path(__file__), lab.ROOT / 'tools/test_rust_parity.py', lab.ROOT / 'crates/horizon-client/examples/probe/entity_death_loot_fixture.rs',
                lab.ROOT / 'crates/horizon-client/src/mobs/drops.rs', lab.ROOT / 'crates/horizon-client/src/mobs/enderman.rs',
                lab.ROOT / 'crates/horizon-world/src/loot.rs', lab.ROOT / 'crates/horizon-world/src/loot/eval.rs',
                lab.ROOT / 'crates/horizon-world/src/loot/functions.rs', lab.ROOT / 'crates/horizon-world/src/loot/location.rs',
@@ -194,16 +194,7 @@ def main():
 
 
 def explain(build):
-    def sections(path):
-        out, name = {}, None
-        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
-            if line.startswith('== '):
-                name = line[3:]
-                out[name] = []
-            elif name is not None:
-                out[name].append(line)
-        return out
-    left, right = sections(build / 'server.txt'), sections(build / 'rust.txt')
+    left, right = base.read_sections(build / 'server.txt'), base.read_sections(build / 'rust.txt')
     bad = [n for n in left if left[n] != right.get(n)]
     report = f'\n{len(bad)} differing cases'
     for name in bad[:30]:

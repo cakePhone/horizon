@@ -8,16 +8,10 @@ import net.minecraft.SharedConstants;
 import net.minecraft.core.*;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
-import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.Bootstrap;
-import net.minecraft.server.RegistryLayer;
-import net.minecraft.server.packs.PackType;
-import net.minecraft.server.packs.repository.ServerPacksSource;
-import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.sounds.Music;
 import net.minecraft.sounds.Musics;
-import net.minecraft.tags.TagLoader;
 import net.minecraft.world.attribute.*;
 import net.minecraft.world.clock.*;
 import net.minecraft.world.level.biome.Biome;
@@ -45,15 +39,7 @@ public final class VanillaAudioAttributesOracle {
     public static void main(String[] args) throws Exception {
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
-        var repo = ServerPacksSource.createVanillaTrustedRepository();
-        repo.reload();
-        repo.setSelected(List.of("vanilla"));
-        var resources = new MultiPackResourceManager(PackType.SERVER_DATA, repo.openAllSelected());
-        var layers = RegistryLayer.createRegistryAccess();
-        var staticTags = TagLoader.loadTagsForExistingRegistries(resources, layers.getLayer(RegistryLayer.STATIC));
-        var context = TagLoader.buildUpdatedLookups(layers.getAccessForLoading(RegistryLayer.WORLD), staticTags);
-        RegistryAccess.Frozen world = RegistryDataLoader.load(resources, context, RegistryDataLoader.WORLD_REGISTRIES, Runnable::run).join();
-        staticTags.forEach(Registry.PendingTags::apply);
+        var world = VanillaWorldRegistries.load().world();
         var dimensions = world.lookupOrThrow(Registries.DIMENSION_TYPE);
         var biomes = world.lookupOrThrow(Registries.BIOME);
         try (var w = new PrintWriter(Files.newBufferedWriter(Path.of(args[1]), StandardCharsets.UTF_8))) {

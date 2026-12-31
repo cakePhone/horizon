@@ -13,16 +13,16 @@ charge (control lane) or two (one on each side, along z) flying into the stone, 
 An arrow without gravity or motion joins before the TNTs. The servers are stepped; after every step each TNT's exact Pos and Motion are read with `data get`. The transcripts
 must match vanilla's (the oracle) line for line, and vanilla's two-charge TNT must move other than the control's.
 """
-import re
+import math
 import sys
 
 try:
     from . import test_locator_bar_parity as locator
-    from .frozen_server_steps import step, wait_for_chunk_border
+    from .frozen_server_steps import read_entity_motion, step, wait_for_chunk_border
     from .test_dedicated_server_parity import Server, game_time
 except ImportError:
     import test_locator_bar_parity as locator
-    from frozen_server_steps import step, wait_for_chunk_border
+    from frozen_server_steps import read_entity_motion, step, wait_for_chunk_border
     from test_dedicated_server_parity import Server, game_time
 
 NAME = 'wind-bursts-all-push-parity'
@@ -30,7 +30,6 @@ TICKS = 3
 # tag, its lane's z, the charges (z offset, motion z)
 LANES = [('one_charge', 4, [(-0.6, 0.5)]), ('two_charges', 10, [(-0.6, 0.5), (1.6, -0.5)])]
 FORCELOAD = 'forceload add 160 0 175 15'
-NUMBER = re.compile(r'(-?[0-9][0-9.E-]*)[df]')
 BLOCKS = ['time set 6000', *[f'setblock 175 -59 {z} minecraft:stone' for _tag, z, _charges in LANES]]
 # An arrow that waits in the air joins first: Horizon ticks its TNT after the projectiles then, and holds the
 # bursts' pushes for after that tick.
@@ -62,35 +61,32 @@ def run(label, command, world, build):
         for tick in range(TICKS + 1):
             if tick:
                 step(server)
-            start = len(server.lines)
-            for tag, *_rest in LANES:
-                for path in ('Pos', 'Motion'):
-                    server.console(f'data get entity @e[tag={tag},limit=1] {path}')
-            server.console(f'say END {tick}')
-            server.wait_for(rf'END {tick}\b', timeout=120)
-            answers = [l.split('INFO]: ', 1)[-1] for l in server.lines[start:]
-                       if 'entity data:' in l or 'No entity was found' in l or 'Found no' in l]
-            for i, (tag, *_rest) in enumerate(LANES):
-                pos, motion = answers[2 * i:2 * i + 2] if len(answers) >= 2 * i + 2 else ('', '')
-                if 'entity data:' not in pos:
-                    lines.append(f'tick {tick} {tag} gone')
-                else:
-                    lines.append(f'tick {tick} {tag} pos {" ".join(NUMBER.findall(pos))}'
-                                 f' motion {" ".join(NUMBER.findall(motion))}')
+            lines.extend(read_entity_motion(server, tick, [lane[0] for lane in LANES]))
     finally:
         server.stop()
     return lines
 
 
-
 def proves(vanilla):
-    """Why vanilla's transcript does not show what this harness is for, or None."""
-    one, two = (next(l for l in vanilla if l.startswith(f'tick 2 {tag} ')).split(' ', 3)[3] for tag, *_ in LANES)
-    if 'motion' not in one or one.endswith('motion 0.0 0.0 0.0'):
-        return "the control lane's burst did not push its TNT"
-    if one == two:
-        return 'the second burst did not push the TNT'
+    """Why vanilla's transcript does not show both bursts pushing, or None."""
+    motions = []
+    for tag, *_ in LANES:
+        prefix = f'tick 2 {tag} '
+        line = next((line for line in vanilla if line.startswith(prefix)), '')
+        _, _, motion = line.partition(' motion ')
+        try:
+            velocity = tuple(map(float, motion.split()))
+        except ValueError:
+            velocity = ()
+        if len(velocity) != 3 or not all(map(math.isfinite, velocity)):
+            return f'{tag} has no valid tick-2 motion'
+        if not any(velocity):
+            return f'{tag} was not pushed'
+        motions.append(velocity)
+    if motions[0] == motions[1]:
+        return 'the second burst did not change the TNT motion'
     return None
+
 
 def main():
     lock, build, vanilla_server, horizon_server, _client = locator.sides(NAME)

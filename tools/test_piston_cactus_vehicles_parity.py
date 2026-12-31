@@ -15,15 +15,16 @@ so one prick breaks it. The servers are stepped; after every step each vehicle's
 `data get`. The transcripts must match vanilla's (the oracle) line for line, and vanilla's must show the pricked
 vehicles broken and the control kept.
 """
-import re
 import sys
 import time
 
 try:
     from . import test_locator_bar_parity as locator
+    from .frozen_server_steps import read_entity_motion
     from .test_dedicated_server_parity import Server
 except ImportError:
     import test_locator_bar_parity as locator
+    from frozen_server_steps import read_entity_motion
     from test_dedicated_server_parity import Server
 
 NAME = 'piston-cactus-vehicles-parity'
@@ -32,7 +33,6 @@ TICKS = 3
 LANES = [('boat', 'oak_boat', 2, 179.6, 1.65, True), ('minecart', 'minecart', 7, 179.4, 1.46, True),
          ('control_boat', 'oak_boat', 12, 179.6, 1.65, False)]
 FORCELOAD = 'forceload add 160 0 175 15'
-NUMBER = re.compile(r'(-?[0-9][0-9.E-]*)[df]')
 
 
 def lane(z, cactus):
@@ -70,21 +70,7 @@ def run(label, command, world, build):
             if tick:
                 server.console('tick step 1')
                 time.sleep(1.0)
-            start = len(server.lines)
-            for tag, *_rest in LANES:
-                for path in ('Pos', 'Motion'):
-                    server.console(f'data get entity @e[tag={tag},limit=1] {path}')
-            server.console(f'say END {tick}')
-            server.wait_for(rf'END {tick}\b', timeout=120)
-            answers = [l.split('INFO]: ', 1)[-1] for l in server.lines[start:]
-                       if 'entity data:' in l or 'No entity was found' in l or 'Found no' in l]
-            for i, (tag, *_rest) in enumerate(LANES):
-                pos, motion = answers[2 * i:2 * i + 2] if len(answers) >= 2 * i + 2 else ('', '')
-                if 'entity data:' not in pos:
-                    lines.append(f'tick {tick} {tag} gone')
-                else:
-                    lines.append(f'tick {tick} {tag} pos {" ".join(NUMBER.findall(pos))}'
-                                 f' motion {" ".join(NUMBER.findall(motion))}')
+            lines.extend(read_entity_motion(server, tick, [lane[0] for lane in LANES]))
     finally:
         server.stop()
     return lines

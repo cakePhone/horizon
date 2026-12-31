@@ -108,7 +108,6 @@ def build_probe(build, example, timeout=3600):
     """Build the horizon-client probe binary; returns the command that runs probe `example`."""
     run_logged(['cargo', 'build', '--locked', '-p', 'horizon-client-lib', '--example', 'client_probe'],
                build, 'compile-rust-' + example, timeout=timeout, env=dict(os.environ, CARGO_BUILD_JOBS='3'))
-    import json
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--locked', '--no-deps', '--format-version', '1'], cwd=lab.ROOT))
     return [Path(metadata['target_directory']) / 'debug/examples/client_probe', example]
@@ -126,7 +125,7 @@ def compare(client_out, rust_out, expected_lines):
     return matched
 
 
-def differential(name, oracle, probe, make_input, scope, sources=(), expected_lines=None):
+def differential(name, oracle, probe, make_input, scope, *, sources, expected_lines=None):
     """Compile the oracle and probe, run both on one input and require identical output."""
     import platform
     lock, jars, libraries = base.verify_artifacts()
@@ -136,10 +135,21 @@ def differential(name, oracle, probe, make_input, scope, sources=(), expected_li
     report = build / 'report.json'
     report.unlink(missing_ok=True)
     oracle_path = lab.ROOT / 'mods/horizon/src/test/java/dev/horizonlab/parity' / (oracle + '.java')
-    all_sources = [Path(__file__).resolve(), lab.ROOT / 'tools/oracle_harness.py', lab.ROOT / 'tools/test_rust_parity.py',
-                   lab.ROOT / 'tools/lab.py', oracle_path, lab.ROOT / 'Cargo.toml', lab.ROOT / 'Cargo.lock',
-                   lab.ROOT / 'crates/horizon-client/Cargo.toml', lab.ROOT / 'crates/horizon-client/src/lib.rs',
-                   lab.ROOT / f'crates/horizon-client/examples/probe/{probe}.rs', *map(Path, sources)]
+    caller = Path(sys._getframe(1).f_code.co_filename)
+    try:
+        base.repo_path(caller)
+    except ValueError:
+        caller = None
+    all_sources = list(dict.fromkeys(
+        path for path in [Path(__file__), caller, lab.ROOT / 'tools/test_rust_parity.py',
+                          lab.ROOT / 'tools/test_model_baking_parity.py', lab.ROOT / 'tools/lab.py',
+                          oracle_path, lab.ROOT / 'Cargo.toml', lab.ROOT / 'Cargo.lock',
+                          lab.ROOT / 'crates/horizon-client-lib/Cargo.toml',
+                          lab.ROOT / 'crates/horizon-client/src/client_lib.rs',
+                          lab.ROOT / 'crates/horizon-client/examples/probe/main.rs',
+                          lab.ROOT / 'crates/horizon-client/examples/probe/dispatch.rs',
+                          lab.ROOT / f'crates/horizon-client/examples/probe/{probe}.rs', *map(Path, sources)]
+        if path is not None))
     tested = base.source_hashes(all_sources)
     input_path, units = make_input(build)
     input_hash = lab.digest(input_path, 'sha256') if input_path.is_file() else None
@@ -168,16 +178,7 @@ def differential(name, oracle, probe, make_input, scope, sources=(), expected_li
 
 def explain(build, message):
     """Summarise differing sections ("== name" blocks) of multi-case outputs."""
-    def sections(path):
-        out, name = {}, None
-        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
-            if line.startswith('== '):
-                name = line[3:]
-                out[name] = []
-            elif name is not None:
-                out[name].append(line)
-        return out
-    left, right = sections(build / 'client.txt'), sections(build / 'rust.txt')
+    left, right = base.read_sections(build / 'client.txt'), base.read_sections(build / 'rust.txt')
     report, count = '', 0
     for name in sorted(set(left) | set(right)):
         if left.get(name) != right.get(name):

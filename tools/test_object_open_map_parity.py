@@ -20,15 +20,6 @@ def corpus():
     def op(kind, key=-1, value=None):
         return [kind, key, value]
 
-    def hashes(mode, n):
-        def unmix(x):
-            h = ((x ^ (x >> 16)) * pow(0x9e3779b9, -1, 2**32)) & 0xffffffff
-            return h if h < 0x80000000 else h - 2**32
-        if mode == 0: return [0] * n
-        if mode == 1: return [unmix(31)] * n
-        if mode == 2: return [unmix(127 + i % 4) for i in range(n)]
-        if mode == 3: return list(range(n))
-        return [rng.randrange(-2**31, 2**31) for _ in range(n)]
 
     def fixture(h, ops, ids=None):
         return dict(hashes=h, ids=list(range(len(h))) if ids is None else ids, ops=ops)
@@ -36,7 +27,7 @@ def corpus():
     for mode in range(5):
         for n in [0, 1, 7, 23, 24, 25, 47, 48, 49, 64, 97, 128]:
             for order in range(4):
-                h = hashes(mode, n)
+                h = base.fixture_hashes(rng, mode, n)
                 ids = list(range(n))
                 rng.shuffle(ids)
                 if order % 2: ids.append(-1)
@@ -59,7 +50,7 @@ def corpus():
                 yield fixture(h, ops)
     for mode in range(5):
         for n in [1, 8, 24, 25, 49, 128]:
-            h = hashes(mode, n)
+            h = base.fixture_hashes(rng, mode, n)
             yield fixture(h + h, [op('put', i, i) for i in range(n)] +
                           [op('put', i + n, -i) for i in range(n)] +
                           [op('get', i + n) for i in range(n)] +
@@ -72,7 +63,7 @@ def corpus():
                            op('clear'), op('entry-value', 0), op('put', i, 2), op('get', i)])
     for _ in range(400):
         n = rng.choice([16, 32, 64, 128])
-        h = hashes(rng.randrange(5), n)
+        h = base.fixture_hashes(rng, rng.randrange(5), n)
         ids = list(range(n)); rng.shuffle(ids)
         ops = [op('put', i, i) for i in ids] + [op('cursor')]
         # Never combine external structural mutation with iterator.remove: an
@@ -87,7 +78,7 @@ def corpus():
     for mode in range(5):
         for n in [1, 7, 24, 25, 49, 128]:
             for null in [False, True]:
-                h = hashes(mode, 256)
+                h = base.fixture_hashes(rng, mode, 256)
                 initial = ([op('put', -1, -1)] if null else []) + [op('put', i, i) for i in range(n)]
                 actions = [[], [op('put', 0, 999)], [op('clear')],
                            [op('remove', i) for i in range(n)],
@@ -100,7 +91,7 @@ def corpus():
                         yield fixture(h, ops)
     for _ in range(250):
         n = rng.choice([16, 32, 64, 128])
-        h = hashes(rng.randrange(5), n)
+        h = base.fixture_hashes(rng, rng.randrange(5), n)
         initial = [op('put', i, i) for i in range(rng.randrange(n))]
         if rng.randrange(2): initial.insert(0, op('put', -1, -1))
         actions = []

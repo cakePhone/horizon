@@ -17,19 +17,10 @@ except ImportError:
 def corpus():
     rng=random.Random(0x4f50454e534554)
     def op(kind,k=-1):return [kind,k]
-    def hashes(mode,n):
-        def unmix(x):
-            h=((x^(x>>16))*pow(0x9e3779b9,-1,2**32))&0xffffffff
-            return h if h<0x80000000 else h-2**32
-        if mode==0:return [0]*n
-        if mode==1:return [unmix(31)]*n
-        if mode==2:return [unmix(127+i%4) for i in range(n)]
-        if mode==3:return list(range(n))
-        return [rng.randrange(-2**31,2**31) for _ in range(n)]
     for mode in range(5):
         for n in [0,1,7,23,24,25,47,48,49,64,97,128]:
             for order in range(4):
-                h=hashes(mode,n);ids=list(range(n));rng.shuffle(ids)
+                h=base.fixture_hashes(rng, mode, n);ids=list(range(n));rng.shuffle(ids)
                 if order%2:ids.append(-1)
                 ops=[op('add',i) for i in ids]+[op('cursor')]
                 for i in range(len(ids)):
@@ -42,11 +33,11 @@ def corpus():
                 yield dict(hashes=h,ids=list(range(n)),ops=ops)
     for mode in range(5):
         for n in [1,8,24,25,49,128]:
-            h=hashes(mode,n)
+            h=base.fixture_hashes(rng, mode, n)
             # Equal keys in distinct objects must retain the original member.
             yield dict(hashes=h+h,ids=list(range(n))*2,ops=[op('add',i) for i in range(n)]+[op('add',i+n) for i in range(n)]+[op('get',i+n) for i in range(n)]+[op('remove',i+n) for i in range(n)])
     for _ in range(600):
-        n=rng.choice([16,32,64,128]);h=hashes(rng.randrange(5),n);ids=list(range(n));rng.shuffle(ids)
+        n=rng.choice([16,32,64,128]);h=base.fixture_hashes(rng, rng.randrange(5), n);ids=list(range(n));rng.shuffle(ids)
         ops=[op('add',i) for i in ids]+[op('cursor')]
         # External mutation is deliberately not followed by iterator.remove:
         # that unsupported combination can corrupt native size metadata.

@@ -274,6 +274,35 @@ def repo_path(path):
     raise ValueError(f"{path} is outside {lab.ROOT}")
 
 
+def fixture_hashes(rng, mode, count):
+    """Seeded hashes for the open-addressing map and set parity corpora."""
+    def unmix(value):
+        hashed = ((value ^ (value >> 16)) * pow(0x9e3779b9, -1, 2**32)) & 0xffffffff
+        return hashed if hashed < 0x80000000 else hashed - 2**32
+
+    if mode == 0:
+        return [0] * count
+    if mode == 1:
+        return [unmix(31)] * count
+    if mode == 2:
+        return [unmix(127 + i % 4) for i in range(count)]
+    if mode == 3:
+        return list(range(count))
+    return [rng.randrange(-2**31, 2**31) for _ in range(count)]
+
+
+def read_sections(path):
+    """Read the output lines grouped by their '== name' section headers."""
+    out, name = {}, None
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        if line.startswith('== '):
+            name = line[3:]
+            out[name] = []
+        elif name is not None:
+            out[name].append(line)
+    return out
+
+
 def source_hashes(sources):
     return {repo_path(path): lab.digest(Path(path), "sha256") for path in sources}
 

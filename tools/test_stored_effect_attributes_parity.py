@@ -22,20 +22,11 @@ def corpus():
     def op(kind, **kw):
         r = dict(op=kind, key=0, instance=0, template=0, target=0, amplifier=0, flag=False, value=bits(0), fail=-1, mutate=-1, mutations=[])
         r.update(kw); return r
-    def hashes(mode, n):
-        def unmix(x):
-            h = ((x ^ (x >> 16)) * pow(0x9e3779b9, -1, 2**32)) & 0xffffffff
-            return h if h < 0x80000000 else h - 2**32
-        if mode == 0: return [0] * n
-        if mode == 1: return [unmix(31)] * n
-        if mode == 2: return [unmix(127 + i % 4) for i in range(n)]
-        if mode == 3: return list(range(n))
-        return [rng.randrange(-2**31, 2**31) for _ in range(n)]
     def fixture(n, mode, ops, null=False):
         templates = [dict(id='horizon:m'+str(i), amount=bits(values[i % len(values)]), operation=i % 3) for i in range(n)]
         definitions = [op('define', key=i, template=i) for i in range(n)]
         if null: definitions.append(op('define', key=-1))
-        return dict(hashes=hashes(mode,n), defaults=[bits(values[(i+6) % len(values)]) for i in range(n)],
+        return dict(hashes=base.fixture_hashes(rng, mode, n), defaults=[bits(values[(i+6) % len(values)]) for i in range(n)],
                     bases=[None if i % 5 == 4 else bits(values[(i+8) % len(values)]) for i in range(n)],
                     syncable=[i % 2 == 0 for i in range(n)], templates=templates, definitions=definitions,
                     ops=[op('get')] + ops)

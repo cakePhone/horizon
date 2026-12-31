@@ -141,8 +141,6 @@ def make_cases(build):
     root.mkdir(parents=True)
     count = 0
     for name, data in properties_cases():
-        # Numbered: macOS file systems ignore case, and eula-true and
-        # eula-TRUE must not share a folder.
         d = root / f'{count:04d}-{name}'
         d.mkdir()
         if data is None:
@@ -161,8 +159,6 @@ def make_cases(build):
             (d / 'eula.txt').write_bytes(data)
         count += 1
     for name, files in list_cases():
-        # Numbered: macOS file systems ignore case, and eula-true and
-        # eula-TRUE must not share a folder.
         d = root / f'{count:04d}-{name}'
         d.mkdir()
         for f, text in files.items():
@@ -173,16 +169,7 @@ def make_cases(build):
 
 def explain(build):
     """The first differing lines of each differing case."""
-    def sections(path):
-        out, name = {}, None
-        for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
-            if line.startswith('== '):
-                name = line[3:]
-                out[name] = []
-            elif name is not None:
-                out[name].append(line)
-        return out
-    left, right = sections(build / 'server.txt'), sections(build / 'rust.txt')
+    left, right = base.read_sections(build / 'server.txt'), base.read_sections(build / 'rust.txt')
     text = ''
     for name in left:
         a, b = left[name], right.get(name, [])

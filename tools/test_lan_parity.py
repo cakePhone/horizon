@@ -7,6 +7,7 @@ bytes) and keeps its list (LanServerList.addServer: one entry per
 address, the first MOTD kept, never expired while the screen is open).
 VanillaLanOracle and the `lan_probe` example must print the same lines."""
 import random
+from pathlib import Path
 
 try:
     from . import oracle_harness as oh
@@ -45,4 +46,4 @@ if __name__ == '__main__':
     oh.differential(NAME, 'VanillaLanOracle', 'lan_probe', make_input,
                     'LanServerPinger.createPingString/parseMotd/parseAddress, LanServerDetection decoding and '
                     'LanServerList.addServer/takeDirtyServers',
-                    sources=[oh.lab.ROOT / 'crates/horizon-client/src/lan/discovery.rs'])
+                    sources=[Path(__file__), oh.lab.ROOT / 'crates/horizon-client/src/lan/discovery.rs'])

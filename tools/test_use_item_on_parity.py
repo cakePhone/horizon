@@ -205,7 +205,7 @@ def bed_case(rng, states, case):
         cells.append([*p, states.get(rng.choice(AROUND))])
     case['dim'] = rng.choice(['nether', 'end'])
     item = rng.choice(['-', '-', 'apple', 'stone', 'glowstone'])
-    case['use_item'] = {'item': '-' if item == '-' else d_plain(item, 1), 'creative': rng.random() < 0.2,
+    case['use_item'] = {'item': '-' if item == '-' else d.plain(item, 1), 'creative': rng.random() < 0.2,
                         'sneaking': rng.random() < 0.1, 'food': 20, 'distance': 12}
     if rng.random() < 0.2:
         case['rules'] = {'block_explosion_drop_decay': False}
@@ -237,7 +237,7 @@ def anchor_case(rng, states, case):
         case['dim'] = 'nether'
     item = rng.choice(['glowstone'] * 5 + ['apple', '-', 'stone', 'glowstone_dust'])
     count = rng.choice([1, 1, 16, 64])
-    use = {'item': '-' if item == '-' else d_plain(item, count), 'creative': rng.random() < 0.2,
+    use = {'item': '-' if item == '-' else d.plain(item, count), 'creative': rng.random() < 0.2,
            'sneaking': rng.random() < 0.1, 'food': 20,
            # Away from the blast: the stand-in player is not an entity of the level.
            'distance': 3 if nether else 12}
@@ -245,7 +245,7 @@ def anchor_case(rng, states, case):
         use['respawn'] = rng.choice([[0, 0, 0], [5, 0, 5]])
     if rng.random() < 0.4:
         # Glowstone in the off hand: the main hand passes it on (PASS).
-        use['offhand'] = d_plain(rng.choice(['glowstone', 'glowstone', 'apple']), rng.choice([1, 16]))
+        use['offhand'] = d.plain(rng.choice(['glowstone', 'glowstone', 'apple']), rng.choice([1, 16]))
     if rng.random() < 0.2:
         case['rules'] = {'block_explosion_drop_decay': False}
     case['use_item'] = use
@@ -260,15 +260,15 @@ def pumpkin_case(rng, states, case):
     if rng.random() < 0.3:
         cells.append([0, 1, 0, states.get(rng.choice(['stone', 'snow', 'short_grass']))])
     damage = rng.choice([0, 0, 0, 100, 236])
-    shears = d_plain('shears', 1) if damage == 0 else \
+    shears = d.plain('shears', 1) if damage == 0 else \
         '{id:"minecraft:shears",count:1,components:{"minecraft:damage":%d}}' % damage
-    item = rng.choice([shears] * 6 + [d_plain('stick', 1), d_plain('pumpkin', 3), '-'])
+    item = rng.choice([shears] * 6 + [d.plain('stick', 1), d.plain('pumpkin', 3), '-'])
     use = {'item': item, 'creative': rng.random() < 0.2, 'sneaking': rng.random() < 0.15, 'food': 20,
            'yaw': rng.choice([0, 30, 90, 135, 180, 200, 270, 315, -45, -100]),
            'face': rng.choice(['up', 'up', 'down', 'north', 'south', 'west', 'east'])}
     if rng.random() < 0.3:
         # Shears in the off hand, something else or nothing in the main hand.
-        use.update(offhand=item, item=rng.choice(['-', '-', d_plain('stick', 1), d_plain('stone', 16)]))
+        use.update(offhand=item, item=rng.choice(['-', '-', d.plain('stick', 1), d.plain('stone', 16)]))
     case['use_item'] = use
     case['cells'] = cells
 
@@ -298,13 +298,13 @@ def crop_case(rng, states, case):
     if rng.random() < 0.3:
         cells.append([0, -1, 0, states.get(rng.choice(['stone', 'dirt', 'sand', 'water']))])
     damage = rng.choice([0, 0, 0, 100, 236])
-    shears = d_plain('shears', 1) if damage == 0 else \
+    shears = d.plain('shears', 1) if damage == 0 else \
         '{id:"minecraft:shears",count:1,components:{"minecraft:damage":%d}}' % damage
-    item = rng.choice([shears] * 6 + [d_plain('stick', 1), d_plain('stick', 1), '-'])
+    item = rng.choice([shears] * 6 + [d.plain('stick', 1), d.plain('stick', 1), '-'])
     use = {'item': item, 'creative': rng.random() < 0.2, 'sneaking': rng.random() < 0.15, 'food': 20}
     if rng.random() < 0.2:
         # Shears in the off hand, something else or nothing in the main hand.
-        use.update(offhand=item, item=rng.choice(['-', d_plain('stick', 1)]))
+        use.update(offhand=item, item=rng.choice(['-', d.plain('stick', 1)]))
     case['use_item'] = use
     case['cells'] = cells
 
@@ -351,7 +351,7 @@ def statue_case(rng, states, case):
         # (`CopperGolemStatueBlockEntity.removeStatue`), which Horizon does not do yet.
         items.append('iron_axe')
     item = rng.choice(items)
-    use = {'item': '-' if item == '-' else d_plain(item, rng.choice([1, 16])), 'creative': rng.random() < 0.2,
+    use = {'item': '-' if item == '-' else d.plain(item, rng.choice([1, 16])), 'creative': rng.random() < 0.2,
            'sneaking': rng.random() < 0.15, 'food': 20,
            'face': rng.choice(['up', 'up', 'north', 'south', 'west', 'east'])}
     if rng.random() < 0.2:
@@ -383,7 +383,7 @@ def wax_chest_case(rng, states, case):
             case['cells'].append([dx, 0, dz, states.get(name, type=other, **props)])
         elif partner == 'plain':
             case['cells'].append([dx, 0, dz, states.get('chest', type=other, **props)])
-    case['use_item'] = {'item': d_plain(rng.choice(['honeycomb', 'honeycomb', 'honeycomb', 'stick']), rng.choice([1, 16])),
+    case['use_item'] = {'item': d.plain(rng.choice(['honeycomb', 'honeycomb', 'honeycomb', 'stick']), rng.choice([1, 16])),
                         'creative': rng.random() < 0.2, 'sneaking': True, 'food': 20,
                         'face': rng.choice(['up', 'north', 'south', 'west', 'east'])}
 
@@ -438,7 +438,7 @@ def blocked_case(rng, states, case):
             e['baby'] = True
         entities.append(e)
     case['entities'] = entities
-    case['use_item'] = {'item': d_plain(rng.choice(PLACED), rng.choice([1, 16])), 'creative': rng.random() < 0.3,
+    case['use_item'] = {'item': d.plain(rng.choice(PLACED), rng.choice([1, 16])), 'creative': rng.random() < 0.3,
                         'sneaking': False, 'food': 20}
 
 
@@ -529,7 +529,7 @@ def openable_case(rng, states, case):
             cells.append([0, -1, 0, states.get(rng.choice(['stone', 'dirt', 'oak_planks']))])
         face = rng.choice([facing, OPPOSITE[facing], 'up', 'down'])
     held = rng.choice(['-', '-', 'stone', 'oak_planks', 'stick', 'iron_ingot', 'oak_door', 'oak_fence_gate'])
-    case['use_item'] = {'item': '-' if held == '-' else d_plain(held, rng.choice([1, 16])),
+    case['use_item'] = {'item': '-' if held == '-' else d.plain(held, rng.choice([1, 16])),
                         'creative': rng.random() < 0.2, 'sneaking': rng.random() < 0.25, 'food': 20,
                         'yaw': rng.choice([0, 45, 90, 135, 180, -90, -135, -180, 270, 315, 30, 200]),
                         'face': face}
@@ -557,7 +557,7 @@ def dragon_egg_case(rng, states, case):
         # Something above it, whose own block below is air, so the search never takes it.
         cells.append([0, 1, 0, states.get(rng.choice(['stone', 'oak_slab', 'glass']))])
     item = rng.choice(['-', '-', 'stick', 'stone', 'torch', 'dragon_egg'])
-    case['use_item'] = {'item': '-' if item == '-' else d_plain(item, rng.choice([1, 16])),
+    case['use_item'] = {'item': '-' if item == '-' else d.plain(item, rng.choice([1, 16])),
                         'creative': rng.random() < 0.2, 'sneaking': rng.random() < 0.15, 'food': 20}
     case['cells'] = cells
 
@@ -635,7 +635,7 @@ FACINGS = {'north': (0, -1), 'south': (0, 1), 'west': (-1, 0), 'east': (1, 0)}
 def damage_stack(item, damage):
     if damage:
         return '{id:"minecraft:%s",count:1,components:{"minecraft:damage":%d}}' % (item, damage)
-    return d_plain(item, 1)
+    return d.plain(item, 1)
 
 
 def transformer_case(rng, states, case):
@@ -1139,10 +1139,6 @@ def shear_equipment_cases(facts):
                'use_entity': {'item': shears[0] if shears else d.plain('shears', 1), 'creative': False, 'sneaking': sneaking,
                               'fall_flying': False, 'flying': False, 'fall': 0.0, 'player': [0.5, 1.0, 2.5],
                               'motion': [0.0, 0.0, 0.0]}}
-
-
-def d_plain(item, count):
-    return d.plain(item, count)
 
 
 def kind(case, facts):

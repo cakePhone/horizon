@@ -1,10 +1,14 @@
 """Console barriers for single-tick mob and projectile traces on dedicated servers."""
+import re
 import time
 
 try:
     from .test_dedicated_server_parity import game_time
 except ImportError:
     from test_dedicated_server_parity import game_time
+
+
+NUMBER = re.compile(r'(-?[0-9][0-9.E-]*)[df]')
 
 
 def freeze(server):
@@ -63,3 +67,24 @@ def step(server):
         if now != before:
             raise AssertionError(f'{server.log_path.name}: tick step 1 moved the clock from {before} to {now}')
     raise AssertionError(f'{server.log_path.name}: tick step 1 stalled at {before}')
+
+
+def read_entity_motion(server, tick, tags):
+    """Read each tagged entity's position and motion in console reply order."""
+    lines = []
+    start = len(server.lines)
+    for tag in tags:
+        for path in ('Pos', 'Motion'):
+            server.console(f'data get entity @e[tag={tag},limit=1] {path}')
+    server.console(f'say END {tick}')
+    server.wait_for(rf'END {tick}\b', timeout=120)
+    answers = [l.split('INFO]: ', 1)[-1] for l in server.lines[start:]
+               if 'entity data:' in l or 'No entity was found' in l or 'Found no' in l]
+    for i, tag in enumerate(tags):
+        pos, motion = answers[2 * i:2 * i + 2] if len(answers) >= 2 * i + 2 else ('', '')
+        if 'entity data:' not in pos:
+            lines.append(f'tick {tick} {tag} gone')
+        else:
+            lines.append(f'tick {tick} {tag} pos {" ".join(NUMBER.findall(pos))}'
+                         f' motion {" ".join(NUMBER.findall(motion))}')
+    return lines
