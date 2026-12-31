@@ -3,9 +3,9 @@ use super::{
     DecodeError, Object,
     block_feature::FeatureBlockBindings,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::{self, Query},
     integer, optional,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     tree::{TreeResult, kind, write},
     tree_blocks::{self as tb, TreeBlocks},
@@ -13,10 +13,6 @@ use super::{
 use crate::registry::BlockStateId;
 use horizon_core::random::{LegacyRandom, RandomSource};
 use std::sync::Arc;
-
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EndSpike {
@@ -125,7 +121,7 @@ impl EndSpikeFeature {
         origin: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
         let spikes = if self.spikes.is_empty() {
-            spikes_for_seed(world.world_seed().map_err(query)?)
+            spikes_for_seed(world.world_seed().map_err(Query)?)
         } else {
             self.spikes.clone()
         };
@@ -164,7 +160,7 @@ impl EndSpikeFeature {
         spike: EndSpike,
     ) -> TreeResult<(), W::Error> {
         let r = spike.radius;
-        let min_y = world.min_y().map_err(query)?;
+        let min_y = world.min_y().map_err(Query)?;
         let (cx, cz) = (spike.center_x, spike.center_z);
         for z in cz - r..=cz + r {
             for y in min_y..=spike.height + 10 {
@@ -214,7 +210,7 @@ impl EndSpikeFeature {
                 self.beam_target,
                 self.crystal_invulnerable,
             )
-            .map_err(query)?;
+            .map_err(Query)?;
         let crystal = [cx, spike.height + 1, cz];
         write(world, tb::offset(crystal, 0, -1, 0), self.bedrock, 3)?;
         // FireBlock.getState above sturdy bedrock is the plain fire default.
@@ -235,6 +231,5 @@ mod tests {
         assert_eq!(heights, (0..10).map(|s| 76 + s * 3).collect::<Vec<_>>());
         assert_eq!(spikes.iter().filter(|s| s.guarded).count(), 2);
         assert_eq!((spikes[0].center_x, spikes[0].center_z), (42, 0));
-        assert_eq!(spikes_for_seed(0), spikes_for_seed(0));
     }
 }

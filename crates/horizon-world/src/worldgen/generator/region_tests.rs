@@ -4,17 +4,9 @@ use super::super::{
 };
 use super::*;
 
-/// An Overworld of two one-biome regions. None without a worldgen bundle.
-fn two_region_pipeline() -> Option<Arc<Pipeline<XoroshiroRandom>>> {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4.1")
-        });
-    if !root.join("worldgen/world_presets.json").exists() {
-        eprintln!("skipping: no worldgen bundle at {}", root.display());
-        return None;
-    }
+/// An Overworld of two one-biome regions.
+fn two_region_pipeline() -> Arc<Pipeline<XoroshiroRandom>> {
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let registry = Box::leak(Box::new(
         crate::level::data::load_registry(&root).expect("registry"),
     ));
@@ -44,7 +36,7 @@ fn two_region_pipeline() -> Option<Arc<Pipeline<XoroshiroRandom>>> {
     let generator_json = &preset["dimensions"]["minecraft:overworld"]["generator"];
     let settings: Value =
         serde_json::from_str(&data.settings[generator_json["settings"].as_str().unwrap()]).unwrap();
-    Some(Arc::new(
+    Arc::new(
         Pipeline::new(
             data,
             12345,
@@ -56,7 +48,7 @@ fn two_region_pipeline() -> Option<Arc<Pipeline<XoroshiroRandom>>> {
             Some(&layout),
         )
         .expect("pipeline"),
-    ))
+    )
 }
 fn generator(pipeline: Arc<Pipeline<XoroshiroRandom>>) -> OverworldGenerator {
     OverworldGenerator {
@@ -69,10 +61,9 @@ fn generator(pipeline: Arc<Pipeline<XoroshiroRandom>>) -> OverworldGenerator {
 /// A chunk that stands in for an alias of itself reads its biomes through the zoom at the
 /// alias, not the ones baked where it was generated. Moved back, it has the baked ones again.
 #[test]
+#[ignore = "daily"]
 fn a_shifted_chunk_does_not_answer_with_the_biomes_baked_at_its_own_place() {
-    let Some(pipeline) = two_region_pipeline() else {
-        return;
-    };
+    let pipeline = two_region_pipeline();
     let mut chunk = (generator(pipeline)
         .worker()
         .generate_proto(ChunkPos::new(1, 0)))
@@ -87,10 +78,9 @@ fn a_shifted_chunk_does_not_answer_with_the_biomes_baked_at_its_own_place() {
 /// Structure placement's biome checks (`couldStructureExistInColumn` and the start's
 /// noise biome) read the region that owns their own column, on both sides of a border.
 #[test]
+#[ignore = "daily"]
 fn structure_biome_checks_read_the_region_at_their_own_quart() {
-    let Some(pipeline) = two_region_pipeline() else {
-        return;
-    };
+    let pipeline = two_region_pipeline();
     let mut worker = generator(pipeline.clone()).worker();
     assert!(matches!(pipeline.source, ResolvedBiomeSource::Regions(_)));
     let id = |biome| pipeline.data.biome_id(biome).expect("vanilla biome");

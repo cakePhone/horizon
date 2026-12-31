@@ -232,20 +232,6 @@ fn install() {
     ]));
 }
 
-fn resources() -> Option<std::path::PathBuf> {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4.1")
-        });
-    if root.join("worldgen/world_presets.json").exists() {
-        Some(root)
-    } else {
-        eprintln!("skipping: no worldgen bundle at {}", root.display());
-        None
-    }
-}
-
 fn data(root: &Path) -> Arc<GeneratorData> {
     let registry = Box::leak(Box::new(
         crate::level::data::load_registry(root).expect("registry"),
@@ -316,9 +302,10 @@ fn filled_top(chunk: &ProtoChunk, x: i32, z: i32) -> i32 {
 /// For two seeds, chunk fill, far terrain's sampler and structures' base height all put the
 /// surface where the mod's function crosses zero.
 #[test]
+#[ignore = "daily"]
 fn chunk_fill_far_terrain_and_structure_height_read_the_mods_density() {
     install();
-    let Some(root) = resources() else { return };
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let data = data(&root);
     let ramp = Ramp { base: 70.37 };
     for seed in [12345, -7] {
@@ -346,9 +333,10 @@ fn chunk_fill_far_terrain_and_structure_height_read_the_mods_density() {
 /// column: blended across a lattice 4 blocks apart, the wall at z <= 1 lost its edge. Both the
 /// 80-block wall and the 16-block one, whose lattice corners differ by exactly two layers.
 #[test]
+#[ignore = "daily"]
 fn narrow_far_cells_keep_a_step_where_chunks_have_it() {
     install();
-    let Some(root) = resources() else { return };
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let data = data(&root);
     for (kind, step) in [
         ("worldgen_test:step", Step { high: 150.5 }),
@@ -385,9 +373,10 @@ fn far_cells_keep_the_step(data: &Arc<GeneratorData>, kind: &str, step: Step) {
 /// Chunk fill, far terrain and structure height pass whole volumes to the mod, never single
 /// points, and the node keeps the graph pointwise, so chunk fill can reuse lattice samples.
 #[test]
+#[ignore = "daily"]
 fn volume_readers_call_fill_not_sample() {
     install();
-    let Some(root) = resources() else { return };
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let data = data(&root);
     let (pipeline, mut worker) = ramp_world(&data, 3, "worldgen_test:counted");
     assert!(horizon_core::density::is_pointwise(
@@ -405,9 +394,10 @@ fn volume_readers_call_fill_not_sample() {
 /// and `noise_biomes` pick, and `/locate biome`. Continentalness −1.15 is the mushroom fields',
 /// everywhere above the caves (y 240 here).
 #[test]
+#[ignore = "daily"]
 fn the_climate_samplers_read_a_mod_continents() {
     install();
-    let Some(root) = resources() else { return };
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let data = data(&root);
     let pipeline = pipeline(&data, 12345, false, |settings| {
         settings["noise_router"]["continents"] =
@@ -447,9 +437,10 @@ fn the_climate_samplers_read_a_mod_continents() {
 /// Noise settings naming a type nobody registered, or one whose decoder refuses the object, fail
 /// to load with an error naming the type; nothing panics.
 #[test]
+#[ignore = "daily"]
 fn an_unknown_or_refused_mod_type_is_a_load_error_naming_it() {
     install();
-    let Some(root) = resources() else { return };
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let data = data(&root);
     let error = |final_density: Value| {
         pipeline(&data, 0, true, |settings| {
@@ -489,9 +480,10 @@ fn panics_with<T>(f: impl FnOnce() -> T) -> String {
 /// out of chunk generation, far terrain and the climate readers instead of coming back as an
 /// error.
 #[test]
+#[ignore = "daily"]
 fn a_panicking_mod_function_is_not_turned_into_an_error() {
     install();
-    let Some(root) = resources() else { return };
+    let root = crate::test_prepared::mandatory_prepared_root("worldgen/world_presets.json");
     let data = data(&root);
     let (_, mut worker) = ramp_world(&data, 1, "worldgen_test:panics");
     let message = panics_with(|| worker.generate_proto(ChunkPos::new(0, 0)));

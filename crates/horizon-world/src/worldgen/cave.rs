@@ -6,9 +6,9 @@ use super::{
     block_predicate::BlockPredicate,
     double_range,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::{self, Query},
     int_range, optional,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     state_provider::BlockStateProvider,
     tree::{TreeDecoder, TreeResult, kind, read, sample_state, write},
@@ -23,9 +23,6 @@ use horizon_core::{
 };
 use std::sync::Arc;
 
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 fn state<E>(blocks: &TreeBlocks, name: &str) -> TreeResult<BlockStateId, E> {
     blocks
         .default_state(name)
@@ -55,7 +52,7 @@ fn mark_above<W: FeatureWorld + PlacementContext>(
         if blocks.is_air(read(world, above)?) {
             return Ok(());
         }
-        world.mark_postprocessing(above).map_err(query)?;
+        world.mark_postprocessing(above).map_err(Query)?;
     }
     Ok(())
 }
@@ -111,7 +108,7 @@ impl LakeFeature {
         random: &mut R,
         origin: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
-        if origin[1] <= world.min_y().map_err(query)?.wrapping_add(4) {
+        if origin[1] <= world.min_y().map_err(Query)?.wrapping_add(4) {
             return Ok(false);
         }
         let origin = tb::offset(origin, -8, -4, -8);
@@ -178,7 +175,7 @@ impl LakeFeature {
                     if yy < 4 && !self.blocks.has(state, tb::SOLID) && state != fluid {
                         return Ok(false);
                     }
-                    if !self.can_place.test(world, p).map_err(query)? {
+                    if !self.can_place.test(world, p).map_err(Query)? {
                         return Ok(false);
                     }
                 }
@@ -192,12 +189,12 @@ impl LakeFeature {
                     if self
                         .can_replace_air_or_fluid
                         .test(world, p)
-                        .map_err(query)?
+                        .map_err(Query)?
                     {
                         let air = yy >= 4;
                         write(world, p, if air { cave_air } else { fluid }, 2)?;
                         if air {
-                            world.schedule_block_tick(p, cave_air, 0).map_err(query)?;
+                            world.schedule_block_tick(p, cave_air, 0).map_err(Query)?;
                             mark_above(world, &self.blocks, p)?;
                         }
                     }
@@ -213,7 +210,7 @@ impl LakeFeature {
                             let p = tb::offset(origin, xx, yy, zz);
                             let state = read(world, p)?;
                             if self.blocks.has(state, tb::SOLID)
-                                && self.can_replace_barrier.test(world, p).map_err(query)?
+                                && self.can_replace_barrier.test(world, p).map_err(Query)?
                             {
                                 write(world, p, barrier, 2)?;
                                 mark_above(world, &self.blocks, p)?;
@@ -228,12 +225,12 @@ impl LakeFeature {
             for xx in 0..16 {
                 for zz in 0..16 {
                     let p = tb::offset(origin, xx, 4, zz);
-                    let biome = world.biome_identity(p).map_err(query)?;
-                    if world.biome_should_freeze(biome, p, false).map_err(query)?
+                    let biome = world.biome_identity(p).map_err(Query)?;
+                    if world.biome_should_freeze(biome, p, false).map_err(Query)?
                         && self
                             .can_replace_air_or_fluid
                             .test(world, p)
-                            .map_err(query)?
+                            .map_err(Query)?
                     {
                         write(world, p, ice, 2)?;
                     }
@@ -322,7 +319,7 @@ impl MonsterRoomFeature {
         let cave_air = state(blocks, "minecraft:cave_air")?;
         let cobble = state(blocks, "minecraft:cobblestone")?;
         let mossy = state(blocks, "minecraft:mossy_cobblestone")?;
-        let min_y = world.min_y().map_err(query)?;
+        let min_y = world.min_y().map_err(Query)?;
         for dx in min_x..=max_x {
             for dy in (-1..=3).rev() {
                 for dz in min_z..=max_z {
@@ -375,7 +372,7 @@ impl MonsterRoomFeature {
                     safe_set(world, p, oriented, cannot)?;
                     world
                         .set_block_entity_loot_table(p, "minecraft:chests/simple_dungeon", random)
-                        .map_err(query)?;
+                        .map_err(Query)?;
                     break;
                 }
             }
@@ -384,7 +381,7 @@ impl MonsterRoomFeature {
         safe_set(world, origin, spawner, cannot)?;
         if read(world, origin)? == spawner {
             let mob = DUNGEON_MOBS[random.next_int_bound(4)? as usize];
-            world.configure_spawner(origin, mob).map_err(query)?;
+            world.configure_spawner(origin, mob).map_err(Query)?;
         }
         Ok(true)
     }
@@ -582,7 +579,7 @@ impl GeodeFeature {
         let blocks = &*self.blocks;
         let cannot = |s: BlockStateId| self.cannot_replace.contains(&s);
         let num_points = self.distribution_points.sample(random)?;
-        let seed = world.world_seed().map_err(query)?;
+        let seed = world.world_seed().map_err(Query)?;
         let noise = self
             .noise
             .create(&mut LegacyRandom::new(seed))
@@ -715,11 +712,11 @@ impl GeodeFeature {
                         safe_set(world, p, air_state, cannot)?;
                         for direction in Direction::ALL {
                             let q = tb::relative(p, direction, 1);
-                            let fluid = world.fluid_state(q).map_err(query)?;
+                            let fluid = world.fluid_state(q).map_err(Query)?;
                             if fluid.kind() != crate::fluid::FluidKind::Empty {
                                 world
                                     .schedule_fluid_tick(q, fluid.kind(), 0)
-                                    .map_err(query)?;
+                                    .map_err(Query)?;
                             }
                         }
                     } else if shell >= innermost {

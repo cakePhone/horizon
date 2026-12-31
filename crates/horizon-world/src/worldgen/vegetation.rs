@@ -5,7 +5,10 @@ use super::{
     block_feature::FeatureBlockBindings,
     block_predicate::BlockPredicate,
     feature::FeatureWorld,
-    feature_graph::{FeatureExecutionError, PlacedFeatureDefinition},
+    feature_graph::{
+        FeatureExecutionError::{self, Query},
+        PlacedFeatureDefinition,
+    },
     int_range, optional,
     placement::PlacementContext,
     required,
@@ -28,10 +31,6 @@ pub(crate) type PlacedPlacer<'a, W, R> = dyn FnMut(
     + 'a;
 pub(crate) type PlacedDecoder<'a> =
     dyn Fn(&str, usize, &mut usize) -> Result<PlacedFeatureDefinition, DecodeError> + 'a;
-
-fn query<E>(error: super::placement::PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 
 #[derive(Clone, Debug)]
 pub struct VegetationPatchFeature {
@@ -138,7 +137,7 @@ impl VegetationPatchFeature {
                     let state = read(world, q)?;
                     if !world
                         .state_face_sturdy(state, q, direction.opposite())
-                        .map_err(query)?
+                        .map_err(Query)?
                     {
                         exposed = true;
                         break;
@@ -243,7 +242,7 @@ impl VegetationPatchFeature {
                     if self.blocks.is_air(state)
                         && world
                             .state_face_sturdy(below_state, below, outwards)
-                            .map_err(query)?
+                            .map_err(Query)?
                     {
                         let depth = self.depth.sample(random)?.wrapping_add(i32::from(
                             self.extra_bottom > 0.0 && random.next_float() < self.extra_bottom,
@@ -494,15 +493,15 @@ impl HugeMushroomFeature {
             height *= 2;
         }
         let y = origin[1];
-        let min = world.min_y().map_err(query)?;
-        let max = world.max_y().map_err(query)?;
+        let min = world.min_y().map_err(Query)?;
+        let max = world.max_y().map_err(Query)?;
         if y < min.wrapping_add(1) || y.wrapping_add(height).wrapping_add(1) > max {
             return Ok(false);
         }
         if !self
             .can_place_on
             .test(world, tb::offset(origin, 0, -1, 0))
-            .map_err(query)?
+            .map_err(Query)?
         {
             return Ok(false);
         }
@@ -737,7 +736,7 @@ impl MultifaceGrowthFeature {
                     return Ok(false);
                 };
                 write(world, pos, state, 3)?;
-                world.mark_postprocessing(pos).map_err(query)?;
+                world.mark_postprocessing(pos).map_err(Query)?;
                 if random.next_float() < self.chance_of_spreading {
                     let mut all = Direction::ALL;
                     tb::shuffle(&mut all, random)?;
@@ -762,7 +761,7 @@ impl MultifaceGrowthFeature {
         if self.is_block(old) && self.has_face(old, direction) {
             return Ok(false);
         }
-        world.attachment_at(pos, direction).map_err(query)
+        world.attachment_at(pos, direction).map_err(Query)
     }
     fn state_for_placement<W: FeatureWorld + PlacementContext>(
         &self,
@@ -819,7 +818,7 @@ impl MultifaceGrowthFeature {
                 let Some(new) = self.state_for_placement(world, old, target, face)? else {
                     return Ok(false);
                 };
-                world.mark_postprocessing(target).map_err(query)?;
+                world.mark_postprocessing(target).map_err(Query)?;
                 return write(world, target, new, 2);
             }
         }
@@ -845,7 +844,7 @@ impl MultifaceGrowthFeature {
                     let state = read(world, neighbor)?;
                     blocked = world
                         .state_face_sturdy(state, neighbor, face)
-                        .map_err(query)?;
+                        .map_err(Query)?;
                 }
                 if blocked
                     || (self.blocks.has(existing, tb::ANY_FLUID)

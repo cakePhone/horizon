@@ -4,9 +4,9 @@ use super::{
     DecodeError, Object,
     block_feature::FeatureBlockBindings,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::{self, Query},
     int_range, number_text, optional,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     tree::{TreeDecoder, TreeResult, kind, read, unit_float, write},
     tree_blocks::{self as tb, TreeBlocks},
@@ -23,9 +23,6 @@ use std::sync::Arc;
 /// release builds. On, a large speleothem is drawn as glass.
 const DEBUG_LARGE_SPELEOTHEM: bool = false;
 
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 /// Column.scan result: optional floor and ceiling edge heights.
 #[derive(Clone, Copy, Debug)]
 struct Column {
@@ -921,7 +918,7 @@ impl LargeSpeleothemFeature {
                 let max_y = if d.up {
                     world
                         .height(HeightmapType::WorldSurfaceWg, pos[0], pos[2])
-                        .map_err(query)?
+                        .map_err(Query)?
                 } else {
                     i32::MAX
                 };

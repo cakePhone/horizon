@@ -4,9 +4,9 @@ use super::{
     DecodeError, Object,
     block_feature::FeatureBlockBindings,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::{self, Query},
     int_range,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     tree::{TreeResult, kind, read, write},
     tree_blocks::{self as tb, TreeBlocks},
@@ -14,10 +14,6 @@ use super::{
 use crate::registry::{BlockStateId, StateSet};
 use horizon_core::{geometry::Direction, random::RandomSource};
 use std::sync::Arc;
-
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 
 fn property_face(blocks: &TreeBlocks, state: BlockStateId, face: Direction) -> bool {
     blocks.properties.value(state, tb::direction_name(face)) == Some("true")
@@ -222,7 +218,7 @@ impl SculkPatchFeature {
         for direction in Direction::ALL {
             let p = tb::relative(origin, direction, 1);
             let state = read(world, p)?;
-            if world.collision_full_block(state, p).map_err(query)? {
+            if world.collision_full_block(state, p).map_err(Query)? {
                 return Ok(true);
             }
         }
@@ -366,7 +362,7 @@ impl SculkPatchFeature {
         let mut state = self.vein;
         let mut any = false;
         for &face in faces {
-            if world.attachment_at(pos, face).map_err(query)? {
+            if world.attachment_at(pos, face).map_err(Query)? {
                 state = self.with_face(state, face, true)?;
                 any = true;
             }
@@ -452,7 +448,7 @@ impl SculkPatchFeature {
                 let Some(new) = self.state_for_placement(world, old, target, face_to)? else {
                     continue;
                 };
-                world.mark_postprocessing(target).map_err(query)?;
+                world.mark_postprocessing(target).map_err(Query)?;
                 if write(world, target, new, 2)? {
                     count += 1;
                 }
@@ -471,7 +467,7 @@ impl SculkPatchFeature {
         if self.is_vein(old) && self.has_face(old, face) {
             return Ok(false);
         }
-        world.attachment_at(pos, face).map_err(query)
+        world.attachment_at(pos, face).map_err(Query)
     }
     fn state_for_placement<W: FeatureWorld + PlacementContext>(
         &self,
@@ -553,7 +549,7 @@ impl SculkPatchFeature {
             let neighbor = tb::relative(source, face.opposite(), 1);
             if world
                 .state_face_sturdy(near.state(neighbor), neighbor, face)
-                .map_err(query)?
+                .map_err(Query)?
             {
                 return Ok(false);
             }
@@ -810,6 +806,6 @@ impl SculkPatchFeature {
         let state = read(world, test)?;
         Ok(!world
             .state_face_sturdy(state, test, direction.opposite())
-            .map_err(query)?)
+            .map_err(Query)?)
     }
 }

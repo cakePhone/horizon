@@ -24,11 +24,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn resources() -> Option<std::path::PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.local/horizon-client")
-        .join(horizon_core::VANILLA_VERSION);
-    root.join("items.json").exists().then_some(root)
+fn resources() -> std::path::PathBuf {
+    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .or_else(|| std::env::var_os("HORIZON_RESOURCES"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    assert!(
+        root.join("items.json").is_file(),
+        "prepared test resources missing at {} (set HORIZON_TEST_RESOURCES or prepare this checkout)",
+        root.display()
+    );
+    root
 }
 
 /// Saved columns without their light: a stone spire to y 1799 in the middle
@@ -58,10 +68,9 @@ impl ChunkGenerator for Spires {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_tall_column_streams_lights_and_meshes_to_its_top() {
-    let Some(root) = resources() else {
-        return;
-    };
+    let root = resources();
     let shape = LevelShape::new(-64, 2096, 2096, true, false).unwrap();
     let layout = shape.column();
     let assets = Arc::new(Assets::load(&root).unwrap());

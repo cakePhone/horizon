@@ -1,45 +1,29 @@
 //! The sculk vein's water gate. `SculkBehaviour.attemptSpreadVein` and
 //! `SculkVeinSpreaderConfig.stateCanBeReplaced` test the *fluid* of the
 //! existing state (`FluidState.is(Fluids.WATER)`), so a waterlogged block
-//! passes as well as the water block itself. Needs the prepared client
-//! resources and is skipped when they are absent.
+//! passes as well as the water block itself. Runs against prepared client resources.
 use super::*;
 use crate::chunk::BlockState;
 use crate::level::data;
 use horizon_core::random::LegacyRandom;
-use std::{collections::HashMap, path::PathBuf, sync::OnceLock};
+use std::{collections::HashMap, sync::OnceLock};
 
 struct Fixture {
     registry: BlockRegistry,
     behaviours: Behaviours,
 }
 
-fn fixture() -> Option<&'static Fixture> {
-    static FIXTURE: OnceLock<Option<Fixture>> = OnceLock::new();
-    FIXTURE
-        .get_or_init(|| {
-            let root = std::env::var_os("HORIZON_RESOURCES")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../.local/horizon-client")
-                        .join(horizon_core::VANILLA_VERSION)
-                });
-            if !root.join("block-behaviours.json").exists() {
-                eprintln!(
-                    "skipping sculk vein water tests: no resources at {}",
-                    root.display()
-                );
-                return None;
-            }
-            let registry = data::load_registry(&root).expect("registry");
-            let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
-            Some(Fixture {
-                registry,
-                behaviours,
-            })
-        })
-        .as_ref()
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let root = crate::test_prepared::mandatory_prepared_root("block-behaviours.json");
+        let registry = data::load_registry(&root).expect("registry");
+        let behaviours = Behaviours::load(&registry, &root).expect("behaviours");
+        Fixture {
+            registry,
+            behaviours,
+        }
+    })
 }
 
 struct Level {
@@ -157,8 +141,9 @@ impl World {
 /// `SculkBehaviour.java:21`: a waterlogged state's fluid is water, so the
 /// default behaviour regrows veins over it and plays the spread sound.
 #[test]
+#[ignore = "daily"]
 fn a_charge_regrows_veins_on_a_waterlogged_fence() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let mut w = World::new(f);
     let stone = w.id("stone", &[]);
     w.put(BlockPos::new(0, 0, 0), stone);
@@ -197,8 +182,9 @@ fn a_charge_regrows_veins_on_a_waterlogged_fence() {
 
 /// A fluid that is not water still refuses the vein.
 #[test]
+#[ignore = "daily"]
 fn a_charge_refuses_a_vein_on_lava() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let mut w = World::new(f);
     let stone = w.id("stone", &[]);
     w.put(BlockPos::new(0, 0, 0), stone);
@@ -217,8 +203,9 @@ fn a_charge_refuses_a_vein_on_lava() {
 /// the waterlogged glow lichen (replaceable) takes a vein. `SculkBlock`'s
 /// spreader runs over the sculk at `pos` with all three spread types.
 #[test]
+#[ignore = "daily"]
 fn veins_spread_onto_a_waterlogged_glow_lichen() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let mut w = World::new(f);
     let stone = w.id("stone", &[]);
     for x in -1..=1 {

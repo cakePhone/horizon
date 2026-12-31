@@ -5,9 +5,9 @@ use super::{
     block_feature::FeatureBlockBindings,
     block_predicate::BlockPredicate,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::Query,
     int_range,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     state_provider::BlockStateProvider,
     tree::{TreeDecoder, TreeResult, kind, read, sample_optional, sample_state, write},
@@ -18,9 +18,6 @@ use crate::registry::StateSet;
 use horizon_core::random::RandomSource;
 use std::sync::Arc;
 
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 fn predicate(
     object: &Object,
     name: &'static str,
@@ -90,7 +87,7 @@ impl ProjectedPatchySquareFeature {
                     while self
                         .project_through
                         .test(world, tb::offset(base, 0, -1, 0))
-                        .map_err(query)?
+                        .map_err(Query)?
                     {
                         base = tb::offset(base, 0, -1, 0);
                         drop -= 1;
@@ -160,7 +157,7 @@ impl SteppedColumnClusterFeature {
         world: &mut W,
         p: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
-        if !self.can_replace.test(world, p).map_err(query)? {
+        if !self.can_replace.test(world, p).map_err(Query)? {
             return Ok(false);
         }
         let below = read(world, tb::offset(p, 0, -1, 0))?;
@@ -211,7 +208,7 @@ impl SteppedColumnClusterFeature {
             for dx in -reach..=reach {
                 let pos = tb::offset(origin, dx, 0, dz);
                 let step_limit = tb::dist_manhattan(pos, origin);
-                let column = if self.can_replace.test(world, pos).map_err(query)? {
+                let column = if self.can_replace.test(world, pos).map_err(Query)? {
                     self.find_surface(world, pos, step_limit)?
                 } else {
                     self.find_air(world, pos, step_limit)?
@@ -221,13 +218,13 @@ impl SteppedColumnClusterFeature {
                 };
                 let mut blocks_y = column_height - step_limit / 2;
                 while blocks_y >= 0 {
-                    if self.can_replace.test(world, cursor).map_err(query)? {
+                    if self.can_replace.test(world, cursor).map_err(Query)? {
                         let state = sample_state(&self.block, world, random, cursor)?;
                         write(world, cursor, state, 3)?;
                         cursor = tb::offset(cursor, 0, 1, 0);
                         placed = true;
                     } else {
-                        if !self.continue_through.test(world, cursor).map_err(query)? {
+                        if !self.continue_through.test(world, cursor).map_err(Query)? {
                             break;
                         }
                         cursor = tb::offset(cursor, 0, 1, 0);
@@ -244,7 +241,7 @@ impl SteppedColumnClusterFeature {
         mut cursor: [i32; 3],
         mut limit: i32,
     ) -> TreeResult<Option<[i32; 3]>, W::Error> {
-        let min_y = world.min_y().map_err(query)?;
+        let min_y = world.min_y().map_err(Query)?;
         while cursor[1] > min_y.wrapping_add(1) && limit > 0 {
             limit -= 1;
             if self.can_place_at(world, cursor)? {
@@ -260,7 +257,7 @@ impl SteppedColumnClusterFeature {
         mut cursor: [i32; 3],
         mut limit: i32,
     ) -> TreeResult<Option<[i32; 3]>, W::Error> {
-        let max_y = world.max_y().map_err(query)?;
+        let max_y = world.max_y().map_err(Query)?;
         while cursor[1] <= max_y && limit > 0 {
             limit -= 1;
             let state = read(world, cursor)?;

@@ -6,17 +6,11 @@ use horizon_core::geometry::Direction;
 /// shapes (their geometry and the shared empty and full-block identities),
 /// the context shapes, the support faces and the block properties.
 #[test]
+#[ignore = "daily"]
 fn a_snapshot_restores_the_tables_the_files_give() {
-    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4.1")
-        });
+    let root =
+        crate::test_prepared::mandatory_prepared_root("worldgen/blocks/block-properties.nbt");
     let dir = root.join("worldgen/blocks");
-    if !dir.join("block-properties.nbt").exists() || !root.join("facts.json").exists() {
-        eprintln!("skipping: no worldgen block tables at {}", dir.display());
-        return;
-    }
     let registry: &'static BlockRegistry =
         Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
     let cache = std::env::temp_dir().join(format!(

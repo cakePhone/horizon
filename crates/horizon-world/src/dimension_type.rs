@@ -708,18 +708,7 @@ impl DimensionFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-
-    fn resources() -> Option<PathBuf> {
-        let root = std::env::var_os("HORIZON_RESOURCES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.4.1")
-            });
-        root.join("data/minecraft/dimension_type")
-            .is_dir()
-            .then_some(root)
-    }
+    use std::path::Path;
 
     fn read(path: &Path) -> Value {
         serde_json::from_str(&std::fs::read_to_string(path).expect("file")).expect("json")
@@ -734,11 +723,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
     fn vanilla_facts_match_the_prepared_files() {
-        let Some(root) = resources() else {
-            eprintln!("skipping: no prepared data");
-            return;
-        };
+        let root = crate::test_prepared::mandatory_prepared_root("data/minecraft/dimension_type");
         let tags = crate::tag_layers::load(&root, "timeline", |id| {
             let (namespace, name) = id.split_once(':').unwrap();
             root.join(format!("data/{namespace}/timeline/{name}.json"))

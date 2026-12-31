@@ -725,7 +725,7 @@ jobs:
           python3 tools/parity_main.py verdict "$(git rev-parse HEAD^1)"
       # parity-main's unit tests, on one runner of a full run, after its harnesses: their probes share its builds
       # (tools/parity.py's profile settings).
-      - name: Unit tests that need the vanilla data
+      - name: Tests that need prepared vanilla data
         if: ${{ !cancelled() && needs.plan.outputs.full == 'true' && matrix.shard == 1 && steps.harnesses.outcome != 'skipped' }}
         timeout-minutes: 30
         env:

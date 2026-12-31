@@ -1,0 +1,6 @@
+# Streaming integration tests that load prepared item models and world resources.
+horizon-client-lib a_tall_column_streams_lights_and_meshes_to_its_top test:tall_column daily resources
+horizon-client-lib columns_loaded_past_the_render_distance_mesh_when_they_come_in_range test:streaming_meshes daily resources
+horizon-client-lib every_extra_area_loads_however_the_areas_change test:streaming_meshes daily resources
+horizon-client-lib meshes_waiting_for_upload_hold_back_new_mesh_jobs test:streaming_meshes daily resources
+horizon-client-lib relit_columns_keep_every_mesh_current test:streaming_meshes daily resources

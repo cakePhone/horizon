@@ -921,38 +921,29 @@ mod tests {
             .collect()
     }
 
-    fn vanilla_list(name: &str) -> Option<Vec<(ParameterPoint, usize)>> {
-        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../.local/horizon-client/26.4.1")
-            });
-        let path = root.join(format!("worldgen/biome_parameters/{name}.json"));
-        let Ok(report) = std::fs::read_to_string(&path) else {
-            eprintln!("skipping the {name} list: no {}", path.display());
-            return None;
-        };
+    fn vanilla_list(name: &str) -> Vec<(ParameterPoint, usize)> {
+        let relative = format!("worldgen/biome_parameters/{name}.json");
+        let root = crate::test_prepared::mandatory_prepared_root(&relative);
+        let path = root.join(relative);
+        let report = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let json = crate::worldgen::generator::quantize_parameter_report(&report).unwrap();
         let source =
             crate::worldgen::biome::MultiNoiseBiomeSource::from_quantized_json(&json).unwrap();
-        Some(
-            source
-                .parameters()
-                .entries()
-                .iter()
-                .enumerate()
-                .map(|(id, (point, _))| (*point, id))
-                .collect(),
-        )
+        source
+            .parameters()
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(id, (point, _))| (*point, id))
+            .collect()
     }
 
     #[test]
+    #[ignore = "daily"]
     fn search_matches_the_reference_on_the_vanilla_lists() {
         for (name, count) in [("overworld", 200_000), ("nether", 50_000)] {
-            let Some(entries) = vanilla_list(name) else {
-                continue;
-            };
+            let entries = vanilla_list(name);
             let targets = walk(&mut Rng(name.len() as u64), &entries, count, 25_000);
             assert!(compare(entries, 19, &targets));
         }
@@ -963,10 +954,6 @@ mod tests {
     /// edges often, so that boxes tie.
     #[test]
     fn columns_match_the_reference() {
-        let mut lists: Vec<_> = ["overworld", "nether"]
-            .into_iter()
-            .filter_map(|name| Some((vanilla_list(name)?, 19, 200)))
-            .collect();
         let cell = |k: i64| Parameter::new(k * 200, (k + 1) * 200);
         let wide = Parameter::new(-1200, 1200);
         let tiles = |depth: Parameter, step: usize| {
@@ -982,29 +969,39 @@ mod tests {
             .chain(tiles(Parameter::new(200, 900), 5))
             .zip(0..)
             .collect();
-        lists.extend([3, 19].map(|branching| (entries.clone(), branching, 1500)));
-        for (entries, branching, chunks) in lists {
-            let index = ClimateIndex::with_branching(entries.clone(), branching).unwrap();
-            assert!(!index.depths.is_empty());
-            let mut reference = Reference::new(&entries, branching);
-            let mut rng = Rng(branching as u64);
-            for _ in 0..chunks {
-                let mut search = index.searcher();
-                reference.last = None;
-                let columns = walk(&mut rng, &entries, 16, 1300);
-                let step = rng.range(20, 400);
-                for quart in 0..64 * 8 {
-                    let (section, x, y, z) =
-                        (quart >> 6, quart >> 4 & 3, quart >> 2 & 3, quart & 3);
-                    let column = x << 2 | z;
-                    let mut target = columns[column];
-                    target.depth += (12 - (section as i64 * 4 + y as i64)) * step;
-                    assert_eq!(
-                        search.find_in_column(target, column).copied(),
-                        reference.find(target),
-                        "{target:?}"
-                    );
-                }
+        for branching in [3, 19] {
+            check_columns(&entries, branching, 1500);
+        }
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn vanilla_columns_match_the_reference() {
+        for name in ["overworld", "nether"] {
+            check_columns(&vanilla_list(name), 19, 200);
+        }
+    }
+
+    fn check_columns(entries: &[(ParameterPoint, usize)], branching: usize, chunks: usize) {
+        let index = ClimateIndex::with_branching(entries.to_vec(), branching).unwrap();
+        assert!(!index.depths.is_empty());
+        let mut reference = Reference::new(entries, branching);
+        let mut rng = Rng(branching as u64);
+        for _ in 0..chunks {
+            let mut search = index.searcher();
+            reference.last = None;
+            let columns = walk(&mut rng, entries, 16, 1300);
+            let step = rng.range(20, 400);
+            for quart in 0..64 * 8 {
+                let (section, x, y, z) = (quart >> 6, quart >> 4 & 3, quart >> 2 & 3, quart & 3);
+                let column = x << 2 | z;
+                let mut target = columns[column];
+                target.depth += (12 - (section as i64 * 4 + y as i64)) * step;
+                assert_eq!(
+                    search.find_in_column(target, column).copied(),
+                    reference.find(target),
+                    "{target:?}"
+                );
             }
         }
     }

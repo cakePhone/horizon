@@ -484,23 +484,13 @@ mod pipe_tests {
     use super::*;
     use crate::registry::BlockTableFile;
     use horizon_core::geometry::ShapeOp;
-    use std::path::PathBuf;
 
     /// `pipe_shape` at the chorus plant's 10 pixels is vanilla's own shape for
     /// each of its 64 states.
     #[test]
+    #[ignore = "daily"]
     fn pipe_shapes_match_the_chorus_plant() {
-        let root = std::env::var_os("HORIZON_RESOURCES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../.local/horizon-client")
-                    .join(horizon_core::VANILLA_VERSION)
-            });
-        if !root.join("cached-collision.nbt").exists() {
-            eprintln!("skipping: no resources at {}", root.display());
-            return;
-        }
+        let root = crate::test_prepared::mandatory_prepared_root("cached-collision.nbt");
         let registry = crate::level::data::load_registry(&root).unwrap();
         let file = BlockTableFile::open(&root.join("cached-collision.nbt"), &registry).unwrap();
         let cached = CachedCollisionRegistry::from_table(file.table("collision").unwrap()).unwrap();

@@ -4,9 +4,9 @@ use super::{
     block_feature::FeatureBlockBindings,
     block_predicate::BlockPredicate,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::{self, Query},
     optional,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     tree::{TreeResult, kind, read, write},
     tree_blocks::{self as tb, TreeBlocks},
@@ -15,9 +15,6 @@ use crate::registry::BlockStateId;
 use horizon_core::random::RandomSource;
 use std::sync::Arc;
 
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 /// Mth.nextInt(random, min, max).
 fn next_int<E>(random: &mut impl RandomSource, min: i32, max: i32) -> TreeResult<i32, E> {
     if min >= max {
@@ -123,7 +120,7 @@ impl HugeFungusFeature {
             return Ok(true);
         }
         if plants {
-            return self.replaceable.test(world, p).map_err(query);
+            return self.replaceable.test(world, p).map_err(Query);
         }
         Ok(false)
     }
@@ -146,7 +143,7 @@ impl HugeFungusFeature {
                     }
                     if self.planted {
                         if !self.blocks.is_air(read(world, tb::offset(p, 0, -1, 0))?) {
-                            world.destroy_block_without_entity(p, true).map_err(query)?;
+                            world.destroy_block_without_entity(p, true).map_err(Query)?;
                         }
                         write(world, p, self.stem, 3)?;
                     } else if corner {
@@ -196,7 +193,7 @@ impl HugeFungusFeature {
                         continue;
                     }
                     if self.planted && !self.blocks.is_air(read(world, tb::offset(p, 0, -1, 0))?) {
-                        world.destroy_block_without_entity(p, true).map_err(query)?;
+                        world.destroy_block_without_entity(p, true).map_err(Query)?;
                     }
                     if bottom {
                         if !inside {

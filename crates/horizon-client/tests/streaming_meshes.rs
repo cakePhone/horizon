@@ -27,11 +27,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn resources() -> Option<std::path::PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.local/horizon-client")
-        .join(horizon_core::VANILLA_VERSION);
-    root.join("items.json").exists().then_some(root)
+fn resources() -> std::path::PathBuf {
+    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .or_else(|| std::env::var_os("HORIZON_RESOURCES"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    assert!(
+        root.join("items.json").is_file(),
+        "prepared test resources missing at {} (set HORIZON_TEST_RESOURCES or prepare this checkout)",
+        root.display()
+    );
+    root
 }
 
 /// A saved world: every column loads with its light, as saved chunks do.
@@ -54,10 +64,9 @@ impl ChunkGenerator for Saved {
 }
 
 #[test]
+#[ignore = "daily"]
 fn columns_loaded_past_the_render_distance_mesh_when_they_come_in_range() {
-    let Some(root) = resources() else {
-        return;
-    };
+    let root = resources();
     let assets = Arc::new(Assets::load(&root).unwrap());
     let render = Arc::new(
         assets
@@ -165,10 +174,9 @@ fn roofed(x: i32, z: i32, stone: u32, glowstone: u32) -> Chunk {
 /// where their light changed (#270): every mesh still matches the world,
 /// before and after the missing column arrives.
 #[test]
+#[ignore = "daily"]
 fn relit_columns_keep_every_mesh_current() {
-    let Some(root) = resources() else {
-        return;
-    };
+    let root = resources();
     let assets = Arc::new(Assets::load(&root).unwrap());
     let render = Arc::new(
         assets
@@ -304,10 +312,9 @@ fn relit_columns_keep_every_mesh_current() {
 /// areas change between updates. `update` trusts the cover it refreshed at
 /// its start; debug builds check it against the areas on every column.
 #[test]
+#[ignore = "daily"]
 fn every_extra_area_loads_however_the_areas_change() {
-    let Some(root) = resources() else {
-        return;
-    };
+    let root = resources();
     let assets = Arc::new(Assets::load(&root).unwrap());
     let render = Arc::new(
         assets
@@ -381,10 +388,9 @@ fn every_extra_area_loads_however_the_areas_change() {
 /// frame rate at a wide render distance) meshing waits instead of piling up
 /// gigabytes of meshes, and it resumes once the game takes them.
 #[test]
+#[ignore = "daily"]
 fn meshes_waiting_for_upload_hold_back_new_mesh_jobs() {
-    let Some(root) = resources() else {
-        return;
-    };
+    let root = resources();
     let assets = Arc::new(Assets::load(&root).unwrap());
     let source = horizon_assets::resource_source::ResourceRoot::directory(root.clone());
     let render = Arc::new(assets.reload(&source).unwrap());

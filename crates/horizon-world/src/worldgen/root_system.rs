@@ -5,9 +5,9 @@ use super::{
     block_feature::FeatureBlockBindings,
     block_predicate::BlockPredicate,
     feature::FeatureWorld,
-    feature_graph::{FeatureExecutionError, PlacedFeatureDefinition},
+    feature_graph::{FeatureExecutionError::Query, PlacedFeatureDefinition},
     int_range,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     state_provider::BlockStateProvider,
     tree::{TreeDecoder, TreeResult, kind, read, sample_state, write},
@@ -17,10 +17,6 @@ use super::{
 use crate::registry::StateSet;
 use horizon_core::{geometry::Direction, random::RandomSource};
 use std::sync::Arc;
-
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 
 #[derive(Clone, Debug)]
 pub struct RootSystemFeature {
@@ -152,14 +148,14 @@ impl RootSystemFeature {
                     working[0],
                     working[2],
                 )
-                .map_err(query)?;
+                .map_err(Query)?;
             if surface < working[1] {
                 return Ok(false);
             }
             if self
                 .allowed_tree_position
                 .test(world, working)
-                .map_err(query)?
+                .map_err(Query)?
                 && self.space_for_tree(world, working)?
             {
                 let below_state = read(world, tb::offset(working, 0, -1, 0))?;
@@ -215,11 +211,11 @@ impl RootSystemFeature {
                 continue;
             }
             let state = sample_state(&self.hanging_provider, world, random, p)?;
-            if world.block_survives(state, p).map_err(query)? {
+            if world.block_survives(state, p).map_err(Query)? {
                 let above = read(world, tb::offset(p, 0, 1, 0))?;
                 if world
                     .state_face_sturdy(above, p, Direction::Down)
-                    .map_err(query)?
+                    .map_err(Query)?
                 {
                     write(world, p, state, 2)?;
                 }

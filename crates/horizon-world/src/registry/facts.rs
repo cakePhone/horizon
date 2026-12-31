@@ -159,7 +159,6 @@ impl<'de> Deserialize<'de> for State {
 #[cfg(test)]
 mod tests {
     use serde_json::Value;
-    use std::path::Path;
     use {
         crate::{
             DATA_VERSION,
@@ -201,13 +200,10 @@ mod tests {
 
     /// The streamed registry is the one the JSON and NBT trees built.
     #[test]
+    #[ignore = "daily"]
     fn matches_the_tree_built_registry() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.4.1/facts.json");
-        let Ok(bytes) = std::fs::read(&path) else {
-            eprintln!("skipped: no prepared facts.json");
-            return;
-        };
+        let root = crate::test_prepared::mandatory_prepared_root("facts.json");
+        let bytes = std::fs::read(root.join("facts.json")).expect("read prepared registry");
         fn tag(v: &Value) -> Tag {
             match v {
                 Value::String(s) => Tag::String(s.as_str().into()),

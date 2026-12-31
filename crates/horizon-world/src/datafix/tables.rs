@@ -133,7 +133,7 @@ fn path() -> PathBuf {
         .join(FILE)
 }
 
-/// Whether the prepared tables are there (tests skip without them).
+/// Whether the prepared tables are there.
 pub fn available() -> bool {
     path().is_file()
 }
@@ -225,18 +225,22 @@ pub fn tables() -> &'static Tables {
 }
 
 #[cfg(test)]
+pub(super) fn prepared_test_tables() -> &'static Tables {
+    let root = crate::test_prepared::mandatory_prepared_root(FILE);
+    set_resources(&root);
+    tables()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     /// The prepared file holds every table, each non-empty, and `BlockStateData` registers
     /// air at id 0 first, as its `bootstrap0` does.
     #[test]
+    #[ignore = "daily"]
     fn prepared_tables_load() {
-        if !available() {
-            eprintln!("skipping: no {FILE} at {}", path().display());
-            return;
-        }
-        let t = tables();
+        let t = prepared_test_tables();
         assert!(t.block_state_data[0].starts_with("0\tminecraft:air\t"));
         let id = |name: &str| {
             t.block_ids

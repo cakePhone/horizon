@@ -128,11 +128,9 @@ fn block_states_take_their_new_field_names() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn block_states_from_the_flattening_on_are_not_renamed() {
-    if !tables::available() {
-        eprintln!("skipping: no prepared datafix tables");
-        return;
-    }
+    tables::prepared_test_tables();
     let props = [("facing".to_owned(), "north".to_owned())];
     assert_eq!(
         native_upgrade_block_state("minecraft:oak_stairs", &props, FLATTENING),
@@ -145,11 +143,9 @@ fn block_states_from_the_flattening_on_are_not_renamed() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn block_states_from_before_the_flattening_take_their_new_names() {
-    if !tables::available() {
-        eprintln!("skipping: no prepared datafix tables");
-        return;
-    }
+    tables::prepared_test_tables();
     let granite = [("variant".to_owned(), "granite".to_owned())];
     assert_eq!(
         native_upgrade_block_state("minecraft:stone", &granite, 1400),

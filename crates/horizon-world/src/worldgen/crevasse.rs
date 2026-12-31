@@ -5,9 +5,9 @@ use super::{
     block_feature::FeatureBlockBindings,
     block_predicate::BlockPredicate,
     feature::FeatureWorld,
-    feature_graph::FeatureExecutionError,
+    feature_graph::FeatureExecutionError::{self, Query},
     int_range, number_text,
-    placement::{PlacementContext, PlacementQueryError},
+    placement::PlacementContext,
     required,
     state_provider::BlockStateProvider,
     tree::{TreeDecoder, TreeResult, kind, read, sample_optional, write},
@@ -23,10 +23,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-
-fn query<E>(error: PlacementQueryError) -> FeatureExecutionError<E> {
-    FeatureExecutionError::Query(error)
-}
 
 #[derive(Clone, Debug)]
 pub struct CrevasseFeature {
@@ -189,7 +185,7 @@ impl CrevasseFeature {
         for direction in HORIZONTAL {
             if world
                 .fluid_state(offset(position, direction))
-                .map_err(FeatureExecutionError::Query)?
+                .map_err(Query)?
                 .kind()
                 != FluidKind::Empty
             {
@@ -211,13 +207,13 @@ impl CrevasseFeature {
         let mut above_empty = self.is_air(read(world, [center[0], y.wrapping_add(1), center[2]])?);
         let min_y = world
             .min_y()
-            .map_err(FeatureExecutionError::Query)?
+            .map_err(Query)?
             .max(y.wrapping_sub(search_range));
         while y >= min_y {
             spend(budget)?;
             let position = [center[0], y, center[2]];
             let state = read(world, position)?;
-            if self.carvable_blocks.test(world, position).map_err(query)? && above_empty {
+            if self.carvable_blocks.test(world, position).map_err(Query)? && above_empty {
                 return Ok(Some(Surface {
                     pos: position,
                     block: state,
@@ -354,7 +350,7 @@ impl CrevasseFeature {
                     let mut depth = 1;
                     let mut test_pos = [x, column_surface.pos[1].wrapping_sub(1), z];
                     while depth < max_depth
-                        && self.carvable_blocks.test(world, test_pos).map_err(query)?
+                        && self.carvable_blocks.test(world, test_pos).map_err(Query)?
                     {
                         spend(budget)?;
                         depth += 1;
@@ -388,7 +384,7 @@ impl CrevasseFeature {
             if self
                 .acceptable_barrier
                 .test(world, neighbor)
-                .map_err(query)?
+                .map_err(Query)?
             {
                 continue;
             }
@@ -413,7 +409,7 @@ impl CrevasseFeature {
         fill_block: BlockStateId,
     ) -> TreeResult<(), W::Error> {
         let below = offset(position, Direction::Down);
-        if self.acceptable_barrier.test(world, below).map_err(query)? {
+        if self.acceptable_barrier.test(world, below).map_err(Query)? {
             return Ok(());
         }
         let state = read(world, below)?;
@@ -473,7 +469,7 @@ impl CrevasseFeature {
         origin: [i32; 3],
     ) -> TreeResult<bool, W::Error> {
         let carve_depth = self.carve_depth.sample(random)?;
-        let min_y = world.min_y().map_err(FeatureExecutionError::Query)?;
+        let min_y = world.min_y().map_err(Query)?;
         if origin[1] <= min_y.wrapping_add(carve_depth) {
             return Ok(false);
         }
@@ -524,7 +520,10 @@ mod tests {
     use super::*;
     use crate::{
         heightmap::HeightmapType,
-        worldgen::{anchor::WorldGenerationContext, state_provider::StateProviderBindings},
+        worldgen::{
+            anchor::WorldGenerationContext, placement::PlacementQueryError,
+            state_provider::StateProviderBindings,
+        },
     };
     use horizon_core::{nbt::Tag, random::LegacyRandom};
 

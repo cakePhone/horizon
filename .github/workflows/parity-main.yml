@@ -63,9 +63,8 @@ jobs:
         run: bash tools/ci/runner-env.sh
       - name: Vanilla data, and resources prepared by this preparer
         run: bash tools/ci/vanilla-data.sh
-      - name: Unit tests that need the vanilla data
-        # verify runs these on runners with no vanilla data, where they pass without checking anything (the script
-        # says how it keeps that from happening here). Before the harnesses, so a stale test fails fast.
+      - name: Tests that need prepared vanilla data
+        # Run the prepared tests before the harnesses so a missing fixture or stale test fails fast.
         timeout-minutes: 60
         run: bash tools/ci/vanilla-unit-tests.sh "-p horizon-client -p horizon-client-lib"
       - name: Main's last green parity-main
