@@ -473,31 +473,22 @@ impl Text {
     }
     /// Component.translatable(key, args) in the current language.
     pub fn translate(key: &str, args: &[Text]) -> Self {
-        let mut t = format_translatable(key, None, args);
-        let mut c = Map::new();
-        c.insert("translate".into(), key.into());
-        if !args.is_empty() {
-            c.insert("with".into(), args.iter().map(Text::argument).collect());
-        }
-        t.origins = if args.is_empty() {
-            local_origins()
-        } else {
-            let mut origins = BTreeMap::from([(String::new(), Origin::Local)]);
-            for (i, arg) in args.iter().enumerate() {
-                arg.copy_origins(&format!("/with/{i}"), &mut origins);
-            }
-            origins.into()
-        };
-        t.source = Some(Value::Object(c).into());
-        t
+        Self::translation(key, None, args)
     }
+
     /// Component.translatableWithFallback(key, fallback, args): `translate`, with `fallback` as
     /// the template when the language has no `key`.
     pub fn translate_with_fallback(key: &str, fallback: &str, args: &[Text]) -> Self {
-        let mut t = format_translatable(key, Some(fallback), args);
+        Self::translation(key, Some(fallback), args)
+    }
+
+    fn translation(key: &str, fallback: Option<&str>, args: &[Text]) -> Self {
+        let mut t = format_translatable(key, fallback, args);
         let mut c = Map::new();
         c.insert("translate".into(), key.into());
-        c.insert("fallback".into(), fallback.into());
+        if let Some(fallback) = fallback {
+            c.insert("fallback".into(), fallback.into());
+        }
         if !args.is_empty() {
             c.insert("with".into(), args.iter().map(Text::argument).collect());
         }

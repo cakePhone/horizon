@@ -201,20 +201,14 @@ impl Screen {
             },
             ConfigureTab::Worlds => match detail {
                 Some(Ok(detail)) => {
-                    // `RealmsWorldsTab`: four 80/50 square slots 16 apart, the
-                    // active one 80 (slot 4 on a minigame Realm), bottom-aligned.
-                    let x0 = ((w - 278.0) / 2.0).floor();
-                    let y0 = 24.0 + ((h - 57.0 - 176.0) / 6.0).trunc();
-                    let big = if detail.world_type == "MINIGAME" {
-                        4
-                    } else {
-                        detail.active_slot
-                    };
-                    let mut x = x0;
-                    for slot in 1..=4 {
-                        let active = slot == big;
-                        let size = if active { 80.0 } else { 50.0 };
-                        let y = if active { y0 } else { y0 + 30.0 };
+                    for WorldSlotBox {
+                        slot,
+                        active,
+                        x,
+                        y,
+                        size,
+                    } in slot_boxes(w, h, &detail.world_type, detail.active_slot)
+                    {
                         let entry = detail.slots.get(&slot);
                         // `RealmsWorldSlotButton.State`: slot 4 is the minigame —
                         // its emptiness and image come from `minigameId`/
@@ -374,7 +368,6 @@ impl Screen {
                                 true,
                             );
                         }
-                        x += size + 16.0;
                     }
                 }
                 Some(Err(e)) => {

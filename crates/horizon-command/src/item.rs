@@ -561,6 +561,10 @@ fn potion_duration_scale(t: &Tag) -> Result<f32, String> {
 }
 /// `DataComponents.ITEM_MODEL`: `Identifier.CODEC`, without a resource lookup.
 fn identifier_value(value: &Tag) -> Result<Tag, String> {
+    Ok(Tag::String(normalized_identifier(value)?.as_str().into()))
+}
+
+fn normalized_identifier(value: &Tag) -> Result<String, String> {
     let Tag::String(value) = value else {
         return Err("Not a string".into());
     };
@@ -568,7 +572,7 @@ fn identifier_value(value: &Tag) -> Result<Tag, String> {
         String::from_utf16(&value.0).map_err(|_| "Not a valid resource location".to_owned())?;
     let id = horizon_core::identifier::Identifier::parse(&text)
         .map_err(|error| format!("Not a valid resource location: {text} {error}"))?;
-    Ok(Tag::String(id.to_string().as_str().into()))
+    Ok(id.to_string())
 }
 /// `DyeColor.CODEC`: uncompressed persistent values use exact serialized names.
 fn dye_color(t: &Tag) -> Result<&'static str, String> {
@@ -913,11 +917,7 @@ fn fireworks_component(t: &Tag) -> Result<(), String> {
 }
 
 fn registry_id(t: &Tag, registry: &str, reg: &Registries) -> Result<(), String> {
-    let normalized = identifier_value(t)?;
-    let Tag::String(id) = normalized else {
-        unreachable!("identifier_value returns string")
-    };
-    let id = id.to_string_lossy();
+    let id = normalized_identifier(t)?;
     let known = reg.ids(registry);
     if !known.is_empty() && !known.iter().any(|k| k == &id) {
         return Err(format!(
@@ -1058,10 +1058,7 @@ fn consume_effect_component(t: &Tag, reg: &Registries) -> Result<(), String> {
     let ty_tag = c
         .get(&"type".into())
         .ok_or_else(|| format!("No key type in {}", snbt(t)))?;
-    let Tag::String(ty_norm) = identifier_value(ty_tag)? else {
-        unreachable!("identifier_value returns string")
-    };
-    match ty_norm.to_string_lossy().as_str() {
+    match normalized_identifier(ty_tag)?.as_str() {
         "minecraft:apply_effects" => {
             let effects = c
                 .get(&"effects".into())
@@ -1542,10 +1539,7 @@ fn item_template_component(t: &Tag, reg: &Registries, depth: usize) -> Result<()
     let id = c
         .get(&"id".into())
         .ok_or_else(|| format!("No key id in {}", snbt(t)))?;
-    let Tag::String(norm_id) = identifier_value(id)? else {
-        unreachable!("identifier_value returns string")
-    };
-    let norm_str = norm_id.to_string_lossy();
+    let norm_str = normalized_identifier(id)?;
     if norm_str == "minecraft:air" {
         return Err("Item must not be minecraft:air".into());
     }

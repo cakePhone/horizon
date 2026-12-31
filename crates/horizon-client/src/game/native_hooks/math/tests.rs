@@ -24,10 +24,9 @@ fn math_profile_selection_matches_platform_and_is_stable() {
 fn game_host_math_profile_matches_platform_and_is_stable() {
     crate::game::native_entity_refs::tests::with_game(|game| {
         let host: &dyn Host = game;
-        let first = host.math_profile();
-        assert_platform_profile(first);
+        let expected = super::selected_profile();
         for _ in 0..128 {
-            assert_eq!(host.math_profile(), first);
+            assert_eq!(host.math_profile(), expected);
         }
     });
 }
@@ -64,7 +63,6 @@ fn compiled_wasm_loopback() {
     mod_platform::testing::with_mods(loaded.into_mods().into(), || {
         crate::game::native_entity_refs::tests::with_game(|game| {
             let native = (game as &dyn Host).math_profile();
-            assert_platform_profile(native);
             game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
             let expected = match native {
                 MathProfile::LibmRounding => 1.0,

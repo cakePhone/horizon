@@ -550,6 +550,7 @@ fn an_expiration_reads_back_as_the_closest_choice() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
+    assert_eq!(closest_expiration(i64::MIN), 0);
     assert_eq!(closest_expiration(now + 30 * 60 * 1000), 0);
     assert_eq!(closest_expiration(now + 60 * 60 * 1000), 1);
     assert_eq!(closest_expiration(now + 6 * 24 * 60 * 60 * 1000), 5);
@@ -671,13 +672,23 @@ fn a_slot_without_a_name_says_world_n_or_empty() {
 /// `RealmsWorldsTab`: the active slot is 80 square, the others 50, 16 apart, centred.
 #[test]
 fn the_slot_buttons_give_the_active_slot_eighty_pixels() {
-    let boxes = slot_boxes(427.0, 2);
+    let boxes = |world_type, active_slot| {
+        slot_boxes(427.0, 240.0, world_type, active_slot)
+            .map(|b| (b.slot, b.active, b.x, b.y, b.size))
+    };
     // 80 + 50*3 + 16*3 = 278 wide, centred on 427 starts at 74.
-    assert_eq!(boxes[0], (74.0, 50.0, 1));
-    assert_eq!(boxes[1].0, 140.0);
-    assert_eq!(boxes[1].1, 80.0);
-    assert_eq!(boxes[1].2, 2);
-    assert_eq!(boxes[3].1, 50.0);
+    assert_eq!(
+        boxes("NORMAL", 2),
+        [
+            (1, false, 74.0, 55.0, 50.0),
+            (2, true, 140.0, 25.0, 80.0),
+            (3, false, 236.0, 55.0, 50.0),
+            (4, false, 302.0, 55.0, 50.0),
+        ]
+    );
+    assert_eq!(boxes("MINIGAME", 2)[3], (4, true, 272.0, 25.0, 80.0));
+    // The usual left edge is retained when no slot is active.
+    assert_eq!(boxes("NORMAL", 0)[0], (1, false, 74.0, 55.0, 50.0));
 }
 
 /// `RealmsWorldSlotButton.State`'s texture order: the minigame's image (or
@@ -1032,25 +1043,6 @@ fn the_tab_bar_is_centred_and_four_tabs_wide() {
     // A window narrower than 400 keeps its own width less the bar's margins:
     // 272 inner width over four tabs, 14 from the left.
     assert_eq!(tab_geometry(300.0), (14.0, 68.0));
-}
-
-/// `RealmsWorldsTab`'s four slot buttons: the active slot is 80 square, the others 50,
-/// spaced 16 and centred (`GridLayout.spacing(16)`).
-fn slot_boxes(w: f32, active_slot: i32) -> [(f32, f32, i32); 4] {
-    let sizes: [f32; 4] = std::array::from_fn(|i| {
-        if i as i32 + 1 == active_slot {
-            80.0
-        } else {
-            50.0
-        }
-    });
-    let total: f32 = sizes.iter().sum::<f32>() + 16.0 * 3.0;
-    let mut x = ((w - total) / 2.0).floor();
-    std::array::from_fn(|i| {
-        let at = (x, sizes[i], i as i32 + 1);
-        x += sizes[i] + 16.0;
-        at
-    })
 }
 
 /// `RealmsSubscriptionTab.daysLeftPresentation`, compared with the same translations

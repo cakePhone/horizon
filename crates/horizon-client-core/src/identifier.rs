@@ -21,45 +21,28 @@ fn with_default_namespace(path: &str) -> String {
 
 /// Identifier.parse: `ns:path` or `path`, validated.
 pub fn parse_identifier(raw: &str) -> Option<String> {
-    match raw.split_once(':') {
-        Some((ns, path)) if !ns.is_empty() => {
-            if ns != ".." && ns.bytes().all(is_ns_byte) && path.bytes().all(is_path_byte) {
-                Some(raw.to_owned())
-            } else {
-                None
-            }
-        }
-        Some(("", path)) => path
-            .bytes()
-            .all(is_path_byte)
-            .then(|| with_default_namespace(path)),
-        None => raw
-            .bytes()
-            .all(is_path_byte)
-            .then(|| with_default_namespace(raw)),
-        Some(_) => unreachable!(),
-    }
+    identifier(raw, |ns| ns != "..")
 }
 
 /// `Identifier.CODEC` parsing an entity id: lowercase namespace and path
 /// characters, `minecraft` when the namespace is left out.
 pub fn normalize_id(s: &str) -> Option<String> {
-    match s.split_once(':') {
-        Some((ns, path)) if !ns.is_empty() => {
-            if ns.bytes().all(is_ns_byte) && path.bytes().all(is_path_byte) {
-                Some(s.to_owned())
-            } else {
-                None
-            }
-        }
+    identifier(s, |_| true)
+}
+
+fn identifier(raw: &str, namespace_allowed: impl FnOnce(&str) -> bool) -> Option<String> {
+    match raw.split_once(':') {
         Some(("", path)) => path
             .bytes()
             .all(is_path_byte)
             .then(|| with_default_namespace(path)),
-        None => s
+        Some((ns, path)) => {
+            (namespace_allowed(ns) && ns.bytes().all(is_ns_byte) && path.bytes().all(is_path_byte))
+                .then(|| raw.to_owned())
+        }
+        None => raw
             .bytes()
             .all(is_path_byte)
-            .then(|| with_default_namespace(s)),
-        Some(_) => unreachable!(),
+            .then(|| with_default_namespace(raw)),
     }
 }

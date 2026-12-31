@@ -81,14 +81,16 @@ impl FluidFogs {
         let Ok(json) = serde_json::from_str::<Json>(text) else {
             return;
         };
-        let number = |key: &str| match json.get(key) {
-            None => Some(1.0),
-            Some(Json::Number(n)) => n.as_f64().map(|v| v as f32),
-            Some(Json::String(s)) => s.trim().parse().ok().or_else(|| {
-                log::warn!("{relative}: {key} expressions aren't read yet");
-                None
-            }),
-            _ => None,
+        let number = |key: &str| {
+            let value = match json.get(key) {
+                Some(Json::Number(n)) => n.as_f64().map(|v| v as f32),
+                Some(Json::String(s)) => s.trim().parse::<f32>().ok().or_else(|| {
+                    log::warn!("{relative}: {key} expressions aren't read yet");
+                    None
+                }),
+                _ => None,
+            };
+            value.filter(|v| v.is_finite()).unwrap_or(1.0)
         };
         let color = match json.get("fog_colormap") {
             None => None,
@@ -102,8 +104,8 @@ impl FluidFogs {
         };
         let fog = FluidFog {
             color,
-            radius: number("fog_radius").unwrap_or(1.0),
-            fade: number("fog_fade").unwrap_or(1.0),
+            radius: number("fog_radius"),
+            fade: number("fog_fade"),
         };
         if fog
             == (FluidFog {
@@ -351,7 +353,6 @@ fn parse_color(value: &Json) -> Option<u32> {
                 None => s
                     .parse::<i64>()
                     .ok()
-                    .filter(|_| !s.chars().any(|c| c.is_ascii_alphabetic()))
                     .map(|v| v as u32)
                     .or_else(|| u32::from_str_radix(s, 16).ok()),
             }
@@ -449,6 +450,36 @@ mod tests {
             Some(BiomeColor::Colormap("minecraft:lake".into()))
         );
         assert_eq!(c.biome_color("dry_foliage"), None);
+    }
+
+    #[test]
+    fn fluid_fog_falls_back_to_defaults_for_nonfinite_multipliers() {
+        let fogs = FluidFogs::from_files([
+            (
+                "assets/minecraft/polytone/fluid_modifiers/water.json".into(),
+                r##"{"fog_colormap": "#ff0000", "fog_radius": 1e100, "fog_fade": "NaN"}"##.into(),
+            ),
+            (
+                "assets/minecraft/polytone/fluid_modifiers/lava.json".into(),
+                r#"{"fog_radius": "-inf", "fog_fade": "0.5"}"#.into(),
+            ),
+        ]);
+        assert_eq!(
+            fogs.water,
+            Some(FluidFog {
+                color: Some(0xff0000),
+                radius: 1.0,
+                fade: 1.0,
+            })
+        );
+        assert_eq!(
+            fogs.lava,
+            Some(FluidFog {
+                color: None,
+                radius: 1.0,
+                fade: 0.5,
+            })
+        );
     }
 
     #[test]

@@ -34,5 +34,6 @@ mod signed_builtin_indices;
 mod sky_visibility;
 mod stage_local_reachability;
 mod terrain_fade;
+mod terrain_fixture;
 mod translator_fuzzer;
 mod uniform_initial_values;

@@ -26,14 +26,7 @@ impl Pose {
     }
     /// Network ID for this pose (`Pose.id`).
     pub fn id(self) -> i32 {
-        match self {
-            Self::Standing => 0,
-            Self::FallFlying => 1,
-            Self::Sleeping => 2,
-            Self::Swimming => 3,
-            Self::SpinAttack => 4,
-            Self::Crouching => 5,
-        }
+        mod_api::Pose::from(self).id()
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -115,6 +108,13 @@ impl SizeAnswer {
     pub fn holds(&self, pose: mod_api::Pose, vanilla: [f32; 3]) -> Option<[f32; 3]> {
         self.size.filter(|_| self.asked(pose, vanilla))
     }
+    /// Effective dimensions for a standing entity with or without a matching answer.
+    pub fn standing_or_vanilla(answer: Option<Self>, vanilla: [f32; 3]) -> [f32; 3] {
+        answer
+            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
+            .unwrap_or(vanilla)
+    }
+
     /// The size the entity had with this answer: the listeners', else vanilla's.
     pub fn effective(&self) -> [f32; 3] {
         self.size.unwrap_or(self.vanilla)

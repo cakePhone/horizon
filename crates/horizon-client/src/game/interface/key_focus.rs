@@ -120,22 +120,12 @@ pub(super) fn act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Cont
         (Nav::Arrow(b), Some(_)) => Act::Step(b),
         // No focus: from the screen's edge behind the arrow
         // (`getBorderForArrowNavigation(direction.getOpposite())`).
-        (Nav::Arrow(b), None) => {
-            let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
-            gamepad::focus_step_rect(edge(ctx.gui, b), b, &rects).map_or(Act::Pass, Act::Focus)
-        }
+        (Nav::Arrow(b), None) => enter_from_edge(targets, ctx.gui, b),
         // A focused `EditBox` is the screen's focus (`Screen.setFocused`), so
         // Space and Enter are the box's `charTyped` (a space, say) — never a
         // press of the widget the keyboard's focus was left on from before
         // (`AbstractButton.keyPressed` only hears the focused widget).
-        (Nav::Select, _) if ctx.typing => Act::Pass,
-        (Nav::Select, None) => Act::Pass,
-        (Nav::Select, Some(t)) => match t.kind {
-            Kind::Field => Act::Pass,
-            Kind::Row if ctx.rows_take_enter => Act::Pass,
-            Kind::Slider { .. } => Act::ToggleSlider,
-            _ => Act::Press,
-        },
+        (Nav::Select, _) => select(focus, ctx),
     }
 }
 
@@ -155,19 +145,24 @@ fn editor_act(nav: Nav, focus: Option<Target>, targets: &[Target], ctx: Context)
         (Nav::Arrow(_), Some(t)) if matches!(t.kind, Kind::Field) => Act::Pass,
         (Nav::Arrow(b), Some(_)) => Act::Step(b),
         (Nav::Arrow(_), None) if ctx.editor_editing => Act::Pass,
-        (Nav::Arrow(b), None) => {
-            let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
-            gamepad::focus_step_rect(edge(ctx.gui, b), b, &rects).map_or(Act::Pass, Act::Focus)
-        }
-        (Nav::Select, _) if ctx.typing => Act::Pass,
-        (Nav::Select, None) => Act::Pass,
-        (Nav::Select, Some(t)) => match t.kind {
-            Kind::Field => Act::Pass,
-            Kind::Row if ctx.rows_take_enter => Act::Pass,
-            Kind::Slider { .. } => Act::ToggleSlider,
-            _ => Act::Press,
-        },
+        (Nav::Arrow(b), None) => enter_from_edge(targets, ctx.gui, b),
+        (Nav::Select, _) => select(focus, ctx),
     }
+}
+
+fn select(focus: Option<Target>, ctx: Context) -> Act {
+    match focus.map(|t| t.kind) {
+        _ if ctx.typing => Act::Pass,
+        None | Some(Kind::Field) => Act::Pass,
+        Some(Kind::Row) if ctx.rows_take_enter => Act::Pass,
+        Some(Kind::Slider { .. }) => Act::ToggleSlider,
+        Some(_) => Act::Press,
+    }
+}
+
+fn enter_from_edge(targets: &[Target], gui: (f32, f32), button: Button) -> Act {
+    let rects: Vec<Rect> = targets.iter().map(|t| t.rect).collect();
+    gamepad::focus_step_rect(edge(gui, button), button, &rects).map_or(Act::Pass, Act::Focus)
 }
 
 /// The strip just outside the screen on the side an arrow comes from.

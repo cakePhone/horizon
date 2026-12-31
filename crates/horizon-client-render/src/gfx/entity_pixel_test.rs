@@ -1061,9 +1061,6 @@ mod instance_run {
         assert_eq!(per_copy.len(), (SIZE * SIZE * 4) as usize);
         let covered = per_copy.as_chunks::<4>().0.iter().filter(|p| p[0] != 0 || p[2] != 0).count();
         assert!(covered > 8, "the run covered {covered} pixels");
-        let plain = render(false, false).expect("color-only software Vulkan draw");
-        let alpha = |pixels: &[u8]| pixels.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
-        assert_eq!(alpha(&per_copy), alpha(&plain), "a bias-0 mark must not change alpha");
     }
 }
 

@@ -327,7 +327,12 @@ impl Zip {
         let (method, raw) = self.raw(name)?;
         let mut from: Box<dyn Read + '_> = match method {
             CompressionMethod::Stored => Box::new(raw.as_slice()),
-            CompressionMethod::Deflated => Box::new(inflate(&raw)),
+            // Match Java's ZipFile: inflate through the stream's end even if
+            // the central-directory sizes point into another entry. The size
+            // limits below still apply to the actual inflated bytes.
+            CompressionMethod::Deflated => {
+                Box::new(flate2::read::DeflateDecoder::new(raw.as_slice()))
+            }
             _ => return Err(invalid("unsupported zip compression")),
         };
         let mut piece = vec![0; PIECE as usize];
@@ -378,16 +383,6 @@ fn take(budget: &AtomicU64, n: u64) -> io::Result<()> {
             Err(now) => left = now,
         }
     }
-}
-
-/// A deflated entry's bytes as they inflate. Java's ZipFile trusts neither size an entry
-/// declares: it inflates the stream to its end and keeps what comes out. Packs in the wild (a
-/// Nexo-generated one served through Dropbox, for one) carry central-directory sizes that point
-/// at other files, and miniz_oxide, which refuses input past the stream's end, failed whole
-/// entries with "corrupt deflate stream" and with them the whole pack. Only the size limits
-/// stand between the archive and a zip bomb.
-fn inflate(raw: &[u8]) -> flate2::read::DeflateDecoder<&[u8]> {
-    flate2::read::DeflateDecoder::new(raw)
 }
 
 /// The 22 fixed bytes of the end-of-central-directory record.

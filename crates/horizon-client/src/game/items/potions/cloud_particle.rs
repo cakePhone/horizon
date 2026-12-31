@@ -19,18 +19,6 @@ fn tag_f32(tag: &Tag) -> Option<f32> {
         _ => return None,
     })
 }
-/// A number tag as a double.
-fn tag_f64(tag: &Tag) -> Option<f64> {
-    Some(match tag {
-        Tag::Byte(v) => f64::from(*v),
-        Tag::Short(v) => f64::from(*v),
-        Tag::Int(v) => f64::from(*v),
-        Tag::Long(v) => *v as f64,
-        Tag::Float(v) => f64::from(f32::from_bits(*v)),
-        Tag::Double(v) => f64::from_bits(*v),
-        _ => return None,
-    })
-}
 /// `Vec3.CODEC`: three numbers, as a list (or a byte/int/long array, as
 /// `BlockPos` reads its int stream).
 fn tag_vec3(tag: Option<&Tag>) -> Option<[f64; 3]> {
@@ -43,7 +31,7 @@ fn tag_vec3(tag: Option<&Tag>) -> Option<[f64; 3]> {
         Tag::List(l) if l.len() == 3 => {
             let mut pos = [0.0; 3];
             for (slot, value) in pos.iter_mut().zip(l) {
-                *slot = tag_f64(value)?;
+                *slot = horizon_client::data_cmd::numeric(value)?;
             }
             Some(pos)
         }
@@ -109,12 +97,7 @@ fn tag_block_pos(tag: Option<&Tag>) -> Option<[i32; 3]> {
 /// check would instead default an out-of-i64-range count.
 pub(in crate::game) fn item_particle_stack(tag: &Tag) -> Option<ItemStack> {
     match tag {
-        Tag::String(_) => {
-            let Tag::Compound(map) = Tag::compound([("id", tag.clone())]) else {
-                return None;
-            };
-            ItemStack::from_nbt(&map)
-        }
+        Tag::String(_) => ItemStack::from_nbt(&Compound::from([("id".into(), tag.clone())])),
         Tag::Compound(map) => {
             let mut stack = ItemStack::from_nbt(map)?;
             if let Some(count) = map

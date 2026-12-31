@@ -532,13 +532,47 @@ fn slot_name(options: &RealmWorldOptions, slot: i32) -> String {
     crate::lang::tr("mco.configure.world.slot", &[&slot])
 }
 
+struct WorldSlotBox {
+    slot: i32,
+    active: bool,
+    x: f32,
+    y: f32,
+    size: f32,
+}
+
+/// The Worlds tab lays out four bottom-aligned squares, 16 pixels apart.
+fn slot_boxes(w: f32, h: f32, world_type: &str, active_slot: i32) -> [WorldSlotBox; 4] {
+    let active_slot = if world_type == "MINIGAME" {
+        4
+    } else {
+        active_slot
+    };
+    let mut x = ((w - 278.0) / 2.0).floor();
+    let top = 24.0 + ((h - 57.0 - 176.0) / 6.0).trunc();
+    std::array::from_fn(|i| {
+        let slot = i as i32 + 1;
+        let active = slot == active_slot;
+        let size = if active { 80.0 } else { 50.0 };
+        let y = if active { top } else { top + 30.0 };
+        let bounds = WorldSlotBox {
+            slot,
+            active,
+            x,
+            y,
+            size,
+        };
+        x += size + 16.0;
+        bounds
+    })
+}
+
 /// `InviteCodeExpiration.closestTo`: the choice nearest the time left on the code.
 fn closest_expiration(expiration_millis: i64) -> usize {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
-    let left = (expiration_millis - now).max(0) / 1000;
+    let left = expiration_millis.saturating_sub(now).max(0) / 1000;
     let mut best = EXPIRATIONS.len() - 1;
     let mut best_delta = i64::MAX;
     for (i, (_, seconds)) in EXPIRATIONS.iter().enumerate() {

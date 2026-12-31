@@ -2,18 +2,10 @@
 //! sky stages read kept resources by `[material]`'s rules, this frame's version of a texture a
 //! `[[before_world]]` pass wrote, any texture's `_previous` and a buffer, declared in their
 //! modules as a pass's are; they write none.
+use super::kept_reads_fixture::{ALL, KEPT, WORLD, WRITE, pack, parse, refused};
 use horizon_shader_api::stages::{KEPT_BINDING, KeptAccess, kept_bindings};
-use horizon_shader_api::{MANIFEST, Manifest, Pack, StageKind, check, compose};
+use horizon_shader_api::{StageKind, check, compose};
 
-const HEAD: &str = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n";
-/// A fixed texture and a buffer, both written by a `[[before_world]]` pass.
-const KEPT: &str = "[[resource]]\nname = \"tex\"\nformat = \"r32float\"\nsize = [4, 4]\nkeep = \"view\"\n\
-                    [[resource]]\nname = \"buf\"\nbuffer = 64\nelement = \"u32\"\nkeep = \"view\"\n";
-const WORLD: &str = "[[before_world]]\nfile = \"w.wgsl\"\ndispatch = [4, 4, 1]\nworkgroup = [4, 4, 1]\n\
-                     writes = [\"tex\", \"buf\"]\n";
-const WRITE: &str = "fn compute(input: ComputeInput) {\n    if input.in_bounds {\n        \
-                     textureStore(tex, vec2<i32>(input.cell.xy), vec4<f32>(1.0));\n        \
-                     buf[input.cell.x] = 1u;\n    }\n}\n";
 /// What each stage's function reads: this frame's texture, last frame's and the buffer.
 const SUM: &str = "fn kept_sum() -> f32 {\n    \
                    return textureLoad(tex, vec2<i32>(0), 0).x\n        \
@@ -21,7 +13,6 @@ const SUM: &str = "fn kept_sum() -> f32 {\n    \
 const ENTITY: &str =
     "fn entity(input: EntityInput) -> Surface { return Surface(input.albedo * kept_sum()); }\n";
 const SKY: &str = "fn sky(input: SkyInput) -> vec4<f32> { return input.color * kept_sum(); }\n";
-const ALL: &str = "reads = [\"tex\", \"tex_previous\", \"buf\"]\n";
 
 /// The two stages, as `[name]`, their file and its source.
 const STAGES: [(&str, &str, &str); 2] = [("entity", "e.wgsl", ENTITY), ("sky", "s.wgsl", SKY)];
@@ -31,24 +22,6 @@ fn stage(name: &str, reads: &str) -> String {
         "{KEPT}{WORLD}[{name}]\nfile = \"{}.wgsl\"\n{reads}",
         &name[..1]
     )
-}
-
-fn parse(extra: &str) -> Result<Manifest, String> {
-    Manifest::parse(&format!("{HEAD}{extra}"))
-}
-
-fn refused(extra: &str, needle: &str) {
-    let e = parse(extra).expect_err(extra);
-    assert!(e.contains(needle), "{needle:?} not in {e:?}");
-}
-
-fn pack(manifest: &str, files: &[(&str, &str)]) -> Pack {
-    let mut all: std::collections::BTreeMap<String, Vec<u8>> = files
-        .iter()
-        .map(|(n, t)| ((*n).to_owned(), t.as_bytes().to_vec()))
-        .collect();
-    all.insert(MANIFEST.into(), format!("{HEAD}{manifest}").into_bytes());
-    Pack::from_files(all).unwrap()
 }
 
 fn kind(name: &str) -> StageKind {

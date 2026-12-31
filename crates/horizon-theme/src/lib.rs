@@ -795,19 +795,19 @@ mod tests {
                     let ratio = contrast(fg, bg);
                     assert!(ratio >= 4.5, "{theme} {tn} on {bn}: {ratio:.2}");
                 }
-                // The texture's lightest shade under the page's text.
-                let lifted = TILE_SHADES.iter().max().copied().unwrap_or(0) as i32;
-                let shade = [16, 8, 0].iter().fold(0, |out, s| {
-                    let c = (((p.page >> s) & 255) as i32 + lifted).clamp(0, 255) as u32;
-                    out | c << s
-                });
-                for (tn, fg) in texts {
-                    let ratio = contrast(fg, shade);
-                    assert!(
-                        ratio >= 4.5,
-                        "{theme} {tn} on the stone texture: {ratio:.2}"
-                    );
-                }
+            }
+            // The texture's lightest shade under the page's text.
+            let lifted = TILE_SHADES.iter().max().copied().unwrap_or(0) as i32;
+            let shade = [16, 8, 0].iter().fold(0, |out, s| {
+                let c = (((p.page >> s) & 255) as i32 + lifted).clamp(0, 255) as u32;
+                out | c << s
+            });
+            for (tn, fg) in texts {
+                let ratio = contrast(fg, shade);
+                assert!(
+                    ratio >= 4.5,
+                    "{theme} {tn} on the stone texture: {ratio:.2}"
+                );
             }
             let label = contrast(p.on_face, p.face);
             assert!(label >= 4.5, "{theme} the main action's label: {label:.2}");

@@ -8,10 +8,7 @@ impl Painting {
     }
     /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
     pub fn dims(&self) -> [f32; 3] {
-        let vanilla = self.vanilla_dims();
-        self.size_answer
-            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
-            .unwrap_or(vanilla)
+        crate::pose::SizeAnswer::standing_or_vanilla(self.size_answer, self.vanilla_dims())
     }
     pub fn eye_height(&self) -> f64 {
         f64::from(self.dims()[2])
@@ -79,10 +76,7 @@ impl Cushion {
     }
     /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
     pub fn dims(&self) -> [f32; 3] {
-        let vanilla = self.vanilla_dims();
-        self.size_answer
-            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
-            .unwrap_or(vanilla)
+        crate::pose::SizeAnswer::standing_or_vanilla(self.size_answer, self.vanilla_dims())
     }
     pub fn eye_height(&self) -> f64 {
         f64::from(self.dims()[2])
@@ -133,10 +127,7 @@ impl ItemFrame {
     }
     /// Effective `[width, height, eye_height]`, applying a holding `entity_size` answer.
     pub fn dims(&self) -> [f32; 3] {
-        let vanilla = self.vanilla_dims();
-        self.size_answer
-            .and_then(|answer| answer.holds(mod_api::Pose::Standing, vanilla))
-            .unwrap_or(vanilla)
+        crate::pose::SizeAnswer::standing_or_vanilla(self.size_answer, self.vanilla_dims())
     }
     pub fn eye_height(&self) -> f64 {
         f64::from(self.dims()[2])

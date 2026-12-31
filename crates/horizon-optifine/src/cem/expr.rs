@@ -813,9 +813,19 @@ mod tests {
     }
 
     #[test]
-    fn unseeded_random_differs_between_threads() {
-        let draw = || std::thread::spawn(|| value("random()")).join().unwrap();
-        assert_ne!(draw(), draw());
+    fn unseeded_random_advances_independently_on_each_thread() {
+        RANDOM.with(|s| s.set(12345));
+        let expected = [(); 4].map(|()| value("random()"));
+        assert_ne!(expected[0], expected[1]);
+
+        RANDOM.with(|s| s.set(12345));
+        assert_eq!(value("random()"), expected[0]);
+        let worker = std::thread::spawn(|| {
+            RANDOM.with(|s| s.set(12345));
+            [(); 4].map(|()| value("random()"))
+        });
+        assert_eq!(worker.join().unwrap(), expected);
+        assert_eq!(value("random()"), expected[1]);
     }
 
     #[test]

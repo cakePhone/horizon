@@ -5,31 +5,7 @@ use horizon_protocol::{
     entity_data::{Value, serializer},
     packets::play::{self, Clientbound as C},
 };
-use mod_api::{EntityRef, EntityViewData, EntityViewError as Error, PlayerRef, Pose};
-
-/// `Pose.id()` as `EntityDataSerializers.POSE` writes it (the `Pose` enum's order).
-fn pose_id(pose: Pose) -> i32 {
-    match pose {
-        Pose::Standing => 0,
-        Pose::FallFlying => 1,
-        Pose::Sleeping => 2,
-        Pose::Swimming => 3,
-        Pose::SpinAttack => 4,
-        Pose::Crouching => 5,
-        Pose::LongJumping => 6,
-        Pose::Dying => 7,
-        Pose::Croaking => 8,
-        Pose::UsingTongue => 9,
-        Pose::Sitting => 10,
-        Pose::Roaring => 11,
-        Pose::Sniffing => 12,
-        Pose::Emerging => 13,
-        Pose::Digging => 14,
-        Pose::Sliding => 15,
-        Pose::Shooting => 16,
-        Pose::Inhaling => 17,
-    }
-}
+use mod_api::{EntityRef, EntityViewData, EntityViewError as Error, PlayerRef};
 
 /// Whether the packet writer carries `tag` and the client reads it back under vanilla's limits:
 /// a string over 65,535 modified UTF-8 bytes or a tag past the network limits is not written (an
@@ -75,7 +51,7 @@ impl Game<'_> {
             values.push((3, serializer::BOOLEAN, Value::Bool(visible)));
         }
         if let Some(pose) = data.pose {
-            values.push((6, serializer::POSE, Value::Id(pose_id(pose))));
+            values.push((6, serializer::POSE, Value::Id(pose.id())));
         }
         if values.is_empty() {
             return Err(Error::Empty);
@@ -125,7 +101,7 @@ mod tests {
     use super::super::native_guest_turn_tests::with_guests;
     use super::*;
     use horizon_client::lan::{Out, PlayerSender};
-    use mod_api::Text;
+    use mod_api::{Pose, Text};
     use std::sync::{Arc, atomic::AtomicUsize, mpsc::Receiver};
 
     /// Everything sent to the guest since the last call.
@@ -152,7 +128,7 @@ mod tests {
             (Pose::Sitting, 10),
             (Pose::Inhaling, 17),
         ] {
-            assert_eq!(pose_id(pose), id);
+            assert_eq!(pose.id(), id);
         }
     }
 

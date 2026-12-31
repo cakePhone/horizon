@@ -1345,20 +1345,15 @@ impl Screen {
                         detail: Some(Ok(detail)),
                         ..
                     } => {
-                        // The same 80/50 geometry the draw uses.
-                        let x0 = ((w - 278.0) / 2.0).floor();
-                        let y0 = 24.0 + ((h - 57.0 - 176.0) / 6.0).trunc();
-                        let big = if detail.world_type == "MINIGAME" {
-                            4
-                        } else {
-                            detail.active_slot
-                        };
-                        let mut bx = x0;
                         let mut hit = None;
-                        for slot in 1..=4 {
-                            let active = slot == big;
-                            let size = if active { 80.0 } else { 50.0 };
-                            let by = if active { y0 } else { y0 + 30.0 };
+                        for WorldSlotBox {
+                            slot,
+                            active,
+                            x: bx,
+                            y: by,
+                            size,
+                        } in slot_boxes(w, h, &detail.world_type, detail.active_slot)
+                        {
                             // `RealmsWorldSlotButton.State`: slot 4 is the minigame, empty
                             // while the Realm has none; the other slots read their options.
                             let (empty, minigame) = if slot == 4 {
@@ -1379,7 +1374,6 @@ impl Screen {
                             {
                                 hit = Some((server.clone(), slot, minigame, empty));
                             }
-                            bx += size + 16.0;
                         }
                         hit
                     }

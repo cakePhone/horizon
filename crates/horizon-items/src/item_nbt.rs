@@ -263,23 +263,7 @@ fn decode_persistent_item<'a>(
         }
         Some(_) => return None,
     };
-    let canonical = match (saved, prototype(&id)) {
-        (Some(Tag::Compound(patch)), Some(prototype)) => {
-            let mut patch = patch.clone();
-            crate::item_data::prototype_patch_for_item(&id, &mut patch, prototype)
-                .then_some(Tag::Compound(patch))
-        }
-        _ => None,
-    };
-    let (damage, extra) =
-        crate::item_data::decode_stack_components(&id, canonical.as_ref().or(saved), disk);
-    Some(crate::items::ItemStack {
-        item: Arc::from(id.as_str()),
-        count,
-        damage,
-        extra,
-        stack_id: decode_stack_id(tag, disk),
-    })
+    Some(decoded_stack(tag, &id, count, saved, prototype(&id), disk))
 }
 
 /// A saved stack's item id, read as an `Identifier`; a removed mod's item with a vanilla one to
@@ -304,24 +288,35 @@ pub(crate) fn decode_item<'a>(
         .filter(|count| (1..=99).contains(count))
         .unwrap_or(1) as u32;
     let saved = tag.get("components");
-    let canonical = match (saved, prototype(&id)) {
+    Some(decoded_stack(tag, &id, count, saved, prototype(&id), disk))
+}
+fn decoded_stack(
+    tag: &Tag,
+    id: &str,
+    count: u32,
+    saved: Option<&Tag>,
+    prototype: Option<&horizon_core::nbt::Compound>,
+    disk: bool,
+) -> crate::items::ItemStack {
+    let canonical = match (saved, prototype) {
         (Some(Tag::Compound(patch)), Some(prototype)) => {
             let mut patch = patch.clone();
-            crate::item_data::prototype_patch_for_item(&id, &mut patch, prototype)
+            crate::item_data::prototype_patch_for_item(id, &mut patch, prototype)
                 .then_some(Tag::Compound(patch))
         }
         _ => None,
     };
     let (damage, extra) =
-        crate::item_data::decode_stack_components(&id, canonical.as_ref().or(saved), disk);
-    Some(crate::items::ItemStack {
-        item: Arc::from(id.as_str()),
+        crate::item_data::decode_stack_components(id, canonical.as_ref().or(saved), disk);
+    crate::items::ItemStack {
+        item: Arc::from(id),
         count,
         damage,
         extra,
         stack_id: decode_stack_id(tag, disk),
-    })
+    }
 }
+
 pub fn encode_items(slots: &[Option<crate::items::ItemStack>]) -> Tag {
     Tag::List(
         slots

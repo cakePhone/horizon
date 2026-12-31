@@ -24,9 +24,7 @@ const DIFFERENT_MOD: &str = "horizon.multiplayer.build_mismatch.different_mod_ve
 const MAX_BUILD: usize = 128;
 
 /// The build this binary is, as the crash report and the title screen name it.
-pub fn this_build() -> String {
-    crate::crash::version()
-}
+pub use crate::crash::version as this_build;
 
 pub fn encode(build: &str) -> Vec<u8> {
     let mut w = horizon_protocol::buf::Writer::new();

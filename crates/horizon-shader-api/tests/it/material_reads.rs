@@ -2,46 +2,19 @@
 //! version of a texture a `[[before_world]]` pass wrote, any texture's `_previous` and a buffer,
 //! declared in its module as a pass's are; it writes none, and what also draws the shadow reads
 //! none.
+use super::kept_reads_fixture::{ALL, KEPT, WORLD, WRITE, pack, parse, refused};
 use horizon_shader_api::stages::{KEPT_BINDING, KeptAccess, kept_bindings};
-use horizon_shader_api::{MANIFEST, Manifest, Pack, StageKind, check, compose, compose_scene};
+use horizon_shader_api::{StageKind, check, compose, compose_scene};
 
-const HEAD: &str = "schema = 1\nid = \"p\"\nname = \"P\"\nversion = \"1\"\napi = \"0.2\"\n";
-/// A fixed texture and a buffer, both written by a `[[before_world]]` pass.
-const KEPT: &str = "[[resource]]\nname = \"tex\"\nformat = \"r32float\"\nsize = [4, 4]\nkeep = \"view\"\n\
-                    [[resource]]\nname = \"buf\"\nbuffer = 64\nelement = \"u32\"\nkeep = \"view\"\n";
-const WORLD: &str = "[[before_world]]\nfile = \"w.wgsl\"\ndispatch = [4, 4, 1]\nworkgroup = [4, 4, 1]\n\
-                     writes = [\"tex\", \"buf\"]\n";
-const WRITE: &str = "fn compute(input: ComputeInput) {\n    if input.in_bounds {\n        \
-                     textureStore(tex, vec2<i32>(input.cell.xy), vec4<f32>(1.0));\n        \
-                     buf[input.cell.x] = 1u;\n    }\n}\n";
 const READ: &str = "fn material(input: MaterialInput) -> Surface {\n    \
                     let now = textureLoad(tex, vec2<i32>(0), 0).x;\n    \
                     let then = textureLoad(tex_previous, vec2<i32>(0), 0).x;\n    \
                     return Surface(input.albedo * (now + then + f32(buf[0])));\n}\n";
 const PLAIN: &str =
     "fn material(input: MaterialInput) -> Surface { return Surface(input.albedo); }\n";
-const ALL: &str = "reads = [\"tex\", \"tex_previous\", \"buf\"]\n";
 
 fn material(reads: &str) -> String {
     format!("{KEPT}{WORLD}[material]\nfile = \"m.wgsl\"\n{reads}")
-}
-
-fn parse(extra: &str) -> Result<Manifest, String> {
-    Manifest::parse(&format!("{HEAD}{extra}"))
-}
-
-fn refused(extra: &str, needle: &str) {
-    let e = parse(extra).expect_err(extra);
-    assert!(e.contains(needle), "{needle:?} not in {e:?}");
-}
-
-fn pack(manifest: &str, files: &[(&str, &str)]) -> Pack {
-    let mut all: std::collections::BTreeMap<String, Vec<u8>> = files
-        .iter()
-        .map(|(n, t)| ((*n).to_owned(), t.as_bytes().to_vec()))
-        .collect();
-    all.insert(MANIFEST.into(), format!("{HEAD}{manifest}").into_bytes());
-    Pack::from_files(all).unwrap()
 }
 
 fn problems(manifest: &str, files: &[(&str, &str)]) -> Vec<String> {
