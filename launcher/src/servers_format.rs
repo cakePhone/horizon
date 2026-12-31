@@ -18,7 +18,7 @@ pub(super) fn backup_label(b: &Backup) -> (String, String) {
         (Some(when), Some(kind)) if stamped(when) && !kind.is_empty() => (when, kind),
         _ => return (stem.to_string(), String::new()),
     };
-    let (date, time) = when.split_once('_').unwrap_or((when, ""));
+    let (date, time) = (&when[..10], &when[11..]);
     let label = format!("{date} {} UTC", time.replace('-', ":"));
     let kind = match kind {
         "auto" => "Automatic".to_string(),

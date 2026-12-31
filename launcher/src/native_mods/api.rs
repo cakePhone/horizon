@@ -333,7 +333,7 @@ pub(super) fn stage(
         let bundle = project.bundle;
         let relative = format!("native-api/{}", bundle.manifest.id);
         let dest = stage.join(&relative);
-        super::copy_bundle(bundle, &dest)?;
+        super::package::copy(bundle, &dest)?;
 
         let path = dest.join("Cargo.toml");
         let mut manifest = project.cargo.clone();

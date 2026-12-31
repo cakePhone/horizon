@@ -97,9 +97,9 @@ use runner::{diagnostic, holding_cargo_home, run_checked_inner};
 pub(crate) use source_fetch::unpack_archive;
 pub use source_fetch::Operation;
 use source_fetch::{
-    apply, cargo, committed, copy_bundle, listed, lists, made_under, pinned_object,
-    prepare_mixins_source, read_lock, source, source_pin, source_until, stage_mixins, sync, tool,
-    unpack_object_until, PIN,
+    apply, cargo, committed, listed, lists, made_under, pinned_object, prepare_mixins_source,
+    read_lock, source, source_pin, source_until, stage_mixins, sync, tool, unpack_object_until,
+    PIN,
 };
 #[cfg(test)]
 use source_fetch::{unpack_archive_until, unpack_source};

@@ -1,6 +1,10 @@
 //! Real CLI regressions use separate launcher/game/config roots and never touch player data.
 use std::{fs, path::PathBuf, process::Command};
 
+#[path = "support/isolated_launcher.rs"]
+mod isolated_launcher;
+use isolated_launcher::isolated;
+
 struct Home(tempfile::TempDir);
 impl Home {
     fn new() -> Self {
@@ -14,25 +18,10 @@ impl Home {
     }
     fn run(&self, args: &[&str]) -> std::process::Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-launcher"));
-        command.args(args);
-        command
-            .current_dir(self.0.path())
-            .env("HORIZON_HOME", self.0.path().join("game"))
-            .env("HORIZON_LAUNCHER_HOME", self.0.path().join("launcher"))
-            .env(
-                "HORIZON_LAUNCHER_LOCATION_FILE",
-                self.0.path().join("location.json"),
-            )
-            .env("XDG_DATA_HOME", self.0.path().join("data"))
-            .env("XDG_CONFIG_HOME", self.0.path().join("config"))
-            .env("HORIZON_LAUNCHER_TRASH", self.0.path().join("trash"))
-            .env(
-                "HORIZON_LAUNCHER_CLIPBOARD",
-                self.0.path().join("clipboard"),
-            )
-            .env("HORIZON_LAUNCHER_DESKTOP", self.0.path().join("desktop"))
-            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-            .env("HORIZON_NO_AUDIO", "1");
+        let root = self.0.path();
+        isolated(&mut command, root)
+            .args(args)
+            .env("HORIZON_LAUNCHER_LOCATION_FILE", root.join("location.json"));
         #[cfg(target_os = "linux")]
         unsafe {
             use std::os::unix::process::CommandExt;

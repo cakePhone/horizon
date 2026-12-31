@@ -2,30 +2,27 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/isolated_launcher.rs"]
+mod isolated_launcher;
+use isolated_launcher::isolated;
+
 fn logs(root: &Path, args: &[&str]) -> (bool, String, String) {
     run(root, "logs", args)
 }
 
 fn run(root: &Path, command: &str, args: &[&str]) -> (bool, String, String) {
     // Every folder in scratch: startup migrates the launcher's settings before `logs` runs.
-    let out = Command::new(env!("CARGO_BIN_EXE_horizon-launcher"))
-        .arg(command)
-        .current_dir(root)
-        .args(args)
-        .env("USER", "synthetic-runner")
-        .env("USERNAME", "synthetic-runner")
-        .env("LOGNAME", "synthetic-runner")
-        .env("HORIZON_HOME", root.join("game"))
-        .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("HORIZON_LAUNCHER_TRASH", root.join("trash"))
-        .env("HORIZON_LAUNCHER_CLIPBOARD", root.join("clipboard"))
-        .env("HORIZON_LAUNCHER_DESKTOP", root.join("desktop"))
-        .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("HORIZON_NO_AUDIO", "1")
-        .output()
-        .unwrap();
+    let out = isolated(
+        &mut Command::new(env!("CARGO_BIN_EXE_horizon-launcher")),
+        root,
+    )
+    .arg(command)
+    .args(args)
+    .env("USER", "synthetic-runner")
+    .env("USERNAME", "synthetic-runner")
+    .env("LOGNAME", "synthetic-runner")
+    .output()
+    .unwrap();
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),

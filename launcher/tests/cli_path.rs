@@ -4,8 +4,13 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/isolated_launcher.rs"]
+mod isolated_launcher;
+use isolated_launcher::isolated;
+
 fn cli_path(home: &Path, shell: &str, config: Option<&Path>, args: &[&str]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-launcher"));
+    let command = isolated(&mut command, home);
     if let Some(config) = config {
         command.env("XDG_CONFIG_HOME", config);
     } else {
@@ -16,16 +21,7 @@ fn cli_path(home: &Path, shell: &str, config: Option<&Path>, args: &[&str]) -> S
         .args(args)
         .env("HOME", home)
         .env("SHELL", shell)
-        .env("HORIZON_LAUNCHER_HOME", home.join("launcher"))
-        .env("HORIZON_HOME", home.join("game"))
-        .env("XDG_DATA_HOME", home.join("data"))
         .env("PATH", "/usr/bin:/bin")
-        .current_dir(home)
-        .env("HORIZON_LAUNCHER_TRASH", home.join("trash"))
-        .env("HORIZON_LAUNCHER_CLIPBOARD", home.join("clipboard"))
-        .env("HORIZON_LAUNCHER_DESKTOP", home.join("desktop"))
-        .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("HORIZON_NO_AUDIO", "1")
         .output()
         .unwrap();
     assert!(

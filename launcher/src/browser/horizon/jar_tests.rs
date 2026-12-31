@@ -70,36 +70,39 @@ fn registry_install_and_update_fetch_listed_jars_and_leave_old_entry_untouched_o
     let v1_ref = &p.versions[1];
     let v2_ref = &p.versions[0];
 
+    let install_v1 = || {
+        install_version_with_jars(
+            Install {
+                dependencies: DependencySource::Registry,
+                index: &index,
+                files: &Files::LOCAL,
+                project: p,
+                version: v1_ref,
+            },
+            &home,
+            |_| Ok(Some(true)),
+            &|_, _| {},
+            |cache_home, reqs| {
+                crate::jars::prepare_with(
+                    cache_home,
+                    reqs,
+                    &BTreeSet::new(),
+                    crate::jars::Permission::Allow,
+                    |missing| {
+                        Ok(missing
+                            .iter()
+                            .map(|j| (j.sha512().to_owned(), "fake://jar".into()))
+                            .collect())
+                    },
+                    |_, _, _, dest| fs::write(dest, &jar_v1_bytes).map_err(|e| e.to_string()),
+                )
+            },
+            false,
+        )
+    };
+
     // 1. Fresh install fetches listed jar before saving the entry.
-    let entry = install_version_with_jars(
-        Install {
-            dependencies: DependencySource::Registry,
-            index: &index,
-            files: &Files::LOCAL,
-            project: p,
-            version: v1_ref,
-        },
-        &home,
-        |_| Ok(Some(true)),
-        &|_, _| {},
-        |cache_home, reqs| {
-            crate::jars::prepare_with(
-                cache_home,
-                reqs,
-                &BTreeSet::new(),
-                crate::jars::Permission::Allow,
-                |missing| {
-                    Ok(missing
-                        .iter()
-                        .map(|j| (j.sha512().to_owned(), "fake://jar".into()))
-                        .collect())
-                },
-                |_, _, _, dest| fs::write(dest, &jar_v1_bytes).map_err(|e| e.to_string()),
-            )
-        },
-        false,
-    )
-    .unwrap();
+    let entry = install_v1().unwrap();
     assert_eq!(entry.version, "0.1.0");
     let jar_v1_path = jar_v1.cache_path(&home.join("jars"));
     assert_eq!(fs::read(&jar_v1_path).unwrap(), jar_v1_bytes);
@@ -134,35 +137,7 @@ fn registry_install_and_update_fetch_listed_jars_and_leave_old_entry_untouched_o
     assert!(err.contains("orig_one"), "{err}");
     assert!(err.contains(&jar_v1_path.display().to_string()), "{err}");
 
-    install_version_with_jars(
-        Install {
-            dependencies: DependencySource::Registry,
-            index: &index,
-            files: &Files::LOCAL,
-            project: p,
-            version: v1_ref,
-        },
-        &home,
-        |_| Ok(Some(true)),
-        &|_, _| {},
-        |cache_home, reqs| {
-            crate::jars::prepare_with(
-                cache_home,
-                reqs,
-                &BTreeSet::new(),
-                crate::jars::Permission::Allow,
-                |missing| {
-                    Ok(missing
-                        .iter()
-                        .map(|j| (j.sha512().to_owned(), "fake://jar".into()))
-                        .collect())
-                },
-                |_, _, _, dest| fs::write(dest, &jar_v1_bytes).map_err(|e| e.to_string()),
-            )
-        },
-        false,
-    )
-    .unwrap();
+    install_v1().unwrap();
     assert!(jar_v1_path.is_file());
 
     // 3. Failed jar fetch during update aborts with jar + cache path and leaves v1 untouched.

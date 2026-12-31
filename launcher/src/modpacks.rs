@@ -498,29 +498,6 @@ pub fn carried(work: &Path) -> Vec<PathBuf> {
     mods
 }
 
-/// The work folder for importing `name`: `ports/<slug>/`, except that an
-/// import laid down before slugs avoided Windows device names keeps its
-/// folder (`ports/con`) when its recorded pack name matches — or recorded
-/// only a fallback (`modlist` or empty, the names `import` replaces with the
-/// file stem) — re-importing it retains its jars and ports instead of
-/// starting a second profile at `ports/con-1`. Fresh imports always take
-/// the safe slug.
-fn work_dir_in(ports: &Path, name: &str) -> PathBuf {
-    let slug = slug(name);
-    if let Some(legacy) = slug.strip_suffix("-1") {
-        if crate::servers::device_slug(legacy) {
-            let dir = ports.join(legacy);
-            let existing: Option<Pack> = pipeline::read_json(&dir.join("pack.json")).ok();
-            if existing.is_some_and(|pack| {
-                pack.name == name || pack.name.is_empty() || pack.name == "modlist"
-            }) {
-                return dir;
-            }
-        }
-    }
-    ports.join(slug)
-}
-
 /// Imports the pack at `path` into `ports/<slug>/` and writes its coverage report from
 /// metadata (Modrinth answers by file hash; nothing is downloaded yet). Importing the same pack
 /// again keeps the jars and ports it already has.
@@ -568,7 +545,7 @@ fn free_work_dir(ports: &Path, name: &str, pack: &Pack) -> PathBuf {
     (1..)
         .map(|n| {
             if n == 1 {
-                work_dir_in(ports, name)
+                ports.join(&base)
             } else {
                 ports.join(format!("{base}-{n}"))
             }
@@ -1048,39 +1025,34 @@ pub(crate) mod tests {
     #[test]
     fn a_legacy_device_named_import_keeps_its_folder() {
         let ports = tempfile::tempdir().unwrap();
-        // A fresh import of a device-named pack takes the safe slug.
-        assert_eq!(work_dir_in(ports.path(), "CON"), ports.path().join("con-1"));
-        // On Windows the legacy folder cannot even be created (that is the
-        // point of the safe slug): legacy device-named imports only exist
-        // off Windows.
+        let original = Pack {
+            name: "CON".into(),
+            ..Pack::default()
+        };
+        let safe = ports.path().join("con-1");
+        assert_eq!(free_work_dir(ports.path(), "CON", &original), safe);
+        // Windows cannot create the legacy folder.
         #[cfg(not(windows))]
         {
-            // An import laid down under the plain device slug resolves to it
-            // when its recorded name matches, so re-importing retains its
-            // content.
             let legacy = ports.path().join("con");
-            fs::create_dir_all(&legacy).unwrap();
-            let write_pack = |name: &str| {
-                pipeline::write_json(
-                    &legacy.join("pack.json"),
-                    &Pack {
-                        name: name.into(),
-                        ..Pack::default()
-                    },
-                )
-                .unwrap();
+            fs::create_dir(&legacy).unwrap();
+            let different = Pack {
+                files: vec![horizon_port_pack::import::PackFile {
+                    path: "mods/new.jar".into(),
+                    ..Default::default()
+                }],
+                ..Pack::default()
             };
-            write_pack("CON");
-            assert_eq!(work_dir_in(ports.path(), "CON"), legacy);
-            // A different pack whose slug is also con-1 does not take it over.
-            assert_eq!(
-                work_dir_in(ports.path(), "Con 1"),
-                ports.path().join("con-1")
-            );
-            // A fallback-recorded name (`modlist`, replaced by the file stem
-            // at import) still resolves to the legacy folder for its stem.
-            write_pack("modlist");
-            assert_eq!(work_dir_in(ports.path(), "CON"), legacy);
+            for recorded_name in ["CON", "modlist", ""] {
+                let recorded = Pack {
+                    name: recorded_name.into(),
+                    ..Pack::default()
+                };
+                pipeline::write_json(&legacy.join("pack.json"), &recorded).unwrap();
+                assert_eq!(free_work_dir(ports.path(), "CON", &original), legacy);
+                assert_eq!(free_work_dir(ports.path(), "CON", &different), safe);
+                assert_eq!(free_work_dir(ports.path(), "Con 1", &different), safe);
+            }
         }
     }
 

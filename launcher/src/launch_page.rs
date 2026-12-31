@@ -66,6 +66,51 @@ enum Toggle {
     Gpu,
 }
 
+impl LaunchPanel {
+    fn switch_values(&self, saved: &launch::Launch) -> [bool; 3] {
+        self.switches
+            .unwrap_or([saved.gamemode, saved.mangohud, saved.dedicated_gpu])
+    }
+
+    fn switch_rows(
+        &self,
+        saved: &launch::Launch,
+    ) -> impl Iterator<Item = (Toggle, bool, &'static str, &'static str)> {
+        let found = self.found;
+        let [gamemode, mangohud, gpu] = self.switch_values(saved);
+        let gpu_about = if found.nvidia {
+            "NVIDIA render offload: __NV_PRIME_RENDER_OFFLOAD and its Vulkan layer."
+        } else {
+            "Mesa's DRI_PRIME=1, so Vulkan picks the other card."
+        };
+        [
+            (
+                found.gamemode,
+                Toggle::GameMode,
+                gamemode,
+                "GameMode",
+                "Feral's gamemoderun: CPU and scheduler tuned while you play.",
+            ),
+            (
+                found.mangohud,
+                Toggle::MangoHud,
+                mangohud,
+                "MangoHud",
+                "The frame time, CPU and GPU overlay.",
+            ),
+            (
+                found.two_gpus,
+                Toggle::Gpu,
+                gpu,
+                "Dedicated graphics card",
+                gpu_about,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(shown, toggle, on, label, about)| shown.then_some((toggle, on, label, about)))
+    }
+}
+
 impl Launcher {
     pub(super) fn toggle_launch(&mut self) {
         if self.launch.take().is_some() {
@@ -155,10 +200,7 @@ impl Launcher {
         let Some(saved) = self.instances.list.iter().find(|i| i.id == panel.instance) else {
             return;
         };
-        let l = &saved.launch;
-        let mut switches = panel
-            .switches
-            .unwrap_or([l.gamemode, l.mangohud, l.dedicated_gpu]);
+        let mut switches = panel.switch_values(&saved.launch);
         let i = match toggle {
             Toggle::GameMode => 0,
             Toggle::MangoHud => 1,
@@ -548,39 +590,10 @@ impl Launcher {
     /// dedicated GPU with two cards.
     fn linux_switches(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = self.theme;
-        let found = self.launch.as_ref()?.found;
-        let now = self.selected_instance()?.launch.clone();
-        let gpu_about = match found.nvidia {
-            true => "NVIDIA render offload: __NV_PRIME_RENDER_OFFLOAD and its Vulkan layer.",
-            false => "Mesa's DRI_PRIME=1, so Vulkan picks the other card.",
-        };
+        let panel = self.launch.as_ref()?;
+        let saved = &self.selected_instance()?.launch;
         let mut list = div().flex().flex_col().gap(px(10.));
-        for (toggle, shown, on, label, about) in [
-            (
-                Toggle::GameMode,
-                found.gamemode,
-                now.gamemode,
-                "GameMode",
-                "Feral's gamemoderun: CPU and scheduler tuned while you play.",
-            ),
-            (
-                Toggle::MangoHud,
-                found.mangohud,
-                now.mangohud,
-                "MangoHud",
-                "The frame time, CPU and GPU overlay.",
-            ),
-            (
-                Toggle::Gpu,
-                found.two_gpus,
-                now.dedicated_gpu,
-                "Dedicated graphics card",
-                gpu_about,
-            ),
-        ] {
-            if !shown {
-                continue;
-            }
+        for (toggle, on, label, about) in panel.switch_rows(saved) {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("launch-switch-{label}")))
@@ -601,7 +614,7 @@ impl Launcher {
                     })),
             );
         }
-        found.any().then(|| {
+        panel.found.any().then(|| {
             div()
                 .flex()
                 .flex_col()
@@ -783,44 +796,11 @@ impl Launcher {
         body = body.child(div().flex().items_center().gap(px(12.)).children(result));
         // Linux only, and only what this computer has (`launch::Found`).
         if found.any() {
-            let mut now = selected.launch.clone();
-            if let Some([gamemode, mangohud, gpu]) = self.switches_typed(&selected.id) {
-                (now.gamemode, now.mangohud, now.dedicated_gpu) = (gamemode, mangohud, gpu);
-            }
-            let gpu_about = match found.nvidia {
-                true => "NVIDIA render offload: __NV_PRIME_RENDER_OFFLOAD and its Vulkan layer.",
-                false => "Mesa's DRI_PRIME=1, so Vulkan picks the other card.",
-            };
             let mut list =
                 div().flex().flex_col().gap(px(12.)).child(
                     ui::text(13.5, FontWeight::MEDIUM, ink::FULL).child(tr("On this computer")),
                 );
-            for (toggle, shown, on, label, about) in [
-                (
-                    Toggle::GameMode,
-                    found.gamemode,
-                    now.gamemode,
-                    "GameMode",
-                    "Feral's gamemoderun: CPU and scheduler tuned while you play.",
-                ),
-                (
-                    Toggle::MangoHud,
-                    found.mangohud,
-                    now.mangohud,
-                    "MangoHud",
-                    "The frame time, CPU and GPU overlay.",
-                ),
-                (
-                    Toggle::Gpu,
-                    found.two_gpus,
-                    now.dedicated_gpu,
-                    "Dedicated graphics card",
-                    gpu_about,
-                ),
-            ] {
-                if !shown {
-                    continue;
-                }
+            for (toggle, on, label, about) in self.launch.as_ref()?.switch_rows(&selected.launch) {
                 list = list.child(ui::setting_row(
                     tr(label),
                     Some(div().child(tr(about)).into_any_element()),
@@ -861,6 +841,27 @@ fn parse_commands(
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn switch_rows_show_the_open_draft_instead_of_the_saved_values() {
+        let saved = launch::Launch::default();
+        let panel = LaunchPanel {
+            instance: "test".into(),
+            saved: None,
+            found: launch::Found {
+                gamemode: true,
+                mangohud: true,
+                ..Default::default()
+            },
+            switches: Some([true, false, true]),
+        };
+        let shown: Vec<_> = panel
+            .switch_rows(&saved)
+            .map(|(_, on, label, _)| (label, on))
+            .collect();
+        assert_eq!(shown, [("GameMode", true), ("MangoHud", false)]);
+        assert!(!saved.gamemode);
+    }
 
     #[test]
     fn parsing_commands_is_an_unsaved_draft() {

@@ -187,58 +187,14 @@ fn route(mock: &mut Mock, method: &str, path: &str, auth: &str, body: &str) -> (
 
 /// A one-thread HTTP/1.1 server: one request per connection.
 fn serve(mock: Arc<Mutex<Mock>>) -> Endpoints {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_err() {
-                continue;
-            }
-            let mut parts = line.split_whitespace();
-            let (method, path) = (
-                parts.next().unwrap_or("").to_owned(),
-                parts.next().unwrap_or("").to_owned(),
-            );
-            let (mut length, mut auth) = (0, String::new());
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).unwrap();
-                let header = header.trim_end();
-                if header.is_empty() {
-                    break;
-                }
-                let (k, v) = header.split_once(':').unwrap();
-                match k.to_ascii_lowercase().as_str() {
-                    "content-length" => length = v.trim().parse().unwrap(),
-                    "authorization" => auth = v.trim().to_owned(),
-                    _ => {}
-                }
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            let body = String::from_utf8(body).unwrap();
-            let (status, text) = {
-                let mut m = mock.lock().unwrap();
-                // A bare `GET /` is a local tool probing every new port (T3 Code does, on the Mac
-                // mini), not the launcher: no endpoint here is the root.
-                if (method.as_str(), path.as_str()) != ("GET", "/") {
-                    m.log.push((method.clone(), path.clone(), body.clone()));
-                }
-                route(&mut m, &method, &path, &auth, &body)
-            };
-            // Status 0: close the connection without an answer.
-            if status == 0 {
-                continue;
-            }
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
-                text.len()
-            );
+    let base = crate::test_support::serve_http(move |method, path, auth, body| {
+        let mut m = mock.lock().unwrap();
+        // Ignore local port probes in the sign-in transcript.
+        if (method, path) != ("GET", "/") {
+            m.log.push((method.into(), path.into(), body.into()));
         }
+        let (status, text) = route(&mut m, method, path, auth, body);
+        (status != 0).then_some((status, text))
     });
     Endpoints {
         microsoft: format!("{base}/ms"),

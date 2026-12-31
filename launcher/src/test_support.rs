@@ -32,3 +32,53 @@ pub(crate) fn dimensions(bytes: &[u8]) -> (u32, u32) {
     let image = image::load_from_memory(bytes).unwrap();
     (image.width(), image.height())
 }
+
+/// A loopback HTTP/1.1 fixture. Returning no response closes the connection.
+pub(crate) fn serve_http(
+    mut reply: impl FnMut(&str, &str, &str, &str) -> Option<(u16, String)> + Send + 'static,
+) -> String {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            if !reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                continue;
+            }
+            let mut request = line.split_whitespace();
+            let method = request.next().unwrap_or("");
+            let path = request.next().unwrap_or("");
+            let (mut length, mut auth) = (0, String::new());
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                let header = header.trim_end();
+                if header.is_empty() {
+                    break;
+                }
+                let (name, value) = header.split_once(':').unwrap();
+                match name.to_ascii_lowercase().as_str() {
+                    "content-length" => length = value.trim().parse().unwrap(),
+                    "authorization" => auth = value.trim().to_owned(),
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let body = String::from_utf8(body).unwrap();
+            if let Some((status, text)) = reply(method, path, &auth, &body) {
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+            }
+        }
+    });
+    base
+}

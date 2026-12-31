@@ -4,20 +4,15 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/isolated_launcher.rs"]
+mod isolated_launcher;
+use isolated_launcher::isolated;
+
 fn desktop_entry(home: &Path, wrapper: Option<&str>, args: &[&str]) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-launcher"));
-    command
+    isolated(&mut command, home)
         .arg("desktop-entry")
         .args(args)
-        .env("HORIZON_LAUNCHER_HOME", home.join("launcher"))
-        .env("HORIZON_HOME", home.join("game"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("HORIZON_LAUNCHER_TRASH", home.join("trash"))
-        .env("HORIZON_LAUNCHER_CLIPBOARD", home.join("clipboard"))
-        .env("HORIZON_LAUNCHER_DESKTOP", home.join("desktop"))
-        .env("HORIZON_NO_AUDIO", "1")
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
         .env_remove("HORIZON_LAUNCHER_DESKTOP_EXEC");
     if let Some(wrapper) = wrapper {
         command.env("HORIZON_LAUNCHER_DESKTOP_EXEC", wrapper);
@@ -32,12 +27,12 @@ fn desktop_entry(home: &Path, wrapper: Option<&str>, args: &[&str]) {
 
 #[test]
 fn menu_registration_preserves_the_package_wrapper() {
-    let home = std::env::temp_dir().join(format!("horizon-desktop-wrapper-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path();
     let entry = home.join("data/applications/horizon-launcher.desktop");
 
     // Migrate a registration that pointed at the private executable.
-    desktop_entry(&home, None, &[]);
+    desktop_entry(home, None, &[]);
     let original = std::fs::read_to_string(&entry).unwrap();
     assert!(original.contains(&format!(
         "Exec=\"{}\"\n",
@@ -46,16 +41,15 @@ fn menu_registration_preserves_the_package_wrapper() {
 
     let wrapper = "/usr/bin/horizon-launcher";
     for _ in 0..2 {
-        desktop_entry(&home, Some(wrapper), &[]);
+        desktop_entry(home, Some(wrapper), &[]);
         let text = std::fs::read_to_string(&entry).unwrap();
         assert!(text.contains(&format!("Exec=\"{wrapper}\"\n")));
         assert!(text.contains(&format!("TryExec={wrapper}\n")));
-        desktop_entry(&home, Some(wrapper), &["--remove"]);
+        desktop_entry(home, Some(wrapper), &["--remove"]);
         assert!(!entry.exists());
     }
 
     // An unset or empty override keeps standalone installations working.
-    desktop_entry(&home, Some(""), &[]);
+    desktop_entry(home, Some(""), &[]);
     assert_eq!(std::fs::read_to_string(&entry).unwrap(), original);
-    std::fs::remove_dir_all(&home).unwrap();
 }

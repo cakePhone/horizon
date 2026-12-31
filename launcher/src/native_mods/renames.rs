@@ -421,7 +421,7 @@ pub(super) fn sources(projects: &[Project<'_>], api: &Path, to: &Path) -> Result
             if dir.exists() {
                 fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             }
-            super::copy_bundle(&bundle, &dir)?;
+            super::package::copy(&bundle, &dir)?;
             for (path, source) in files {
                 let inside = path.strip_prefix(&bundle.dir).map_err(|e| e.to_string())?;
                 let path = dir.join(inside);

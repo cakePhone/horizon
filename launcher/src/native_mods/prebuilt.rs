@@ -384,9 +384,9 @@ pub(super) struct Identity {
     rustc: String,
     target: String,
     side: String,
-    #[serde(default)]
-    #[allow(dead_code)]
-    link_args: Vec<String>,
+    /// Validate executable link flags in older SDK identities without using them for mods.
+    #[serde(default, rename = "link_args")]
+    _link_args: Vec<String>,
     #[serde(default)]
     pub(super) registry_lock: Option<String>,
     #[serde(default)]
@@ -1300,7 +1300,7 @@ pub(super) fn compile_mod<'a>(
     let krate = project.crate_name();
     // Compile an isolated copy of the mod crate.
     let staged = out.join("staged").join(id);
-    super::copy_bundle(project.bundle, &staged)?;
+    super::package::copy(project.bundle, &staged)?;
     let source = staged.join(
         project
             .cargo

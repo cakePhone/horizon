@@ -1,5 +1,5 @@
 //! Disposable Cargo workspace. Only restore old timestamps after the final graph is approved.
-use super::super::{api_route, copy_bundle, patch, registry_generate, Bundle};
+use super::super::{api_route, package, patch, registry_generate, Bundle};
 use super::*;
 
 pub(super) struct Staged<'a> {
@@ -125,7 +125,7 @@ impl Members<'_> {
         registry_generate::stage(bundle, &inert, false)?;
         let relative = format!("native-api/{id}");
         let dest = out.join(&relative);
-        copy_bundle(bundle, &dest)?;
+        package::copy(bundle, &dest)?;
         let mut todo = vec![PathBuf::new()];
         let mut seen = BTreeSet::new();
         while let Some(local) = todo.pop() {

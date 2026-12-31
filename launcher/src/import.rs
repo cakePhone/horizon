@@ -47,12 +47,6 @@ pub enum Dropped {
     Build,
 }
 
-/// Whether `file` holds a game build (`build_import::holds_game`). Asked only
-/// where the cheap checks have not matched: it reads the whole program.
-fn is_build(file: &Path) -> bool {
-    crate::build_import::holds_game(file)
-}
-
 fn open(file: &Path) -> Result<Archive<fs::File>, String> {
     let archive = fs::File::open(file).map_err(|e| format!("{}: {e}", name_of(file)))?;
     zip_intake::open(archive).map_err(|e| format!("{}: {e}", name_of(file)))
@@ -100,7 +94,7 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
         Some("zip") => {}
         // A build for Linux or macOS is named `horizon-client` with no
         // extension, so a file nothing else claims is read before giving up.
-        _ if is_build(file) => return Ok(Dropped::Build),
+        _ if crate::build_import::holds_game(file) => return Ok(Dropped::Build),
         // Native mods in the retired format (#17934), e.g. Zoom 2.0.0 downloaded by hand. Without
         // this, players read the generic list below as "the launcher can't take mods at all".
         // After the build check, which still takes a game build whatever its name.
@@ -145,7 +139,7 @@ pub fn what(file: &Path) -> Result<Dropped, String> {
     }
     // An Actions artifact is a zip holding the release archive: the last thing
     // a zip can be, once nothing a pack or an instance holds has matched.
-    if is_build(file) {
+    if crate::build_import::holds_game(file) {
         return Ok(Dropped::Build);
     }
     Err(format!(

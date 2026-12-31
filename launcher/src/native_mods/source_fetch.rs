@@ -383,11 +383,6 @@ pub(super) fn sync(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copy a bundle without its API package's Cargo build output.
-pub(super) fn copy_bundle(bundle: &Bundle, to: &Path) -> Result<(), String> {
-    package::copy(bundle, to)
-}
-
 /// Stage supporting modules for horizon-mixins, before applying mixins.
 pub(super) fn stage_mixins(mods: &[Bundle], to: &Path) -> Result<Vec<Bundle>, String> {
     if to.exists() {

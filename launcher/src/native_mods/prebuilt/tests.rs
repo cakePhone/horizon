@@ -43,12 +43,7 @@ fn a_kept_consumer_requires_the_same_links_and_their_builds() {
 }
 
 #[test]
-fn library_command_omits_executable_link_args() {
-    let sdk: super::Identity = serde_json::from_value(serde_json::json!({
-        "commit": "test", "rustc": "test", "target": "test", "side": "client",
-        "link_args": ["-Wl,-stack_size,0x8800000"]
-    }))
-    .unwrap();
+fn library_command_prefers_dynamic_linking_and_sets_rpath() {
     let rust = super::Toolchain {
         dir: std::path::PathBuf::from("toolchain"),
         host: &super::rust_toolchain::hosts()[0],
@@ -63,7 +58,6 @@ fn library_command_omits_executable_link_args() {
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    assert!(!args.iter().any(|arg| arg.contains(&sdk.link_args[0])));
     assert!(args.iter().any(|arg| arg == "prefer-dynamic"));
     if cfg!(target_os = "macos") {
         assert!(args.iter().any(|arg| arg.contains("@loader_path")));

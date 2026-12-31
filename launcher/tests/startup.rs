@@ -9,6 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "support/isolated_launcher.rs"]
+mod isolated_launcher;
+use isolated_launcher::isolated;
+
 fn fixture() -> PathBuf {
     let root = std::env::temp_dir().join(format!("horizon-startup-{}", std::process::id()));
     for folder in ["game/telemetry", "launcher", "data", "config", "probes"] {
@@ -28,22 +32,18 @@ fn fixture() -> PathBuf {
 fn launch(root: &Path) -> Child {
     let inherited_path = std::env::var_os("PATH").unwrap();
     let paths = std::iter::once(root.join("probes")).chain(std::env::split_paths(&inherited_path));
-    horizon_launcher::process::command(env!("CARGO_BIN_EXE_horizon-launcher"))
-        .current_dir(root)
-        .env("PATH", std::env::join_paths(paths).unwrap())
-        .env("HORIZON_HOME", root.join("game"))
-        .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
-        .env("XDG_DATA_HOME", root.join("data"))
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("HORIZON_NO_AUDIO", "1")
-        .env("HORIZON_TELEMETRY_URL", "off")
-        .env("HORIZON_STARTUP_PROBE_LOG", root.join("probes.log"))
-        .env("HORIZON_LAUNCHER_BENCH", root.join("timing.json"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap()
+    isolated(
+        &mut horizon_launcher::process::command(env!("CARGO_BIN_EXE_horizon-launcher")),
+        root,
+    )
+    .env("PATH", std::env::join_paths(paths).unwrap())
+    .env("HORIZON_TELEMETRY_URL", "off")
+    .env("HORIZON_STARTUP_PROBE_LOG", root.join("probes.log"))
+    .env("HORIZON_LAUNCHER_BENCH", root.join("timing.json"))
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap()
 }
 
 fn wait_for_exit(mut child: Child, root: &Path) -> Output {
@@ -138,18 +138,8 @@ fn cli_settings_work_with_one_mib_process_stack() {
     )
     .unwrap();
     let run = |args: &[&str]| {
-        horizon_launcher::process::command(&executable)
+        isolated(&mut horizon_launcher::process::command(&executable), root)
             .args(args)
-            .current_dir(root)
-            .env("HORIZON_HOME", root.join("game"))
-            .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
-            .env("XDG_DATA_HOME", root.join("data"))
-            .env("XDG_CONFIG_HOME", root.join("config"))
-            .env("HORIZON_LAUNCHER_TRASH", root.join("trash"))
-            .env("HORIZON_LAUNCHER_CLIPBOARD", root.join("clipboard"))
-            .env("HORIZON_LAUNCHER_DESKTOP", root.join("desktop"))
-            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-            .env("HORIZON_NO_AUDIO", "1")
             .env("HORIZON_NO_KEYCHAIN", "1")
             .env("HORIZON_TELEMETRY_URL", "off")
             .output()

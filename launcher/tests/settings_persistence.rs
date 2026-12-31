@@ -2,22 +2,19 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "support/isolated_launcher.rs"]
+mod isolated_launcher;
+use isolated_launcher::isolated;
+
 fn launcher(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_horizon-launcher"))
-        .arg("--json")
-        .args(args)
-        .env("HORIZON_LAUNCHER_HOME", home.join("launcher"))
-        .env("HORIZON_HOME", home.join("game"))
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("HORIZON_LAUNCHER_TRASH", home.join("trash"))
-        .env("HORIZON_LAUNCHER_CLIPBOARD", home.join("clipboard"))
-        .env("HORIZON_LAUNCHER_DESKTOP", home.join("desktop"))
-        .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
-        .env("HORIZON_NO_AUDIO", "1")
-        .current_dir(home)
-        .output()
-        .unwrap()
+    isolated(
+        &mut Command::new(env!("CARGO_BIN_EXE_horizon-launcher")),
+        home,
+    )
+    .arg("--json")
+    .args(args)
+    .output()
+    .unwrap()
 }
 
 #[test]
