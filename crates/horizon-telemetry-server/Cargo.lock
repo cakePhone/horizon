@@ -738,6 +738,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "flate2",
+ "horizon-platform",
  "horizon-telemetry",
  "http-body-util",
  "rusqlite",

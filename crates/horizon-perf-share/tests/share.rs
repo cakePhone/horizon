@@ -1,5 +1,5 @@
 use horizon_perf_share::share_saved;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 
 #[test]
@@ -21,24 +21,7 @@ fn sharing_retries_the_pin_without_reuploading_or_exposing_the_owner_token() {
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                 .unwrap();
-            let mut reader = BufReader::new(&mut socket);
-            let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
-            let mut headers = String::new();
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse::<usize>().unwrap();
-                }
-                headers.push_str(&line.to_ascii_lowercase());
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
+            let (request, headers, body) = read_request(&mut BufReader::new(&mut socket));
             let (status, reply) = if step == 0 {
                 assert_eq!(request, "POST /api/perf/captures HTTP/1.1\r\n");
                 assert_eq!(body, bytes);
@@ -92,6 +75,36 @@ fn sharing_retries_the_pin_without_reuploading_or_exposing_the_owner_token() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn read_request(reader: &mut impl BufRead) -> (String, String, Vec<u8>) {
+    let mut request = String::new();
+    assert_ne!(
+        reader.read_line(&mut request).unwrap(),
+        0,
+        "missing request"
+    );
+    let mut headers = String::new();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            reader.read_line(&mut line).unwrap(),
+            0,
+            "incomplete headers"
+        );
+        if line == "\r\n" {
+            break;
+        }
+        let line = line.to_ascii_lowercase();
+        if let Some(value) = line.strip_prefix("content-length:") {
+            length = value.trim().parse::<usize>().unwrap();
+        }
+        headers.push_str(&line);
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    (request, headers, body)
+}
+
 /// Answers one request per step with its status and JSON, checking each request line; returns the bearer tokens seen and the bodies sent.
 fn serve(
     listener: TcpListener,
@@ -100,26 +113,12 @@ fn serve(
     let (mut tokens, mut bodies) = (Vec::new(), Vec::new());
     for (expected, status, reply) in steps {
         let (mut socket, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(&mut socket);
-        let mut request = String::new();
-        reader.read_line(&mut request).unwrap();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            let lower = line.to_ascii_lowercase();
-            if let Some(value) = lower.strip_prefix("content-length:") {
-                length = value.trim().parse::<usize>().unwrap();
-            }
-            if let Some(token) = lower.strip_prefix("authorization: bearer ") {
+        let (request, headers, body) = read_request(&mut BufReader::new(&mut socket));
+        for line in headers.lines() {
+            if let Some(token) = line.strip_prefix("authorization: bearer ") {
                 tokens.push(token.trim().to_owned());
             }
         }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
         assert_eq!(request, format!("{expected} HTTP/1.1\r\n"));
         bodies.push(body);
         let body = reply.to_string();

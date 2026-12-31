@@ -514,7 +514,7 @@ fn server_backups(
     let path = reply["path"]
         .as_str()
         .map(str::to_owned)
-        .unwrap_or_else(|| backup::path_text(config));
+        .unwrap_or_else(|| backup::effective_path(config));
     let list = reply["backups"]
         .as_array()
         .into_iter()

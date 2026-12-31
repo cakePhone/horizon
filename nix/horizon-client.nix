@@ -39,9 +39,9 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
 
   cargoBuildFlags = [
-    "--package=horizon-client"
+    "--package=horizon-game"
     "--bin=horizon-client"
-    "--package=horizon-client-lib"
+    "--package=horizon-ctl"
     "--bin=horizon-ctl"
   ];
 

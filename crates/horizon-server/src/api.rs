@@ -1021,7 +1021,7 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 .collect();
             Response::json(
                 200,
-                &json!({ "backups": list, "path": backup::path_text(&config) }),
+                &json!({ "backups": list, "path": backup::effective_path(&config) }),
             )
         }
         ("POST", "/api/v1/backups") => {

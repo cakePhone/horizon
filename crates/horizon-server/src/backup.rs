@@ -49,13 +49,9 @@ fn effective_path_for(config: &Config, override_path: Option<&str>) -> String {
         .unwrap_or_else(|| config.backups.path.clone())
 }
 
-fn effective_path(config: &Config) -> String {
-    effective_path_for(config, path_override().as_deref())
-}
-
 /// The effective backup folder setting: `[backups] path`, or its flag/environment override.
-pub fn path_text(config: &Config) -> String {
-    effective_path(config)
+pub(crate) fn effective_path(config: &Config) -> String {
+    effective_path_for(config, path_override().as_deref())
 }
 
 /// The folder backups live in: `[backups] path` (or its override), relative to the server folder or
@@ -91,9 +87,7 @@ pub fn label(config: &Config) -> String {
 
 /// A backup's displayed path: `backups/<file>` or `/mnt/hdd/backups/<file>`.
 pub fn display_path(config: &Config, file_name: &str) -> String {
-    let path = effective_path(config);
-    let path = path.trim_end_matches(['/', '\\']);
-    format!("{path}/{file_name}")
+    label(config) + file_name
 }
 
 /// The world swap in progress (a [`Swap`]): written before the first rename of a restore and removed
