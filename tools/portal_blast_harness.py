@@ -121,4 +121,3 @@ def run_harness(name, script, oracle_name, rust_args, rust_tests, scope, result_
                            "vanilla_calculator_calls": 6, "rust_tests": rust_tests,
                            "scope": scope})
     print(f"{result_label}: 6 vanilla calculator queries and {rust_tests} production regressions passed")
-
