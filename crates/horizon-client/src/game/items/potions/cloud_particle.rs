@@ -19,6 +19,11 @@ fn tag_f32(tag: &Tag) -> Option<f32> {
         _ => return None,
     })
 }
+/// A number tag as a double. Keep this entry point for native mods that declare it.
+fn tag_f64(tag: &Tag) -> Option<f64> {
+    horizon_client::data_cmd::numeric(tag)
+}
+
 /// `Vec3.CODEC`: three numbers, as a list (or a byte/int/long array, as
 /// `BlockPos` reads its int stream).
 fn tag_vec3(tag: Option<&Tag>) -> Option<[f64; 3]> {
@@ -31,7 +36,7 @@ fn tag_vec3(tag: Option<&Tag>) -> Option<[f64; 3]> {
         Tag::List(l) if l.len() == 3 => {
             let mut pos = [0.0; 3];
             for (slot, value) in pos.iter_mut().zip(l) {
-                *slot = horizon_client::data_cmd::numeric(value)?;
+                *slot = tag_f64(value)?;
             }
             Some(pos)
         }
