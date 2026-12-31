@@ -56,13 +56,21 @@ pub fn walk_module_files<F: Borrow<syn::File>>(
     mut parse: impl FnMut(&Path, &str) -> Result<F, String>,
 ) -> Result<Vec<ModuleFile>, String> {
     let mut files = Vec::new();
-    let mut pending = vec![(module, path, dir, Vec::new())];
-    while let Some((module, path, dir, cfg)) = pending.pop() {
+    let mut pending = vec![((module, path, dir, Vec::new()), Vec::new())];
+    let mut discovered = Vec::new();
+    while let Some(((module, path, dir, cfg), mut ancestors)) = pending.pop() {
         // A missing file may be the unused default of a module whose targets all name their
         // files with `cfg_attr`.
         if !path.is_file() {
             continue;
         }
+        let canonical = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if ancestors.contains(&canonical) {
+            continue;
+        }
+        ancestors.push(canonical);
         let source = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let parsed = parse(&path, &source)?;
         let file: &syn::File = parsed.borrow();
@@ -86,8 +94,9 @@ pub fn walk_module_files<F: Borrow<syn::File>>(
             &cfg,
             every_build,
             include_tests,
-            &mut pending,
+            &mut discovered,
         );
+        pending.extend(discovered.drain(..).map(|child| (child, ancestors.clone())));
         files.push(ModuleFile { module, path, cfg });
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -147,7 +156,7 @@ fn children(
             _ => None,
         });
         // `#[cfg_attr(unix, path = "a/unix.rs")]`: each target's file, under its condition.
-        let per_target: Vec<(String, String)> = declared
+        let per_target: Vec<(syn::Meta, String)> = declared
             .attrs
             .iter()
             .filter(|attr| attr.path().is_ident("cfg_attr"))
@@ -171,20 +180,32 @@ fn children(
                     }
                     _ => None,
                 })?;
-                Some((condition.to_token_stream().to_string(), path))
+                (constant_cfg(&condition) != Some(false)).then_some((condition, path))
             })
             .collect();
         if declared.content.is_none() && explicit.is_none() && !per_target.is_empty() {
-            let overrides: Vec<_> = per_target.iter().map(|(cfg, _)| cfg.as_str()).collect();
             for (condition, relative) in &per_target {
                 let file = here.join(relative);
                 let dir = file
                     .parent()
                     .expect("a module file has a folder")
                     .to_owned();
-                let cfg = cfg.iter().cloned().chain([condition.clone()]).collect();
+                let mut cfg = cfg.clone();
+                if constant_cfg(condition) != Some(true) {
+                    cfg.push(condition.to_token_stream().to_string());
+                }
                 pending.push((child.clone(), file, dir, cfg));
             }
+            if per_target
+                .iter()
+                .any(|(condition, _)| constant_cfg(condition) == Some(true))
+            {
+                continue;
+            }
+            let overrides: Vec<_> = per_target
+                .iter()
+                .map(|(condition, _)| condition.to_token_stream().to_string())
+                .collect();
             cfg.push(format!("not(any({}))", overrides.join(", ")));
         }
         if let Some((_, inner)) = &declared.content {
@@ -221,6 +242,35 @@ fn children(
     }
 }
 
+/// Fold cfg predicates that are independent of the target and feature set.
+fn constant_cfg(meta: &syn::Meta) -> Option<bool> {
+    let syn::Meta::List(list) = meta else {
+        return None;
+    };
+    let args = list
+        .parse_args_with(syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated)
+        .ok()?;
+    if list.path.is_ident("not") {
+        return (args.len() == 1)
+            .then(|| constant_cfg(&args[0]))
+            .flatten()
+            .map(|value| !value);
+    }
+    let all = list.path.is_ident("all");
+    if !all && !list.path.is_ident("any") {
+        return None;
+    }
+    let mut result = Some(all);
+    for arg in &args {
+        match constant_cfg(arg) {
+            Some(value) if value != all => return Some(value),
+            None => result = None,
+            _ => {}
+        }
+    }
+    result
+}
+
 /// Whether `attrs` hold a `cfg` (or `cfg_attr`): the item is compiled only in some builds.
 pub fn gated(attrs: &[syn::Attribute]) -> bool {
     attrs
@@ -231,6 +281,78 @@ pub fn gated(attrs: &[syn::Attribute]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cycle_does_not_hide_other_paths_to_the_same_module_file() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::write(
+            root.join("lib.rs"),
+            r#"
+            #[path = "shared.rs"] mod first;
+            #[path = "shared.rs"] mod second;
+        "#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("shared.rs"),
+            r#"
+            #[cfg(any())]
+            #[path = "./lib.rs"]
+            mod never;
+        "#,
+        )
+        .unwrap();
+        let mut reads = 0;
+        let files = walk_module_files(
+            "library".into(),
+            root.join("lib.rs"),
+            root.into(),
+            false,
+            false,
+            |_, source| {
+                reads += 1;
+                assert!(reads <= 3, "the walker revisited an ancestor");
+                syn::parse_file(source).map_err(|e| e.to_string())
+            },
+        )
+        .unwrap();
+        let mut modules: Vec<_> = files.iter().map(|file| file.module.as_str()).collect();
+        modules.sort_unstable();
+        assert_eq!(modules, ["library", "library::first", "library::second"]);
+    }
+
+    #[test]
+    fn an_unconditional_path_override_skips_the_default_file() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::write(
+            root.join("lib.rs"),
+            r#"
+            #[cfg_attr(all(), path = "real.rs")]
+            mod platform;
+        "#,
+        )
+        .unwrap();
+        fs::write(root.join("real.rs"), "").unwrap();
+        fs::write(root.join("platform.rs"), "not valid Rust!").unwrap();
+        let files = walk_module_files(
+            "library".into(),
+            root.join("lib.rs"),
+            root.into(),
+            false,
+            false,
+            |_, source| syn::parse_file(source).map_err(|e| e.to_string()),
+        )
+        .unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| file.path.as_path())
+                .collect::<Vec<_>>(),
+            [root.join("lib.rs"), root.join("real.rs")],
+        );
+    }
 
     #[test]
     fn conditional_paths_keep_the_default_module_and_its_children() {

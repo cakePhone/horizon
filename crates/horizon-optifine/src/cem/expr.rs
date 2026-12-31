@@ -813,6 +813,17 @@ mod tests {
     }
 
     #[test]
+    fn unseeded_random_initializes_threads_with_distinct_states() {
+        // Check the initial 64-bit state before it is advanced or projected to f32.
+        let seeds = [(); 3].map(|()| {
+            std::thread::spawn(|| RANDOM.with(Cell::get))
+                .join()
+                .unwrap()
+        });
+        assert!(seeds[1..].iter().any(|seed| *seed != seeds[0]));
+    }
+
+    #[test]
     fn unseeded_random_advances_independently_on_each_thread() {
         RANDOM.with(|s| s.set(12345));
         let expected = [(); 4].map(|()| value("random()"));

@@ -229,9 +229,9 @@ def anchor_case(rng, states, case):
         cells.append([*p, state])
     if rng.random() < 0.2:
         # Water that would flow into the anchor's place.
-        d = rng.choice([(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)])
-        cells = [c for c in cells if tuple(c[:3]) != d]
-        cells.append([*d, states.any(rng, 'water') if rng.random() < 0.4 else states.get('water')])
+        offset = rng.choice([(1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, 1, 0)])
+        cells = [c for c in cells if tuple(c[:3]) != offset]
+        cells.append([*offset, states.any(rng, 'water') if rng.random() < 0.4 else states.get('water')])
     nether = rng.random() < 0.5
     if nether:
         case['dim'] = 'nether'

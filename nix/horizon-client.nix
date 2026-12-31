@@ -5,6 +5,7 @@
   lib,
   stdenv,
   rustPlatform,
+  cmake,
   pkg-config,
   callPackage,
   alsa-lib,
@@ -45,7 +46,12 @@ rustPlatform.buildRustPackage {
     "--bin=horizon-ctl"
   ];
 
-  nativeBuildInputs = [ pkg-config ];
+  nativeBuildInputs = [ cmake pkg-config ];
+  dontUseCmakeConfigure = true;
+  # SDL is used for controllers. The game window is created by winit.
+  env = lib.optionalAttrs stdenv.hostPlatform.isLinux {
+    CARGO_FEATURE_NO_SDL_VIDEO = "1";
+  };
   buildInputs = lib.optionals stdenv.hostPlatform.isLinux [
     alsa-lib
     udev
