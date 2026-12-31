@@ -809,19 +809,11 @@ fn compile_api(
         &stage.source,
     );
 
-    let output = Command::new(&toolchain.rustc)
-        .args(&args)
-        .output()
-        .map_err(|e| format!("{}: {e}", toolchain.rustc.display()))?;
-    write_build_log(log_path, &output.stdout, &output.stderr)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "compiling native mod `{}` failed (see {}):\n{stderr}",
-            project.manifest.id,
-            log_path.display()
-        ));
-    }
+    run_native_build(
+        Command::new(&toolchain.rustc).args(&args),
+        log_path,
+        &project.manifest.id,
+    )?;
     stage.publish(&library, Some(fingerprint))?;
     Ok(library)
 }
@@ -930,18 +922,7 @@ fn compile_registry(
         .env("RUSTC", &toolchain.rustc);
     plan.configure(&mut cmd, &plan_path, &adapter)?;
 
-    let output = cmd
-        .output()
-        .map_err(|e| format!("{}: {e}", toolchain.cargo.display()))?;
-    write_build_log(log_path, &output.stdout, &output.stderr)?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "compiling native mod `{}` failed (see {}):\n{stderr}",
-            project.manifest.id,
-            log_path.display()
-        ));
-    }
+    run_native_build(&mut cmd, log_path, &project.manifest.id)?;
 
     // Write generated/updated Cargo.lock back to the project so subsequent builds stay locked.
     let staged_lock = stage.join("Cargo.lock");
@@ -1120,11 +1101,21 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> R
     Ok(())
 }
 
-fn write_build_log(log_path: &Path, stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
-    let mut combined = Vec::with_capacity(stdout.len() + stderr.len());
-    combined.extend_from_slice(stdout);
-    combined.extend_from_slice(stderr);
-    fs::write(log_path, combined).map_err(|e| format!("{}: {e}", log_path.display()))
+fn run_native_build(cmd: &mut Command, log_path: &Path, mod_id: &str) -> Result<(), String> {
+    let output = cmd
+        .output()
+        .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
+    let mut combined = output.stdout;
+    combined.extend_from_slice(&output.stderr);
+    fs::write(log_path, combined).map_err(|e| format!("{}: {e}", log_path.display()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "compiling native mod `{mod_id}` failed (see {}):\n{stderr}",
+            log_path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn collect_runtime_libraries(

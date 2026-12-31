@@ -39,9 +39,6 @@ pub(crate) fn source(root: &Path) -> Result<String, String> {
     let mut fixtures = String::new();
     let mut unions = [Vec::new(), Vec::new()];
     for kind in Catalog::modules(&dir).map_err(|e| e.to_string())? {
-        if kind == "mod" {
-            continue;
-        }
         let path = dir.join(format!("{kind}.rs"));
         let source = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let file = syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -102,9 +99,6 @@ pub(crate) fn registration_source(root: &Path) -> Result<String, String> {
     let mut modules = String::new();
     let mut fixtures = String::new();
     for kind in Catalog::modules(&dir).map_err(|e| e.to_string())? {
-        if kind == "mod" {
-            continue;
-        }
         let path = dir.join(format!("{kind}.rs"));
         let source = fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let file = syn::parse_file(&source).map_err(|e| format!("{}: {e}", path.display()))?;

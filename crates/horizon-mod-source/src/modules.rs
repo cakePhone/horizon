@@ -58,8 +58,8 @@ pub fn walk_module_files<F: Borrow<syn::File>>(
     let mut files = Vec::new();
     let mut pending = vec![(module, path, dir, Vec::new())];
     while let Some((module, path, dir, cfg)) = pending.pop() {
-        // A declared module with no file is one another target builds (its file named by a
-        // `cfg_attr` path this walk already followed): nothing here compiles from it.
+        // A missing file may be the unused default of a module whose targets all name their
+        // files with `cfg_attr`.
         if !path.is_file() {
             continue;
         }
@@ -131,7 +131,7 @@ fn children(
         }
         let name = declared.ident.to_string();
         let child = format!("{module}::{name}");
-        let cfg: Vec<String> = cfg
+        let mut cfg: Vec<String> = cfg
             .iter()
             .cloned()
             .chain(conditions(&declared.attrs))
@@ -175,16 +175,17 @@ fn children(
             })
             .collect();
         if declared.content.is_none() && explicit.is_none() && !per_target.is_empty() {
-            for (condition, relative) in per_target {
+            let overrides: Vec<_> = per_target.iter().map(|(cfg, _)| cfg.as_str()).collect();
+            for (condition, relative) in &per_target {
                 let file = here.join(relative);
                 let dir = file
                     .parent()
                     .expect("a module file has a folder")
                     .to_owned();
-                let cfg = cfg.iter().cloned().chain([condition]).collect();
+                let cfg = cfg.iter().cloned().chain([condition.clone()]).collect();
                 pending.push((child.clone(), file, dir, cfg));
             }
-            continue;
+            cfg.push(format!("not(any({}))", overrides.join(", ")));
         }
         if let Some((_, inner)) = &declared.content {
             // An inline module's children live in its folder, named by its own `#[path]` if any.
@@ -225,4 +226,77 @@ pub fn gated(attrs: &[syn::Attribute]) -> bool {
     attrs
         .iter()
         .any(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditional_paths_keep_the_default_module_and_its_children() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        fs::create_dir(root.join("platform")).unwrap();
+        for (path, source) in [
+            (
+                "lib.rs",
+                r#"
+                #[cfg(feature = "platform")]
+                #[cfg_attr(unix, path = "unix.rs")]
+                #[cfg_attr(windows, path = "windows.rs")]
+                mod platform;
+                "#,
+            ),
+            ("unix.rs", ""),
+            ("windows.rs", ""),
+            ("platform/mod.rs", "mod child;"),
+            ("platform/child.rs", ""),
+        ] {
+            fs::write(root.join(path), source).unwrap();
+        }
+        let files = walk_module_files(
+            "library".into(),
+            root.join("lib.rs"),
+            root.into(),
+            false,
+            false,
+            |_, source| syn::parse_file(source).map_err(|e| e.to_string()),
+        )
+        .unwrap();
+        let platform = r#"feature = "platform""#;
+        let fallback = "not(any(unix, windows))";
+        assert_eq!(
+            files
+                .iter()
+                .map(|file| (
+                    file.path.strip_prefix(root).unwrap(),
+                    file.module.as_str(),
+                    file.cfg.iter().map(String::as_str).collect::<Vec<_>>(),
+                ))
+                .collect::<Vec<_>>(),
+            [
+                (Path::new("lib.rs"), "library", vec![]),
+                (
+                    Path::new("platform/child.rs"),
+                    "library::platform::child",
+                    vec![platform, fallback],
+                ),
+                (
+                    Path::new("platform/mod.rs"),
+                    "library::platform",
+                    vec![platform, fallback],
+                ),
+                (
+                    Path::new("unix.rs"),
+                    "library::platform",
+                    vec![platform, "unix"],
+                ),
+                (
+                    Path::new("windows.rs"),
+                    "library::platform",
+                    vec![platform, "windows"],
+                ),
+            ]
+        );
+    }
 }

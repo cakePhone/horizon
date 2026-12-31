@@ -340,7 +340,20 @@ impl Content {
         }
         files.sort();
         files.dedup();
-        let mut content = Content {
+        let namespaces = manifest.owned_namespaces().map(str::to_owned).collect();
+        let mut content = Self::with_source(source, files, namespaces);
+        content.check(manifest, declared)?;
+        Ok(content)
+    }
+
+    /// Content with no files, for native declarations in `namespace`
+    /// ([`Content::declare`]).
+    pub fn declared(namespace: &str) -> Content {
+        Self::with_source(Source::Code, Vec::new(), vec![namespace.to_owned()])
+    }
+
+    fn with_source(source: Source, files: Vec<String>, namespaces: Vec<String>) -> Self {
+        Self {
             source,
             files,
             blocks: Vec::new(),
@@ -358,34 +371,7 @@ impl Content {
             menu_types: Vec::new(),
             machines: Vec::new(),
             vanilla_shapes: Vec::new(),
-            namespaces: manifest.owned_namespaces().map(str::to_owned).collect(),
-        };
-        content.check(manifest, declared)?;
-        Ok(content)
-    }
-
-    /// Content with no files, for native declarations in `namespace`
-    /// ([`Content::declare`]).
-    pub fn declared(namespace: &str) -> Content {
-        Content {
-            source: Source::Code,
-            files: Vec::new(),
-            blocks: Vec::new(),
-            block_files: BTreeMap::new(),
-            items: Vec::new(),
-            blocks_without_mod: BTreeMap::new(),
-            items_without_mod: BTreeMap::new(),
-            effects: Vec::new(),
-            potions: Vec::new(),
-            creative_tabs: Vec::new(),
-            fluids: Vec::new(),
-            fluid_interactions: Vec::new(),
-            entity_types: Vec::new(),
-            block_entity_types: Vec::new(),
-            menu_types: Vec::new(),
-            machines: Vec::new(),
-            vanilla_shapes: Vec::new(),
-            namespaces: vec![namespace.to_owned()],
+            namespaces,
         }
     }
 

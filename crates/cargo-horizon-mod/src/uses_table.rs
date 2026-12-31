@@ -58,18 +58,14 @@ pub(crate) fn game_fingerprints_for<'a>(
     mod_surface::build_data::game_fingerprints(&dir)
 }
 
-/// What the mod at `root` uses of `surface`, including `game:*` entries resolved from
+/// What the mod's input uses of `surface`, including `game:*` entries resolved from
 /// `game_fingerprints` for declared mixins, loops and internals.
-pub(crate) fn scan_with_game(
+fn scan_with_game(
     entry: ChildEntry,
-    root: &Path,
+    input: ModInput,
     surface: &Surface,
     game_fingerprints: &BTreeMap<String, String>,
-) -> Result<Scanned, String> {
-    let input = match read(root)? {
-        Ok(input) => input,
-        Err(scanned) => return Ok(scanned),
-    };
+) -> Scanned {
     // No manifest form names a hook version today (the schema refuses `hook_version`).
     let manifest = ManifestFacts {
         names: input.manifest_names,
@@ -82,12 +78,12 @@ pub(crate) fn scan_with_game(
         surface,
     ) {
         Ok(uses) => uses,
-        Err(e) => return Ok(Scanned::Unread(e.to_string())),
+        Err(e) => return Scanned::Unread(e.to_string()),
     };
     if let Err(why) = attach_game_code(&mut uses, &input.game_code, game_fingerprints) {
-        return Ok(Scanned::Unread(why));
+        return Scanned::Unread(why);
     }
-    Ok(Scanned::Uses(uses))
+    Scanned::Uses(uses)
 }
 
 /// What the mod at `root` uses of `sdk`'s surface and build-data game-code fingerprints.
@@ -107,7 +103,7 @@ pub(crate) fn scan_for_sdk(
         let build_data = crate::sdk_fetch::build_data(root, &sdk.build)?;
         mod_surface::build_data::game_fingerprints(&build_data)?
     };
-    scan_with_game(entry, root, surface, &game_fingerprints)
+    Ok(scan_with_game(entry, input, surface, &game_fingerprints))
 }
 
 /// The Nightly compatibility hint for a native package.

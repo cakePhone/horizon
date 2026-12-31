@@ -1,8 +1,8 @@
 //! Discovery of concrete, publicly reachable mod wire types.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::Path,
+    rc::Rc,
 };
 use syn::{Item, Visibility};
 
@@ -30,44 +30,37 @@ struct Scan {
 /// explicit module paths.
 pub fn public_types(krate: &str, lib: &Path) -> Result<Vec<String>, String> {
     let dir = lib.parent().ok_or("library has no source directory")?;
+    let mut parsed = BTreeMap::new();
+    // Visit all build variants so a reachable conditional type can be diagnosed.
     let files = crate::modules::walk_module_files(
         krate.into(),
         lib.into(),
         dir.into(),
-        true,
         false,
-        |path, source| syn::parse_file(source).map_err(|e| format!("{}: {e}", path.display())),
+        false,
+        |path, source| {
+            let file =
+                Rc::new(syn::parse_file(source).map_err(|e| format!("{}: {e}", path.display()))?);
+            parsed.insert(path.to_owned(), Rc::clone(&file));
+            Ok(file)
+        },
     )?;
-    let mut parsed = Vec::new();
-    for file in files {
-        let source = fs::read_to_string(file.path).map_err(|e| e.to_string())?;
-        parsed.push((
-            file.module,
-            syn::parse_file(&source).map_err(|e| e.to_string())?,
-        ));
-    }
-    let public = reachable(
-        krate,
-        parsed
-            .iter()
-            .map(|(module, file)| (module.as_str(), file.items.as_slice())),
-    )?;
-    Ok(public.into_keys().collect())
-}
-
-/// The crate's publicly reachable wire types, each public path with the path it is defined at,
-/// from its parsed module files; refused as [`public_types`] refuses them.
-pub(crate) fn reachable<'a>(
-    krate: &str,
-    files: impl IntoIterator<Item = (&'a str, &'a [Item])>,
-) -> Result<BTreeMap<String, String>, String> {
     let mut scan = Scan::default();
-    for (module, items) in files {
-        self::items(krate, module, items, &mut scan);
+    for file in files {
+        let parsed = &parsed[&file.path];
+        let condition = conditional(&parsed.attrs)
+            .or_else(|| file.cfg.first().map(|cfg| format!("#[cfg({cfg})]")));
+        items(
+            krate,
+            &file.module,
+            &parsed.items,
+            condition.as_deref(),
+            &mut scan,
+        );
     }
     let mut found = BTreeMap::new();
     visit(krate, krate, None, &scan, &mut Vec::new(), &mut found)?;
-    Ok(found)
+    Ok(found.into_keys().collect())
 }
 
 fn conditional(attrs: &[syn::Attribute]) -> Option<String> {
@@ -173,7 +166,7 @@ fn uses(
     }
 }
 
-fn items(krate: &str, module: &str, items: &[Item], scan: &mut Scan) {
+fn items(krate: &str, module: &str, items: &[Item], file_condition: Option<&str>, scan: &mut Scan) {
     let manual: BTreeSet<_> = items
         .iter()
         .filter_map(|item| {
@@ -203,7 +196,7 @@ fn items(krate: &str, module: &str, items: &[Item], scan: &mut Scan) {
             Item::Use(i) if matches!(i.vis, Visibility::Public(_)) => {
                 let mut found = Vec::new();
                 uses(krate, module, &i.tree, "", &mut found);
-                let condition = conditional(&i.attrs);
+                let condition = conditional(&i.attrs).or_else(|| file_condition.map(str::to_owned));
                 scan.exports
                     .entry(module.into())
                     .or_default()
@@ -225,7 +218,9 @@ fn items(krate: &str, module: &str, items: &[Item], scan: &mut Scan) {
                     scan.tests.insert(child);
                     continue;
                 }
-                if let Some(attr) = conditional(&i.attrs) {
+                if let Some(attr) =
+                    conditional(&i.attrs).or_else(|| file_condition.map(str::to_owned))
+                {
                     scan.conditional.insert(child.clone(), attr);
                 }
                 if matches!(i.vis, Visibility::Public(_)) {
@@ -236,7 +231,7 @@ fn items(krate: &str, module: &str, items: &[Item], scan: &mut Scan) {
                     ));
                 }
                 if let Some((_, content)) = &i.content {
-                    self::items(krate, &child, content, scan);
+                    self::items(krate, &child, content, file_condition, scan);
                 }
                 continue;
             }
@@ -263,7 +258,8 @@ fn items(krate: &str, module: &str, items: &[Item], scan: &mut Scan) {
             .any(|a| a.path().is_ident("cfg_attr") && mentions_wire(a));
         if derived || conditionally_derived || manual.contains(&ident.to_string()) {
             let path = format!("{module}::{ident}");
-            scan.types.insert(path.clone(), conditional(attrs));
+            let condition = conditional(attrs).or_else(|| file_condition.map(str::to_owned));
+            scan.types.insert(path.clone(), condition);
             scan.exports
                 .entry(module.into())
                 .or_default()
@@ -275,6 +271,30 @@ fn items(krate: &str, module: &str, items: &[Item], scan: &mut Scan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_reexported_wire_type_in_a_gated_module_file_is_refused() {
+        let project = tempfile::tempdir().unwrap();
+        let lib = project.path().join("lib.rs");
+        fs::write(
+            &lib,
+            "#[cfg(unix)] mod platform; #[cfg(unix)] pub use platform::Message;",
+        )
+        .unwrap();
+        fs::write(
+            project.path().join("platform.rs"),
+            "#[derive(Wire)] pub struct Message;",
+        )
+        .unwrap();
+
+        let error = public_types("library", &lib).unwrap_err();
+        assert!(
+            error.contains("Wire type library::Message is declared conditionally"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn public_module_paths_and_manual_codecs_are_discovered() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
