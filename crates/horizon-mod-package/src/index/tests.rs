@@ -122,6 +122,24 @@ fn companion_packages_group_under_their_primary() {
 }
 
 #[test]
+fn a_pack_can_pin_a_compatible_shader_but_not_a_world() {
+    let index = sample();
+    let pack = index.project("cozy").unwrap();
+    let mut version = pack.versions[0].clone();
+    for (id, allowed) in [("glow", true), ("skyblock_start", false)] {
+        let pinned = &index.project(id).unwrap().versions[0];
+        version.requires.push(Requirement {
+            id: id.into(),
+            version: pinned.version.clone(),
+            sha256: pinned.file.sha256.clone(),
+        });
+        let missing = index.missing_dependency(pack, &version, &version.game);
+        assert_eq!(missing.is_none(), allowed, "{id}: {missing:?}");
+        version.requires.pop();
+    }
+}
+
+#[test]
 fn an_unknown_capability_blocks_its_version_and_the_pack_that_pins_it() {
     // LF whatever the checkout made of it (Git for Windows' core.autocrlf), for the edit below.
     let text = std::fs::read_to_string(fixtures().join("index-v1.json"))
@@ -954,7 +972,7 @@ fn shader_packs_pass_the_game_s_own_check() {
 }
 
 #[test]
-fn previous_game_candidates_are_limited_to_the_26_4_and_26_3_pairs() {
+fn only_mod_api_candidates_extend_beyond_the_two_pack_migrations() {
     let index = sample();
     let mut project = index.project("coords_hud").unwrap().clone();
     for source in ["26.4", "26.3"] {
@@ -964,6 +982,7 @@ fn previous_game_candidates_are_limited_to_the_26_4_and_26_3_pairs() {
     }
     project.versions[0].game = "26.2".into();
     assert!(index.installable(&project, "26.4.1").is_none());
+    assert!(project.versions[0].targets_explicitly(&project.kind, "26.4.1"));
     project.versions[0].game = "26.3".into();
     for kind in [
         Kind::Mod,
@@ -979,6 +998,10 @@ fn previous_game_candidates_are_limited_to_the_26_4_and_26_3_pairs() {
             project.kind
         );
         assert!(index.installable(&project, "26.5").is_none());
+        assert_eq!(
+            project.versions[0].targets_explicitly(&project.kind, "26.5"),
+            project.kind == Kind::Mod
+        );
     }
     project.kind = Kind::Modpack;
     assert!(index.installable(&project, "26.4.1").is_none());
@@ -989,6 +1012,55 @@ fn previous_game_candidates_are_limited_to_the_26_4_and_26_3_pairs() {
     shader.versions[0].game = "26.3".into();
     assert!(index.installable_for(&shader, "26.4.1", &["0.2"]).is_none());
     assert!(index.installable_for(&shader, "26.4.1", &["0.1"]).is_some());
+}
+
+#[test]
+fn the_signed_hud_is_a_candidate_for_explicit_selection_on_its_content_api() {
+    let mut index = sample();
+    let path = fixtures().join("coords_hud-0.1.0.hmod");
+    let old = std::fs::read(&path).unwrap();
+    for game in ["26.5", "27.1.2", "30.10"] {
+        let p = index.project("coords_hud").unwrap();
+        assert!(index.installable(p, game).is_none());
+        let v = p
+            .versions
+            .iter()
+            .find(|v| v.targets_explicitly(&p.kind, game))
+            .unwrap();
+        assert_eq!(check_file(&index, p, v, &path).unwrap(), Trust::Verified);
+        assert_eq!(
+            crate::Package::read(&path).unwrap().manifest.id,
+            "coords_hud"
+        );
+    }
+    assert_eq!(old, std::fs::read(&path).unwrap());
+    let p = index.project("coords_hud").unwrap();
+    for game in [
+        "26.4",
+        "1.21.11",
+        "26.5-pre1",
+        "027.1",
+        "27..1",
+        "27.2.0.0",
+        "27",
+        "dev",
+    ] {
+        assert!(
+            !p.versions
+                .iter()
+                .any(|v| v.targets_explicitly(&p.kind, game)),
+            "{game}"
+        );
+    }
+    let v = &mut index.projects[0].versions[0];
+    v.api = "0.1".into();
+    assert!(!v.targets_explicitly(&Kind::Mod, "27.1"));
+    v.api = format!("native-1/{}/{}", "a".repeat(40), "b".repeat(40));
+    assert!(!v.targets(&Kind::NativeMod, "27.1"));
+    assert!(v.targets_explicitly(&Kind::NativeMod, "27.1"));
+    assert!(v.native_binary("other", "x86_64-pc-windows-msvc").is_err());
+    v.api = "native-1/truncated".into();
+    assert!(!v.targets_explicitly(&Kind::NativeMod, "27.1"));
 }
 
 /// A zip of `files` in `dir`, numbered like the pack helpers above.
@@ -1345,7 +1417,7 @@ fn missing_dependency_flags_releases_whose_required_dependency_has_no_installabl
     lib.id = "core_lib".into();
     lib.name = "Core Lib".into();
     lib.versions[0].version = "2.0.0".into();
-    lib.versions[0].game = "26.1".into(); // not installable for 26.4.1
+    lib.versions[0].game = "27.1".into(); // future release, not installable for 26.4.1
 
     let mut app = template.clone();
     app.id = "my_app".into();
@@ -1429,8 +1501,8 @@ fn missing_dependency_checks_cycles_and_shares_completed_answers() {
 
     // A/1 needs B, which needs an A/2 that has no build for this game.
     let mut a = release("a", "1.0.0", "26.4.1", &[("b", "^1")]);
-    let old = release("a", "2.0.0", "26.1", &[]).versions.remove(0);
-    a.versions.push(old);
+    let future = release("a", "2.0.0", "27.1", &[]).versions.remove(0);
+    a.versions.push(future);
     index.projects = vec![a, release("b", "1.0.0", "26.4.1", &[("a", "^2")])];
     assert!(index.installable(&index.projects[0], "26.4.1").is_none());
 

@@ -259,10 +259,10 @@ pub struct NativeBinaryAbsent;
 /// The game this build is pinned to: what a new mod or release targets by default.
 pub const PINNED_GAME: &str = horizon_core::version::VERSION_ID;
 
-/// The (source, target) pairs where a package built for one game is offered on another. Two
+/// Historic exceptions for packs and mods without per-build compatibility evidence. Two
 /// explicit pairs, never "anything older": 26.4 is the release just before 26.4.1 and uses the same
 /// registries; 26.3 also carries over because 26.4 never shipped as a nightly, so 26.3 players move
-/// straight to 26.4.1. Never infer compatibility from numeric ordering.
+/// straight to 26.4.1.
 pub const PREVIOUS_GAMES: [(&str, &str); 2] = [("26.4", "26.4.1"), ("26.3", "26.4.1")];
 
 pub fn previous_game(source: &str, target: &str) -> bool {
@@ -271,22 +271,72 @@ pub fn previous_game(source: &str, target: &str) -> bool {
         .any(|&(from, to)| source == from && target == to)
 }
 
+/// Direction only. A release number never establishes API compatibility. Snapshots, custom
+/// builds and ambiguous spellings need an exact match or an explicit migration.
+pub fn earlier_release(source: &str, target: &str) -> bool {
+    fn release(text: &str) -> Option<[u32; 3]> {
+        fn component(s: &str) -> Option<u32> {
+            if s.len() > 1 && s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()
+        }
+        let mut parts = text.split('.');
+        let major = component(parts.next()?)?;
+        let minor = component(parts.next()?)?;
+        let patch = component(parts.next().unwrap_or("0"))?;
+        (major > 0 && parts.next().is_none()).then_some([major, minor, patch])
+    }
+    matches!((release(source), release(target)), (Some(from), Some(to)) if from < to)
+}
+
 impl Version {
-    /// Candidate before revocation, capability and shader-line checks. Native source
-    /// still needs the target SDK's fit verdict. The index lacks wasm internals,
-    /// so the installer checks those in the verified manifest.
+    /// The source pin of a current-format native release. A binary still needs an exact
+    /// build and platform match. The registry stores both source revisions in `api`.
+    pub fn native_pin(&self) -> Option<&str> {
+        let (build, mixins) = self.api.strip_prefix("native-1/")?.split_once('/')?;
+        (crate::manifest::revision(build) && crate::manifest::revision(mixins)).then_some(build)
+    }
+
+    /// Candidate for ordinary selection, including dependencies and automatic updates.
+    /// Native source still needs the target SDK's fit verdict.
     pub fn targets(&self, kind: &Kind, game: &str) -> bool {
-        self.game == game
-            || previous_game(&self.game, game)
-                && match kind {
-                    Kind::Mod => self.api == crate::manifest::API,
-                    Kind::NativeMod
-                    | Kind::Shader
-                    | Kind::ShaderPack
-                    | Kind::ResourcePack
-                    | Kind::DataPack => true,
-                    Kind::Modpack | Kind::Other(_) => false,
-                }
+        if self.game == game {
+            return true;
+        }
+        if !previous_game(&self.game, game) {
+            return false;
+        }
+        match kind {
+            Kind::Mod => self.api == crate::manifest::API,
+            Kind::NativeMod
+            | Kind::Shader
+            | Kind::ShaderPack
+            | Kind::ResourcePack
+            | Kind::DataPack => true,
+            Kind::Modpack | Kind::Other(_) => false,
+        }
+    }
+
+    /// Candidate when the player confirms this exact release. Older mods additionally need
+    /// the installer's verified package and SDK compatibility checks.
+    pub fn targets_explicitly(&self, kind: &Kind, game: &str) -> bool {
+        if self.targets(kind, game) {
+            return true;
+        }
+        if !earlier_release(&self.game, game) {
+            return false;
+        }
+        match kind {
+            Kind::Mod => {
+                self.api == crate::manifest::API
+                    && self.wasm.as_ref().is_none_or(|wasm| {
+                        wasm.sdk.as_deref().is_some_and(crate::manifest::revision)
+                    })
+            }
+            Kind::NativeMod => self.native_pin().is_some(),
+            _ => false,
+        }
     }
 
     /// Exact lookup only. Absence lets the caller prepare from source.
@@ -831,14 +881,12 @@ impl Index {
         fits: &dyn Fn(&Project, &Version) -> bool,
     ) -> Option<MissingDependency> {
         use DependencyFailure as Failure;
-        let pins: HashMap<_, _> = pack.requires.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut mods = HashMap::new();
+        let mut requirements = Vec::<&Requirement>::new();
         for pin in &pack.requires {
             let Some(p) = self.project(&pin.id) else {
                 return Some(self.unlisted(pin));
             };
-            if !matches!(p.kind, Kind::Mod | Kind::NativeMod) {
-                return Some(pin.missing(Some(p), Failure::NotMod));
-            }
             let Some(v) = p
                 .versions
                 .iter()
@@ -849,19 +897,29 @@ impl Index {
             if !fits(p, v) {
                 return Some(pin.missing(Some(p), self.refusal(p, v)));
             }
-            for r in v.requirements() {
-                let Some(selected) = pins.get(r.id.as_str()) else {
-                    return Some(match self.project(&r.id) {
-                        Some(dep) => r.missing(Some(dep), Failure::NotInPack),
-                        None => self.unlisted(r),
-                    });
-                };
-                if !r.accepts(&selected.version, &selected.sha256) {
-                    return Some(r.missing(
-                        self.project(&r.id),
-                        Failure::Conflict(selected.version.clone()),
-                    ));
+            // The launcher stages these files directly into the pack profile.
+            // Data packs need a world, and nested packs need their own profile.
+            match p.kind {
+                Kind::Mod | Kind::NativeMod => {
+                    mods.insert(pin.id.as_str(), (p, v));
+                    requirements.extend(v.requirements());
                 }
+                Kind::Shader | Kind::ShaderPack | Kind::ResourcePack => {}
+                Kind::DataPack | Kind::Modpack | Kind::Other(_) => {
+                    return Some(pin.missing(Some(p), Failure::NotMod));
+                }
+            }
+        }
+        // Only a pinned mod can provide a required library.
+        for r in requirements {
+            let Some(&(dep, selected)) = mods.get(r.id.as_str()) else {
+                return Some(match self.project(&r.id) {
+                    Some(dep) => r.missing(Some(dep), Failure::NotInPack),
+                    None => self.unlisted(r),
+                });
+            };
+            if !r.accepts(&selected.version, &selected.file.sha256) {
+                return Some(r.missing(Some(dep), Failure::Conflict(selected.version.clone())));
             }
         }
         None
