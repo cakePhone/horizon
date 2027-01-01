@@ -12,7 +12,7 @@ address), op and deop, the whitelist, and metrics as Prometheus text.
 
 | | Count |
 | --- | --- |
-| Commands | 32 (`init`, `run`, `start`, `stop`, `restart`, `status`, `cmd`, `report`, `logs`, `console`, `backup`, `backups`, `restore`, `service`, `panel`, `update`, `rollback`, `config`, `config set`, `import`, `import-resources`, `mcp`, `op`, `deop`, `whitelist`, `players`, `kick`, `ban`, `pardon`, `ban-ip`, `pardon-ip`, `version`) |
+| Commands | 38 (`init`, `run`, `start`, `stop`, `restart`, `status`, `cmd`, `report`, `logs`, `console`, `backup`, `backups`, `restore`, `convert`, `service`, `panel`, `update`, `rollback`, `permissions review`, `permissions allow\|deny`, `permissions revoke`, `permissions delegate`, `permissions withdraw`, `config`, `config set`, `import`, `import-resources`, `mcp`, `op`, `deop`, `whitelist`, `players`, `kick`, `ban`, `pardon`, `ban-ip`, `pardon-ip`, `version`) |
 | `server.toml` keys | 40 in 9 sections, plus `[properties]` for any other vanilla key |
 | Control API endpoints | 32 under `/api/v1` |
 
@@ -36,7 +36,7 @@ address), op and deop, the whitelist, and metrics as Prometheus text.
 6. Watch: `GET /api/v1/events` with `Accept: text/event-stream` streams what happens as server-sent events: every
    log line (`log`), the supervisor's `phase`, and the game's typed `join`, `leave`, `kick`, `chat` and `death`
    events with the player's name and UUID (`?types=chat,death` picks some). `Last-Event-ID` (or `?since=N`)
-   resumes after a reconnection (the numbers start over when `horizon-server` restarts: one above the newest
+   resumes after a reconnection, and the header wins when both are sent (the numbers start over when `horizon-server` restarts: one above the newest
    gets everything kept); without `Accept: text/event-stream` it answers the events after `since` as JSON.
 7. A tool written for vanilla: turn on vanilla's management protocol (`management-server-enabled = true` in
    `[properties]`, [hosting.md](../hosting.md#tools-written-for-vanillas-management-protocol)); it answers as vanilla

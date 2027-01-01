@@ -5,7 +5,8 @@
 //! instead: a pass tells it each entity whose pose or vanilla size changed since it was last
 //! asked (or that was never asked, the constructor's call), and keeps the answer on the entity
 //! (`pose::SizeAnswer`) for as long as that pose and vanilla size hold. On the server, mobs and
-//! armor stands are asked before and after their ticks, the other simulated entity families
+//! armor stands are asked before and after their ticks (and a mob in its own tick, where
+//! `Mob::refresh_dimensions_after` runs), the other simulated entity families
 //! before theirs, a guest's body once per server tick, and on a client its own body after its
 //! tick and tracked client copies at vanilla's refresh moments (construction before
 //! `entity_constructing`, synced data updates, and client ticks). A mod that changes the size
@@ -21,6 +22,9 @@ use horizon_client::projectiles::{Projectile, ProjectileKind};
 use horizon_core::geometry::{Aabb, Vec3};
 use horizon_protocol::entity_data::Value;
 use mod_api::{EntityRef, Pose};
+
+/// Bound checked before an entity_size answer is stored on either copy.
+pub(super) const MAX_SIZE: f32 = 32.0;
 
 /// `EntityDimensions.makeBoundingBox(Vec3)`: centred horizontally on `position`,
 /// rising `height` from `position.y`.
@@ -107,18 +111,33 @@ impl Game<'_> {
         vanilla: [f32; 3],
         previous: Option<SizeAnswer>,
     ) -> Option<SizeAnswer> {
+        self.entity_size_answer_from(id, pose, vanilla, previous, |entity, old, size| {
+            self.native_entity_size(entity, pose, old, size);
+        })
+    }
+
+    /// [`Self::entity_size_answer`] with the listeners told by `tell`, which is given the entity,
+    /// its old size and the size to change.
+    pub(super) fn entity_size_answer_from(
+        &self,
+        id: u32,
+        pose: Pose,
+        vanilla: [f32; 3],
+        previous: Option<SizeAnswer>,
+        tell: impl FnOnce(EntityRef, [f32; 3], &mut [f32; 3]),
+    ) -> Option<SizeAnswer> {
         let entity = EntityRef::new(self.native_lifecycle.epoch()?, id);
         // `getOldSize`: the size it had (the last answer's, or vanilla's on the first ask).
         let old = previous.map_or(vanilla, |answer| answer.effective());
         let mut size = vanilla;
-        self.native_entity_size(entity, pose, old, &mut size);
+        tell(entity, old, &mut size);
         // Bound mod answers once, before collision/pathfinding consume them. 32 blocks
         // exceeds even the dragon's natural width (16), while capping a path node's
         // bounding-box scan at 33^3 cells and keeping integer extents representable.
         // Invalid answers retain vanilla size, just like non-finite answers.
         let usable = size
             .iter()
-            .all(|v| v.is_finite() && *v >= 0.0 && *v <= 32.0);
+            .all(|v| v.is_finite() && *v >= 0.0 && *v <= MAX_SIZE);
         Some(SizeAnswer {
             pose,
             vanilla,

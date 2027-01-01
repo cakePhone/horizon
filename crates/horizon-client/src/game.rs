@@ -857,6 +857,8 @@ struct WorldRest {
 struct WorldTableInputs {
     root: PathBuf,
     content: horizon_assets::resource_source::ResourceSource,
+    /// Whether the vanilla network recipe memo can serve this content layer.
+    content_is_inert: bool,
     conditions: horizon_world::conditions::LoadConditions,
     registry: horizon_world::registry::BlockRegistry,
     recipes_use_class_tags: bool,
@@ -1311,6 +1313,7 @@ struct Game<'a> {
     world_biomes_base: Option<Arc<Biomes>>,
     streaming: Streaming,
     lod: Option<horizon_client::lod::Lod>,
+    ending_lod: ending_lod::EndingLod,
     lod_request: Option<integrated::LodRequest>,
     lod_source_attempted: bool,
     lod_cache_invalidated: bool,
@@ -2149,6 +2152,8 @@ struct Game<'a> {
     /// block, while a lead is tied there.
     knot_ids: HashMap<[i32; 3], u32>,
     text_display_vertices: usize,
+    /// `text_display_geometry`'s blended texts, kept for their capacity.
+    blended_texts: Vec<Vertex>,
     /// Player skin downloads, and which skin each atlas skin slot holds
     /// (least recently shown first).
     skin_downloads: RefCell<horizon_client::skins::Downloader>,
@@ -2859,3 +2864,7 @@ mod camera_roll_tests;
 #[cfg(test)]
 #[path = "game/interface/tests/level_event_sound_share_tests.rs"]
 mod level_event_sound_share_tests;
+
+#[cfg(test)]
+#[path = "game/interface/tests/loading_screen_keys_tests.rs"]
+mod loading_screen_keys_tests;

@@ -266,7 +266,10 @@ impl MobTickFilter<'_> {
 /// moving (`ServerLevel.tickNonPassenger`).
 #[derive(Clone, Copy)]
 pub(in crate::game) enum PickupVehicle {
-    Boat,
+    /// With its `Entity.getBbWidth`, which a mod may have changed.
+    Boat {
+        width: f32,
+    },
     Cart,
 }
 /// Mob-system state owned by the game.
@@ -300,9 +303,10 @@ pub(super) struct Creatures {
     /// Explosion packets from a guest's turn, waiting for it to end
     /// (game/network/lan_particles.rs).
     pub lan_explosions: Vec<super::lan_particles::LanExplosion>,
-    /// The snapshot's buffer between ticks, empty: ~400 bytes a mob, so
-    /// thousands of mobs would allocate and free megabytes every tick.
+    /// Filtered vehicle passes keep their rows for the next one. The main pass
+    /// starts fresh and leaves only the allocation for the next tick.
     seen_buf: Vec<Seen>,
+    vehicle_views: horizon_client::mobs::VehicleViews,
     /// Per-tick scratch retained between creature ticks.
     event_buf: Vec<MobEvent>,
     /// The pre-tick `on_climbable` answers, retained between creature ticks
@@ -449,9 +453,9 @@ impl Game<'_> {
     /// restored, before its first tick adopts the body's archetype
     /// modifiers. A map already there (commands, armor) is kept.
     fn init_sulfur_attribute_maps(&mut self) {
-        for m in &mut self.mobs {
-            if m.species() == horizon_client::mobs::Species::SulfurCube {
-                horizon_client::mobs::armor::ensure_map(m, &self.motion.attributes);
+        for i in 0..self.mobs.len() {
+            if self.mobs[i].species() == horizon_client::mobs::Species::SulfurCube {
+                horizon_client::mobs::armor::ensure_map(&mut self.mobs[i], &self.motion.attributes);
             }
         }
     }
@@ -860,12 +864,30 @@ impl Game<'_> {
             return;
         };
         let target = self.mob_entity(mob);
-        let empty = ItemStack::new("minecraft:air", 0);
-        self.trigger_item_entity(
-            "minecraft:player_interacted_with_entity",
-            used.unwrap_or(&empty),
-            &target,
-        );
+        self.trigger_taken_click(used, &target);
+    }
+    /// The end of `Bucketable.bucketMobPickup`: `bucket` holds the mob and takes the place of the
+    /// empty one in the hand, `filled_bucket` fires, and the mob leaves its lead and the level.
+    pub(super) fn bucket_mob(&mut self, index: usize, bucket: &str) {
+        let id = self.mobs[index].id;
+        let mut filled = ItemStack::new(bucket, 1);
+        filled.extra = Some(std::sync::Arc::new(
+            horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
+        ));
+        if self.filled_result_in(self.held_slot(), filled.clone(), false) {
+            // The trigger reads the stack that `Inventory.add` emptied.
+            filled = ItemStack::new("minecraft:air", 0);
+        }
+        self.trigger_item("minecraft:filled_bucket", &filled);
+        // Leashable.dropLeash, then discard: a reward function may have taken the mob away.
+        self.break_leash(id, true, false);
+        if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {
+            mob.removed = true;
+        }
+        if let (Some(player), Some(name)) = (self.lan_acting_uuid, self.lan_acting_name.clone()) {
+            let species = bucket.trim_end_matches("_bucket");
+            self.native_player_bucket_entity(player, &name, id as i32, species);
+        }
     }
     /// Right click on a mob (Mob.interact / mobInteract), on the mob under the
     /// crosshair or on the one a guest's interact packet named: returns true

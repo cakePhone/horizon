@@ -86,8 +86,8 @@ pub(super) struct LanHost {
     pub play: horizon_client::fast_hash::FxHashMap<u32, super::lan_actions::GuestPlay>,
     /// Each guest's menu owners, outside `play` (`as_guest` lifts that).
     pub menus: horizon_client::fast_hash::FxHashMap<u32, super::lan_menus::GuestMenus>,
-    /// Blocks broken this tick (their sound is a level event for the guests).
-    pub broken: Vec<[f64; 3]>,
+    /// Blocks broken this tick and their break sounds (a level event for the guests).
+    pub broken: Vec<([f64; 3], std::sync::Arc<str>)>,
     /// Hurt time, death and swing time (while swinging) of the mobs guests
     /// see; the players' hurt time by entity id.
     pub(in crate::game) mob_state: HashMap<super::Dim, HashMap<u32, (i32, bool, Option<i32>)>>,
@@ -215,6 +215,7 @@ impl LanHost {
             guest.trace_handoff("split");
         }
         r.hub.guests.extend(guests);
+        r.hub.hold_guests();
         for conn in conns {
             if let Some(p) = self.play.remove(conn) {
                 r.play.insert(*conn, p);
@@ -253,6 +254,7 @@ impl LanHost {
         }
         let mut guest = self.hub.hand_guests(&[conn]).pop()?;
         self.hub.keep_scoreboard_away(&guest);
+        self.hub.hold_on_the_way(conn);
         let (theirs, others) = std::mem::take(&mut self.events)
             .into_iter()
             .partition(|event| event.follows(&guest));
@@ -294,6 +296,7 @@ impl LanHost {
         }
         kit.guest.trace_handoff("transfer");
         self.hub.guests.push(kit.guest);
+        self.hub.hold_guests();
         self.hub.restore_guest_order();
     }
 

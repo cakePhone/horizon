@@ -564,34 +564,55 @@ pub fn run(dir: &Path) -> Result<(), String> {
             ),
         );
         shared.set_phase(Phase::Restarting);
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            // The supervise loop is not running during backoff: a panel's force-stop must
-            // still end the supervisor here instead of starting another engine.
-            if force_stop.load(Ordering::SeqCst) {
-                handle_force_stop(&shared);
-                return Ok(());
-            }
-            if signals::requests() > 0 || shared.stop.load(Ordering::SeqCst) {
-                shared.proxy(|p| p.game_exited(true));
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(100));
+        if !wait_restart(&shared, &console, &force_stop, wait) {
+            return Ok(());
         }
     }
 }
 
-/// Console lines typed while one of the owner's commands runs: whether one asks to stop.
-fn stop_typed(shared: &Shared, console: &mpsc::Receiver<String>) -> bool {
+/// Waits before the game starts again after a crash; false once something ends the server. The
+/// supervise loop is not running then, so the console, a signal and a panel are looked at here.
+fn wait_restart(
+    shared: &Arc<Shared>,
+    console: &mpsc::Receiver<String>,
+    force_stop: &AtomicBool,
+    wait: Duration,
+) -> bool {
+    let until = Instant::now() + wait;
+    loop {
+        // A panel's force-stop must end the supervisor instead of starting another engine.
+        if force_stop.load(Ordering::SeqCst) {
+            handle_force_stop(shared);
+            return false;
+        }
+        let typed = stop_typed(
+            shared,
+            console,
+            "The game restarts by itself after a crash: type `stop` to end the server",
+        );
+        if typed || signals::requests() > 0 || shared.stop.load(Ordering::SeqCst) {
+            shared.proxy(|p| p.game_exited(true));
+            return false;
+        }
+        // Only now, so that a stop from the last sleep still counts.
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+const HOOK_RUNNING: &str =
+    "A command of server.toml's [launch] is running, not the game: type `stop` to end the server";
+
+/// Console lines typed while no game reads them: whether one asks to stop. `other` answers the rest.
+fn stop_typed(shared: &Shared, console: &mpsc::Receiver<String>, other: &str) -> bool {
     let mut stop = false;
     while let Ok(line) = console.try_recv() {
         match line.trim().trim_start_matches('/') {
             "stop" | "horizon:force-stop" => stop = true,
-            _ => note(
-                shared,
-                "INFO",
-                "A command of server.toml's [launch] is running, not the game: type `stop` to end the server",
-            ),
+            _ => note(shared, "INFO", other),
         }
     }
     stop
@@ -613,7 +634,7 @@ fn run_before(
     shared.set_phase(Phase::Starting);
     note(shared, "INFO", "Running the command before the game");
     let ended = hooks::run(shared, dir, "before", line, &launch, &[], || {
-        stop_typed(shared, console)
+        stop_typed(shared, console, HOOK_RUNNING)
             || force_stop.load(Ordering::SeqCst)
             || signals::requests() > 0
             || shared.stop.load(Ordering::SeqCst)
@@ -668,7 +689,7 @@ fn run_after(
     let vars = [("HORIZON_SERVER_EXIT", how)];
     let ended = hooks::run(shared, dir, "after", line, &config.launch, &vars, || {
         let requests = signals::requests();
-        let request = stop_typed(shared, console)
+        let request = stop_typed(shared, console, HOOK_RUNNING)
             | shared.stop.swap(false, Ordering::SeqCst)
             | (requests > handled);
         handled = requests;
@@ -1148,7 +1169,10 @@ fn schedule_backups(shared: Arc<Shared>) {
     let _ = thread::Builder::new()
         .name("backups".into())
         .spawn(move || {
-            let mut last = Instant::now();
+            // The last automatic backup, and how old it was at that moment. The newest one in
+            // the folder counts too: a server that is ended before the interval has passed
+            // would otherwise never get one.
+            let mut last: Option<(Instant, Duration)> = None;
             // A restart refused the last try: the zip was not made, so the next
             // tick tries again instead of waiting out another whole interval.
             let mut retry = false;
@@ -1160,15 +1184,19 @@ fn schedule_backups(shared: Arc<Shared>) {
                 let Ok(Some(every)) = config.backups.interval() else {
                     continue;
                 };
+                let now = Instant::now();
+                let made = *last.get_or_insert_with(|| {
+                    let age = backup::auto_age(&shared.dir, &config, std::time::SystemTime::now());
+                    (now, age.unwrap_or(Duration::MAX))
+                });
                 if shared.state.lock().unwrap().phase != Phase::Running {
                     continue;
                 }
-                let now = Instant::now();
-                if !backup_due(last, every, retry, now) {
+                if !backup_due(made, every, retry, now) {
                     continue;
                 }
                 retry = false;
-                last = now;
+                last = Some((now, Duration::ZERO));
                 match shared.back_up_with_config(&backup::auto_name(std::time::SystemTime::now())) {
                     Ok(made) => {
                         note(
@@ -1203,9 +1231,11 @@ fn schedule_backups(shared: Arc<Shared>) {
 }
 
 /// Whether the automatic backup is due: the interval has passed since the last
-/// one, or that one was refused because a restart still had the old game saving.
-fn backup_due(last: Instant, every: Duration, retry: bool, now: Instant) -> bool {
-    retry || now.duration_since(last) >= every
+/// one (`last`: a moment, and that backup's age then), or that one was refused
+/// because a restart still had the old game saving.
+fn backup_due(last: (Instant, Duration), every: Duration, retry: bool, now: Instant) -> bool {
+    let (at, age) = last;
+    retry || now.duration_since(at).saturating_add(age) >= every
 }
 
 /// How a finished game run is classified (the `supervise` loop's exit match):

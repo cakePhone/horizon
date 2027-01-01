@@ -6,6 +6,7 @@ use crate::{
     fastutil_order::{HashSetOrder, OpenOrder},
     registries::Registries,
     text::{self, Style, Text},
+    uuid::uuid_chars,
 };
 use horizon_core::nbt::Tag;
 use serde_json::Value;
@@ -584,10 +585,49 @@ impl Team {
     }
 }
 
+/// Shared size estimates for cached team names and sidebar draws.
+pub mod cache_size {
+    use super::{Text, Value};
+
+    /// Takes the size of `c`'s tree off `left`: false once there is none left.
+    pub fn fits(c: &Value, left: &mut usize) -> bool {
+        let own = 32
+            + match c {
+                Value::String(s) => s.len(),
+                Value::Object(o) => o.keys().map(String::len).sum(),
+                _ => 0,
+            };
+        let Some(rest) = left.checked_sub(own) else {
+            return false;
+        };
+        *left = rest;
+        match c {
+            Value::Array(parts) => parts.iter().all(|part| fits(part, left)),
+            Value::Object(o) => o.values().all(|value| fits(value, left)),
+            _ => true,
+        }
+    }
+
+    /// [`fits`] for the spans `text` draws, their styles and hovers included: a short
+    /// translation can repeat its arguments into far more than its component's size.
+    pub fn drawn_fits(text: &Text, left: &mut usize) -> bool {
+        text.spans.iter().all(|span| {
+            let Some(rest) = left.checked_sub(
+                std::mem::size_of_val(span) + span.text.len() + span.style.owned_bytes(),
+            ) else {
+                return false;
+            };
+            *left = rest;
+            (span.style.hover.as_deref()).is_none_or(|hover| drawn_fits(hover, left))
+        })
+    }
+}
+
 /// Team names formatted before. An answer is kept only when the prefix and the suffix are plain
 /// literal text, so it depends on nothing but what it is kept with: no language, key binding or
 /// other state that could change under it.
 mod kept_names {
+    use super::cache_size::{drawn_fits, fits};
     use super::{Comp, Team, Text};
     use serde_json::Value;
     use std::cell::RefCell;
@@ -610,39 +650,6 @@ mod kept_names {
 
     thread_local! {
         static KEPT: RefCell<Vec<Option<Kept>>> = const { RefCell::new(Vec::new()) };
-    }
-
-    /// Takes the size of `c`'s tree off `left`: false once there is none left.
-    fn fits(c: &Value, left: &mut usize) -> bool {
-        let own = 32
-            + match c {
-                Value::String(s) => s.len(),
-                Value::Object(o) => o.keys().map(String::len).sum(),
-                _ => 0,
-            };
-        let Some(rest) = left.checked_sub(own) else {
-            return false;
-        };
-        *left = rest;
-        match c {
-            Value::Array(parts) => parts.iter().all(|part| fits(part, left)),
-            Value::Object(o) => o.values().all(|value| fits(value, left)),
-            _ => true,
-        }
-    }
-
-    /// [`fits`] for the spans `text` draws, their styles and hovers included: a short
-    /// translation can repeat its arguments into far more than its component's size.
-    fn drawn_fits(text: &Text, left: &mut usize) -> bool {
-        text.spans.iter().all(|span| {
-            let Some(rest) = left.checked_sub(
-                std::mem::size_of_val(span) + span.text.len() + span.style.owned_bytes(),
-            ) else {
-                return false;
-            };
-            *left = rest;
-            (span.style.hover.as_deref()).is_none_or(|hover| drawn_fits(hover, left))
-        })
     }
 
     /// Whether `c` draws the same whenever it is read.
@@ -1007,6 +1014,21 @@ fn team_charge(team: &Team) -> usize {
         .saturating_add(64)
 }
 
+/// At least the bytes [`Scoreboard::state_bytes`] would count, so that a server's changes are
+/// held to [`MAX_SCOREBOARD_BYTES`] without counting the whole board after each of them.
+#[derive(Clone, Debug, Default)]
+struct SizeEstimate {
+    bytes: usize,
+    /// Changes left until the board is counted again, however small the estimate is.
+    changes_left: u16,
+}
+/// Not part of what a board holds.
+impl PartialEq for SizeEstimate {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// `Scoreboard`: objectives, scores, display slots and teams, kept in the
 /// iteration orders of vanilla's hash maps.
 #[derive(Clone, Debug, PartialEq)]
@@ -1027,6 +1049,7 @@ pub struct Scoreboard {
     /// Team name to its index in `teams`; rebuilt whenever `teams` is reordered.
     team_index: HashMap<String, usize>,
     team_of: BTreeMap<String, String>,
+    size: SizeEstimate,
 }
 impl Default for Scoreboard {
     fn default() -> Self {
@@ -1041,6 +1064,7 @@ impl Default for Scoreboard {
             team_order: OpenOrder::default(),
             team_index: HashMap::new(),
             team_of: BTreeMap::new(),
+            size: SizeEstimate::default(),
         }
     }
 }
@@ -1099,6 +1123,41 @@ impl Scoreboard {
             .saturating_add(self.team_of.iter().fold(0usize, |sum, (player, team)| {
                 sum.saturating_add(player.len().saturating_add(team.len()).saturating_add(32))
             }))
+    }
+    /// Whether the board is within [`MAX_SCOREBOARD_BYTES`] after a change that added `grew`
+    /// bytes at most. Counts the board only where the estimate passes the limit or is old, so
+    /// the answer is the one counting it each time gives, as long as every change asks. Edits
+    /// that don't ask are for [`Self::try_add_team`] and [`Self::try_add_objective`], which
+    /// always count.
+    fn fits(&mut self, grew: usize) -> bool {
+        if self.size.changes_left > 0 {
+            self.size.changes_left -= 1;
+            self.size.bytes = self.size.bytes.saturating_add(grew);
+            if self.size.bytes <= MAX_SCOREBOARD_BYTES {
+                return true;
+            }
+        }
+        let bytes = self.state_bytes();
+        self.size = SizeEstimate {
+            bytes,
+            changes_left: 1024,
+        };
+        bytes <= MAX_SCOREBOARD_BYTES
+    }
+    /// Whether the board is within [`MAX_SCOREBOARD_BYTES`] after a server changed team `name`
+    /// and put `joined` on it.
+    pub fn fits_with_team(&mut self, name: &str, joined: &[String]) -> bool {
+        // All of the team, not only what changed; a player's old team only shrinks.
+        let team = self.team(name).map_or(0, team_charge);
+        let grew = joined.iter().fold(team, |sum, player| {
+            sum.saturating_add(player.len().saturating_add(name.len()).saturating_add(32))
+        });
+        self.fits(grew)
+    }
+    /// [`fits_with_team`](Self::fits_with_team) after a server added or changed objective `name`.
+    pub fn fits_with_objective(&mut self, name: &str) -> bool {
+        let grew = self.objective(name).map_or(0, objective_charge);
+        self.fits(grew)
     }
     pub fn objective(&self, name: &str) -> Option<&Objective> {
         self.objectives.iter().find(|o| o.name == name)
@@ -1336,6 +1395,11 @@ impl Scoreboard {
         self.team_of.keys().map(String::as_str)
     }
 
+    /// Whether the entity with this UUID is on a team by its own name.
+    pub fn uuid_on_team(&self, uuid: &[i32; 4]) -> bool {
+        std::str::from_utf8(&uuid_chars(*uuid)).is_ok_and(|name| self.team_of.contains_key(name))
+    }
+
     // teams
     pub fn team(&self, name: &str) -> Option<&Team> {
         self.team_index.get(name).and_then(|&i| self.teams.get(i))
@@ -1372,13 +1436,21 @@ impl Scoreboard {
         {
             return None;
         }
+        Some(self.push_team(name))
+    }
+    /// [`Self::try_add_team`] without counting the board: for a caller that asks
+    /// [`fits_with_team`](Self::fits_with_team) once it has filled the team in.
+    pub fn push_team(&mut self, name: &str) -> &mut Team {
+        if self.team(name).is_some() {
+            return self.team_mut(name).expect("just found");
+        }
         // Appended in arrival order, no re-rank: re-sorting per peer add made
         // building a many-team board quadratic. The streamed order (saving,
         // spectator list) still comes from `team_order` (see `teams_streamed`).
         self.team_index.insert(name.to_owned(), self.teams.len());
         self.teams.push(Team::new(name));
         self.team_order.insert(name);
-        self.team_mut(name)
+        self.team_mut(name).expect("just added")
     }
     /// `getPlayerTeams().stream()` (what saving uses).
     pub fn teams_streamed(&self) -> Vec<&Team> {
@@ -1793,6 +1865,59 @@ mod tests {
     }
 
     #[test]
+    fn team_changes_are_refused_exactly_past_the_byte_limit() {
+        let mut sb = Scoreboard::default();
+        let mut refused = false;
+        // About 3 MiB a team: its name, its prefix and its name again with its member.
+        for i in 0..40 {
+            let name = format!("{i}{}", "n".repeat(1 << 20));
+            let fits = {
+                sb.push_team(&name).prefix = literal(&"p".repeat(1 << 20));
+                let players = [format!("player{i}")];
+                sb.add_to_team(&players[0], &name);
+                // Changes that add nothing never pass the limit on their own.
+                (0..50).all(|_| sb.fits_with_team(&name, &players))
+            };
+            let counted = sb.state_bytes();
+            if !fits {
+                assert!(counted > MAX_SCOREBOARD_BYTES, "{counted}");
+                refused = true;
+                break;
+            }
+            assert!(counted <= MAX_SCOREBOARD_BYTES, "{counted}");
+        }
+        assert!(refused);
+    }
+
+    #[test]
+    fn a_team_is_refused_after_another_was_filled_in_directly() {
+        let mut sb = Scoreboard::default();
+        // A server's packet before it leaves a small estimate.
+        sb.push_team("packet");
+        assert!(sb.fits_with_team("packet", &[]));
+        let a = sb.try_add_team("a").unwrap();
+        a.prefix = literal(&"p".repeat(MAX_SCOREBOARD_BYTES));
+        assert!(sb.try_add_team("b").is_none());
+    }
+
+    #[test]
+    fn a_team_is_refused_after_an_objective_took_the_last_bytes() {
+        let mut sb = Scoreboard::default();
+        assert!(sb.try_add_team("seed").is_some());
+        let mut add = |name: &str, text: usize| {
+            let text = literal(&"x".repeat(text));
+            sb.try_add_objective(name, "dummy", text, RenderType::Integer, false, None)
+        };
+        assert!(add("most", MAX_SCOREBOARD_BYTES - 10_000));
+        assert!(!add("too much", 10_000));
+        assert!(add("rest", 9_000));
+        // A few hundred bytes are left: some teams fit, and the limit still holds.
+        let teams = (0..10_000).take_while(|i| sb.try_add_team(&format!("t{i}")).is_some());
+        assert!(teams.count() < 20);
+        assert!(sb.state_bytes() <= MAX_SCOREBOARD_BYTES);
+    }
+
+    #[test]
     fn memberships_for_missing_teams_and_emptied_teams_stay_bounded() {
         let mut sb = Scoreboard::default();
         // Joining a team that does not exist retains nothing.
@@ -1814,6 +1939,46 @@ mod tests {
         assert!(team.players.is_empty());
         assert!(team.players.retained_bytes() > 0);
         assert!(sb.state_bytes() >= team.players.retained_bytes());
+    }
+
+    #[test]
+    fn uuid_members_follow_joins_moves_and_removed_teams() {
+        const PIG: &str = "00000001-0002-0003-0004-000500000006";
+        const COW: &str = "ffffffff-0002-0003-0004-000500000006";
+        let (pig, cow) = (
+            [1, 0x0002_0003, 0x0004_0005, 6],
+            [-1, 0x0002_0003, 0x0004_0005, 6],
+        );
+        let mut sb = Scoreboard::default();
+        sb.add_team("a");
+        sb.add_team("b");
+        sb.add_to_team(PIG, "a");
+        sb.add_to_team(&COW.to_uppercase(), "a");
+        assert!(sb.uuid_on_team(&pig));
+        assert!(!sb.uuid_on_team(&cow), "an entity's name is lower case");
+        sb.add_to_team(COW, "a");
+        sb.add_to_team(PIG, "b");
+        sb.remove_from_team(&COW.to_uppercase());
+        assert!(sb.uuid_on_team(&pig) && sb.uuid_on_team(&cow));
+        sb.remove_team("a");
+        assert!(sb.uuid_on_team(&pig) && !sb.uuid_on_team(&cow));
+        sb.remove_from_team(PIG);
+        assert!(!sb.uuid_on_team(&pig));
+    }
+
+    #[test]
+    fn a_removed_team_of_uuids_leaves_no_charge() {
+        let mut sb = Scoreboard::default();
+        sb.add_team("kept");
+        assert!(sb.add_to_team("00000001-0002-0003-0004-000500000006", "kept"));
+        let before = sb.state_bytes();
+        sb.add_team("gone");
+        for i in 0..1000 {
+            assert!(sb.add_to_team(&format!("{i:08x}-0000-0000-0000-000000000000"), "gone"));
+        }
+        assert!(sb.state_bytes() > before + 1000 * 36);
+        sb.remove_team("gone");
+        assert_eq!(sb.state_bytes(), before);
     }
 
     #[test]

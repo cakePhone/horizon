@@ -123,6 +123,167 @@ fn home(name: &str) -> PathBuf {
 
 const NONE: &dyn Fn(&str, f32) = &|_, _| {};
 
+fn fabric_jar(metadata: &str) -> Vec<u8> {
+    fabric_bundle(metadata, None)
+}
+
+fn fabric_bundle(metadata: &str, nested: Option<&[u8]>) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(metadata.as_bytes()).unwrap();
+    if let Some(bytes) = nested {
+        zip.start_file("nested.jar", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+impl Fake {
+    fn fabric(&mut self, project: &str, number: &str, needs: &[&str], metadata: &str) {
+        self.release(project, Kind::Mod, number, &["1.21.1"], &["fabric"], needs);
+        let body = fabric_jar(metadata);
+        let file = &mut self.versions.get_mut(project).unwrap()[0].files[0];
+        file.size = body.len() as u64;
+        file.sha512 = Some(format!("{:x}", sha2::Sha512::digest(&body)));
+        self.bytes.insert(file.url.clone(), body);
+    }
+}
+
+#[test]
+fn fabric_batch_can_reuse_a_filename_released_by_a_dependency_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.release("lib", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    install(&fake, &t, &fake.project("lib").unwrap(), home, NONE).unwrap();
+    fake.release("lib", Kind::Mod, "2", &["1.21.1"], &["fabric"], &[]);
+    fake.release("addon", Kind::Mod, "1", &["1.21.1"], &["fabric"], &["lib"]);
+    fake.versions.get_mut("addon").unwrap()[0].files[0].name = "lib-1.jar".into();
+    install(&fake, &t, &fake.project("addon").unwrap(), home, NONE).unwrap();
+    assert_eq!(fs::read(home.join("mods/lib-1.jar")).unwrap(), b"addon 1");
+    assert_eq!(fs::read(home.join("mods/lib-2.jar")).unwrap(), b"lib 2");
+}
+
+#[test]
+fn fabric_defers_to_loader_for_alternative_providers_and_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join("mods")).unwrap();
+    fs::write(
+        home.join("mods/lib.jar"),
+        fabric_jar(r#"{"id":"lib","version":"1"}"#),
+    )
+    .unwrap();
+    let addon = home.join("download");
+    let changes = [installed::FileChange {
+        old: None,
+        new: Some(("mods/addon.jar", &addon)),
+        directory: false,
+    }];
+    let metadata =
+        r#"{"id":"addon","version":"1","depends":{"lib":">=2"},"jars":[{"file":"nested.jar"}]}"#;
+    for bundled in [
+        r#"{"id":"lib","version":"2"}"#,
+        r#"{"id":"compat","version":"2","provides":["lib"]}"#,
+    ] {
+        fs::write(&addon, fabric_bundle(metadata, Some(&fabric_jar(bundled)))).unwrap();
+        check_dependencies(home, &changes).unwrap();
+    }
+    let unrelated = fabric_jar(r#"{"id":"other","version":"2"}"#);
+    fs::write(&addon, fabric_bundle(metadata, Some(&unrelated))).unwrap();
+    assert!(check_dependencies(home, &changes)
+        .unwrap_err()
+        .contains("lib >=2"));
+    fs::create_dir(home.join("config")).unwrap();
+    fs::write(
+        home.join("config/fabric_loader_dependencies.json"),
+        r#"{"version":1,"overrides":{"addon":{"depends":{}}}}"#,
+    )
+    .unwrap();
+    check_dependencies(home, &changes).unwrap();
+}
+
+#[test]
+fn a_fabric_pin_conflict_rejects_the_whole_install_before_replacing_jars() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.fabric(
+        "base",
+        "13",
+        &[],
+        r#"{"id":"sodium","version":"0.8.13+mc1.21.1"}"#,
+    );
+    fake.fabric("iris", "1", &[], r#"{"id":"iris","version":"1"}"#);
+    fake.versions.get_mut("iris").unwrap()[0].pinned = vec![("base".into(), "base@13".into())];
+    install(&fake, &t, &fake.project("iris").unwrap(), home, NONE).unwrap();
+    let before = fs::read(home.join(installed::MANIFEST)).unwrap();
+    fake.fabric("other", "1", &[], r#"{"id":"other","version":"1"}"#);
+    fake.fabric(
+        "base",
+        "15",
+        &[],
+        r#"{"id":"sodium","version":"0.8.15+mc1.21.1"}"#,
+    );
+    fake.fabric(
+        "extra",
+        "1",
+        &["other", "base"],
+        r#"{
+        "id":"sodium-extra","version":"0.9.7","depends":{"sodium":"0.8.15+mc1.21.1"}
+    }"#,
+    );
+    let addon = fake.project("extra").unwrap();
+    let error = install(&fake, &t, &addon, home, NONE).unwrap_err();
+    for part in ["sodium-extra", "sodium 0.8.15", "0.8.13"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert_eq!(fs::read(home.join(installed::MANIFEST)).unwrap(), before);
+    assert!(!home.join("mods/other-1.jar").exists());
+    assert!(!home.join("mods/extra-1.jar").exists());
+    assert!(home.join("mods/base-13.jar").is_file());
+
+    remove(home, "iris").unwrap();
+    install(&fake, &t, &addon, home, NONE).unwrap();
+    assert!(!home.join("mods/base-13.jar").exists());
+    assert!(home.join("mods/base-15.jar").is_file());
+    assert!(home.join("mods/extra-1.jar").is_file());
+}
+
+#[test]
+fn fabric_updates_respect_enabled_manual_mods_and_alternative_ranges() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    fs::create_dir(home.join("mods")).unwrap();
+    let jar = home.join("mods/manual.jar");
+    fs::write(
+        &jar,
+        fabric_jar(
+            r#"{
+        "id":"manual","version":"1","depends":{"lib":["1.x",">=2.1 <3"]}
+    }"#,
+        ),
+    )
+    .unwrap();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    fake.fabric("lib", "2", &[], r#"{"id":"lib","version":"2.2.0"}"#);
+    let lib = fake.project("lib").unwrap();
+    install(&fake, &t, &lib, home, NONE).unwrap();
+    fake.fabric("lib", "3", &[], r#"{"id":"lib","version":"3.0.0"}"#);
+    let error = install(&fake, &t, &lib, home, NONE).unwrap_err();
+    assert!(error.contains("manual"), "{error}");
+    assert!(home.join("mods/lib-2.jar").exists());
+    fs::rename(jar, home.join("mods/manual.jar.disabled")).unwrap();
+    install(&fake, &t, &lib, home, NONE).unwrap();
+    assert!(home.join("mods/lib-3.jar").exists());
+}
+
 #[test]
 fn picks_the_newest_file_for_the_version_and_loader() {
     let mut fake = Fake::default();
@@ -285,6 +446,127 @@ fn installs_jars_with_dependencies_then_updates_and_removes() {
     let _ = fs::remove_dir_all(&home);
 }
 
+#[test]
+fn a_newer_fabric_file_does_not_make_a_preferred_quilt_release_look_held() {
+    let home = home("quilt-pin");
+    let t = target("1.21.1", Some("quilt"));
+    let mut fake = Fake::default();
+    fake.release("lib", Kind::Mod, "2", &["1.21.1"], &["quilt"], &[]);
+    fake.release("lib", Kind::Mod, "3", &["1.21.1"], &["fabric"], &[]);
+    fake.release("app", Kind::Mod, "1", &["1.21.1"], &["quilt"], &[]);
+    fake.versions.get_mut("app").unwrap()[0].pinned = vec![("lib".into(), "lib@2".into())];
+    install(&fake, &t, &fake.project("app").unwrap(), &home, NONE).unwrap();
+    let installed = Installed::load(&home).unwrap();
+    let lib = installed.lookup("lib").unwrap();
+    assert!(offer_for(&fake, &t, &home, lib).unwrap().is_none());
+    let _ = fs::remove_dir_all(&home);
+}
+
+fn disabled_iris() -> (tempfile::TempDir, Fake, Target, Entry, Entry) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let t = target("1.21.1", Some("fabric"));
+    let mut fake = Fake::default();
+    for version in ["0.8.13", "0.8.14", "0.8.15"] {
+        fake.release("Sodium", Kind::Mod, version, &["1.21.1"], &["fabric"], &[]);
+    }
+    fake.release("Iris", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    fake.versions.get_mut("Iris").unwrap()[0].pinned =
+        vec![("Sodium".into(), "Sodium@0.8.13".into())];
+    let iris = fake.project("Iris").unwrap();
+    let mut done = install(&fake, &t, &iris, home, NONE).unwrap();
+    let iris = done.pop().unwrap();
+    set_on(home, &iris, false).unwrap();
+    // The next Iris release adds a dependency and changes its Sodium pin.
+    fake.release("lib", Kind::Mod, "1", &["1.21.1"], &["fabric"], &[]);
+    fake.release("Iris", Kind::Mod, "2", &["1.21.1"], &["fabric"], &["lib"]);
+    fake.versions.get_mut("Iris").unwrap()[0].pinned =
+        vec![("Sodium".into(), "Sodium@0.8.14".into())];
+    (dir, fake, t, iris, done.pop().unwrap())
+}
+
+#[test]
+fn a_disabled_mod_releases_the_update_and_its_held_label() {
+    let (dir, fake, t, iris, sodium) = disabled_iris();
+    let home = dir.path();
+    let offer = || offer_for(&fake, &t, home, &sodium).unwrap().unwrap();
+    assert_eq!(offer().held_label(), None);
+    assert_eq!(offer().number, "0.8.15");
+
+    set_on(home, &sodium, false).unwrap();
+    assert_eq!(
+        set_on(home, &iris, true).unwrap().as_deref(),
+        Some("Iris needs Sodium, which is off or missing.")
+    );
+    set_on(home, &iris, false).unwrap();
+    set_on(home, &sodium, true).unwrap();
+
+    // Neither name, then both: only a loadable jar holds the pin.
+    let jar = home.join(&iris.file);
+    let disabled = home.join(format!("{}.disabled", iris.file));
+    fs::remove_file(&disabled).unwrap();
+    assert_eq!(offer().number, "0.8.15");
+    fs::write(&jar, b"active").unwrap();
+    fs::write(&disabled, b"off").unwrap();
+    assert_eq!(
+        offer().held_label().as_deref(),
+        Some("Held at 0.8.13 by Iris")
+    );
+    assert!(remove(home, "Iris").is_err());
+    assert_eq!(fs::read(jar).unwrap(), b"active");
+    assert_eq!(fs::read(disabled).unwrap(), b"off");
+}
+
+#[test]
+fn a_disabled_mod_skips_its_dependencies_until_enabled_again() {
+    let (dir, fake, t, _, _) = disabled_iris();
+    let home = dir.path();
+    let sodium = fake.project("Sodium").unwrap();
+    let newer = install(&fake, &t, &sodium, home, NONE).unwrap().remove(0);
+    assert_eq!(newer.number, "0.8.15");
+    install(&fake, &t, &fake.project("Iris").unwrap(), home, NONE).unwrap();
+    assert!(home.join("mods/Iris-2.jar.disabled").is_file());
+    assert!(!home.join("mods/lib-1.jar").exists());
+    assert!(home.join("mods/Sodium-0.8.15.jar").is_file());
+    let list = Installed::load(home).unwrap();
+    let iris = list.lookup("Iris").unwrap();
+    let warning = set_on(home, iris, true).unwrap().unwrap();
+    assert_eq!(
+        warning,
+        "The launcher didn't install all the mods Iris needs. Check your mods folder.\n\
+         Iris needs a different version of Sodium. 0.8.15 is installed."
+    );
+    let offer = offer_for(&fake, &t, home, &newer).unwrap().unwrap();
+    assert_eq!(offer.label(), "Update to 0.8.14");
+    install(&fake, &t, &sodium, home, NONE).unwrap();
+    assert!(home.join("mods/Sodium-0.8.14.jar").is_file());
+}
+
+#[test]
+fn a_shared_dependency_follows_its_pins_even_if_the_disabled_mod_comes_first() {
+    let (dir, mut fake, t, _, _) = disabled_iris();
+    let home = dir.path();
+    fake.release("Sodium", Kind::Mod, "0.8.16", &["1.21.1"], &["fabric"], &[]);
+    fake.versions.get_mut("lib").unwrap()[0].pinned =
+        vec![("Sodium".into(), "Sodium@0.8.15".into())];
+    let needs = ["Iris", "lib"];
+    fake.release("A", Kind::Mod, "1", &["1.21.1"], &["fabric"], &needs);
+    install(&fake, &t, &fake.project("A").unwrap(), home, NONE).unwrap();
+    assert!(home.join("mods/Sodium-0.8.15.jar").is_file());
+}
+
+#[test]
+fn resource_packs_still_hold_pins() {
+    let (dir, mut fake, t, _, sodium) = disabled_iris();
+    let home = dir.path();
+    let pack = Kind::ResourcePack;
+    fake.release("pack", pack, "1", &["1.21.1"], &["minecraft"], &[]);
+    fake.versions.get_mut("pack").unwrap()[0].pinned =
+        vec![("Sodium".into(), sodium.version.clone())];
+    install(&fake, &t, &fake.project("pack").unwrap(), home, NONE).unwrap();
+    assert!(update_for(&fake, &t, home, &sodium).unwrap().is_none());
+}
+
 /// Iris pins one Sodium version (#25546): that one is installed, kept when it is there already,
 /// and put back over a newer one.
 #[test]
@@ -334,6 +616,14 @@ fn installs_the_version_a_dependency_is_pinned_to() {
     assert!(update_for(&fake, &t, &home, &entry("sodium"))
         .unwrap()
         .is_none());
+    let offer = |source: &Fake| offer_for(source, &t, &home, &entry("sodium")).unwrap();
+    assert_eq!(
+        offer(&fake).unwrap().held_label().as_deref(),
+        Some("Held at 0.9.4 by iris")
+    );
+    fake.versions.get_mut("sodium").unwrap()[0].loaders = vec!["forge".into()];
+    assert!(offer(&fake).is_none());
+    fake.versions.get_mut("sodium").unwrap()[0].loaders = vec!["fabric".into()];
     // Without Iris, Sodium updates again.
     remove(&home, "iris").unwrap();
     let newer = update_for(&fake, &t, &home, &entry("sodium")).unwrap();

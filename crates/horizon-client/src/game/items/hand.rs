@@ -12,7 +12,7 @@ use horizon_client::{
     interaction_input::{Button, click_queue},
     items::ItemStack,
 };
-use std::cell::Cell;
+use std::cell::{Cell, LazyCell};
 
 thread_local! {
     /// Nesting depth of `can_harvest_block`, `player_harvest_check`, and `player_break_speed`
@@ -564,9 +564,12 @@ impl Game<'_> {
             && self
                 .crosshair
                 .with_reach(block_reach, || {
+                    // Attack and use classify objects differently and each runs targeting
+                    // hooks. Only the mob ray is identical, including a miss at this reach.
+                    let mob = LazyCell::new(|| self.mob_hit());
                     [true, false]
                         .into_iter()
-                        .filter_map(|attacking| self.crosshair_entity(attacking))
+                        .filter_map(|attacking| self.crosshair_entity_with_mob(attacking, || *mob))
                         .map(|p| p.distance)
                         .reduce(f64::min)
                 })
@@ -1432,7 +1435,7 @@ impl Game<'_> {
     }
     fn block_is_empty_lectern_at(&self, pos: [i32; 3]) -> bool {
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        &*self.res.facts().get(state).name == "minecraft:lectern"
+        super::books::is_lectern(&self.res.facts().get(state).name)
             && self
                 .pack
                 .assets
@@ -1451,11 +1454,7 @@ impl Game<'_> {
         if self.block_is_empty_lectern_at(pos) {
             return false;
         }
-        let id = &*self
-            .res
-            .facts()
-            .get(self.world.block(pos[0], pos[1], pos[2]))
-            .name;
+        let id = self.menu_block_at(pos);
         let name = id.trim_start_matches("minecraft:");
         match name {
             // BlockBehaviour.getMenuProvider.

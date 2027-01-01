@@ -215,30 +215,34 @@ fn a_hidden_part_leaves_the_body_but_not_its_armour() {
     let (mob, data) = humanoid_zombie();
     let atlas = |_: &str| Some([0.0, 0.0, 1.0, 1.0]);
     let armour = mob.kind.model.clone();
-    let extra = [(&*armour, [0.0, 0.0, 1.0, 1.0], 0xFFFF_FFFF, 0, false)];
+    let extra = [(&armour, [0.0, 0.0, 1.0, 1.0], 0xFFFF_FFFF, 0, false)];
     let hide = |parts: &[mod_api::HumanoidPart]| {
         let mut hidden = mod_api::HiddenParts::default();
         parts.iter().for_each(|part| hidden.hide(*part));
         hidden
     };
-    let draw_parts = |hidden: mod_api::HiddenParts, extra: &[(&Part, [f32; 4], u32, u32, bool)]| {
-        let (mut out, mut parts) = (Vec::new(), None);
-        render_with_hidden(
-            &mob,
-            0.5,
-            glam::DVec3::ZERO,
-            &atlas,
-            0xf0f0,
-            &data,
-            &Default::default(),
-            extra,
-            hidden,
-            Some(&mut parts),
-            &mut out,
-        );
-        (out.len(), parts.expect("a humanoid"))
+    let draw_parts =
+        |hidden: mod_api::HiddenParts,
+         extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)]| {
+            let (mut out, mut parts) = (Vec::new(), None);
+            render_with_hidden(
+                &mob,
+                0.5,
+                glam::DVec3::ZERO,
+                &atlas,
+                0xf0f0,
+                &data,
+                &Default::default(),
+                extra,
+                hidden,
+                Some(&mut parts),
+                &mut out,
+            );
+            (out.len(), parts.expect("a humanoid"))
+        };
+    let draw = |hidden, extra: &[(&std::sync::Arc<Part>, [f32; 4], u32, u32, bool)]| {
+        draw_parts(hidden, extra).0
     };
-    let draw = |hidden, extra: &[(&Part, [f32; 4], u32, u32, bool)]| draw_parts(hidden, extra).0;
     let whole = draw(hide(&[]), &[]);
     let one_face = 4;
     assert_eq!(
@@ -1122,13 +1126,30 @@ fn held_transforms_match_the_standalone_layer_for_both_arms() {
     mob.extra.set_main_hand(Some("minecraft:iron_sword".into()));
     mob.anim.attack_anim = 0.6;
     mob.body_yaw = 42.0;
-    for (species, anim) in [
-        (Species::Zombie, super::super::Anim::Zombie),
-        (Species::Frostbite, super::super::Anim::Zombie),
-        (Species::WitherSkeleton, super::super::Anim::Skeleton),
-        (Species::Piglin, super::super::Anim::Piglin),
+    let player = super::super::Anim::Humanoid { zombie_arms: false };
+    let mob_id = mob.kind.id.clone();
+    for (id, species, anim, slim) in [
+        (None, Species::Zombie, super::super::Anim::Zombie, false),
+        (None, Species::Frostbite, super::super::Anim::Zombie, false),
+        (
+            None,
+            Species::WitherSkeleton,
+            super::super::Anim::Skeleton,
+            false,
+        ),
+        (None, Species::Piglin, super::super::Anim::Piglin, false),
+        (Some("minecraft:player"), Species::Mannequin, player, false),
+        (Some("minecraft:player"), Species::Mannequin, player, true),
+        (
+            Some("minecraft:mannequin"),
+            Species::Mannequin,
+            player,
+            true,
+        ),
     ] {
+        mob.slim = slim;
         let kind = std::sync::Arc::make_mut(&mut mob.kind);
+        kind.id = id.map_or_else(|| mob_id.clone(), Into::into);
         kind.species = species;
         kind.anim = anim;
         for left_main in [true, false] {
@@ -1149,6 +1170,7 @@ fn held_transforms_match_the_standalone_layer_for_both_arms() {
                     &data,
                     &packs,
                     &Default::default(),
+                    &[],
                     Default::default(),
                     None,
                     &mut Vec::new(),

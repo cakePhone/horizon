@@ -22,6 +22,7 @@ use std::{
 mod chunks;
 mod commands;
 mod mods;
+mod packets;
 mod players;
 mod ticks;
 mod world;
@@ -49,7 +50,7 @@ impl Recorder {
         name: &str,
         operations: u64,
         work: impl FnOnce() -> T,
-    ) -> Result<()> {
+    ) -> Result<T> {
         let label = CString::new(name)?;
         let started = Instant::now();
         horizon_threads::callgrind::start();
@@ -69,7 +70,7 @@ impl Recorder {
             })
         )?;
         self.out.flush()?;
-        Ok(())
+        Ok(done)
     }
 }
 
@@ -94,13 +95,19 @@ impl Game<'_> {
         self.reset_entity_residency();
         self.native_lifecycle
             .begin_open(mod_api::Authority::DedicatedServer);
-        let listening =
-            std::env::var_os("HORIZON_HOT_PATHS_MODS").is_some_and(|mods| mods == "native");
+        // The hosted workload opens another dimension. Give it its own process so neither
+        // its level state nor guests from the player workloads can leak between samples.
+        let mode = std::env::var("HORIZON_HOT_PATHS_MODS").unwrap_or_default();
+        if mode == "hosted" {
+            return self.hot_full_tick(&mut recorder);
+        }
+        let listening = mode == "native";
         if !listening {
             self.hot_ticks(&mut recorder)?;
             self.hot_commands(&mut recorder)?;
             self.hot_chunks(&mut recorder)?;
             self.hot_players(&mut recorder)?;
+            packets::encode(&mut recorder)?;
         }
         self.hot_mods(&mut recorder, listening)
     }

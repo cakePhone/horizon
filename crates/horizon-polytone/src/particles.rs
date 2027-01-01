@@ -220,6 +220,40 @@ pub enum LiquidAffinity {
     NonLiquids,
 }
 
+/// How a custom particle turns (`rotation_mode`): either a named mode (`look_at_xyz`,
+/// `look_at_y`, `look_up`, `movement_aligned`, `none`) or per-axis Euler angle expressions
+/// (`{ "x_rot"?, "y_rot"?, "z_rot"? }`, in radians, composed as `Rx * Ry * Rz`).
+pub enum RotationMode {
+    Named(String),
+    Euler {
+        x: Option<Program>,
+        y: Option<Program>,
+        z: Option<Program>,
+    },
+}
+
+impl RotationMode {
+    fn parse(v: Option<&Json>) -> Result<Self, String> {
+        match v {
+            None => Ok(Self::Named("look_at_xyz".to_owned())),
+            Some(Json::String(s)) => Ok(Self::Named(s.clone())),
+            Some(Json::Object(o)) => {
+                let axis = |key: &str| -> Result<Option<Program>, String> {
+                    o.get(key)
+                        .map(|val| program(val).map_err(|e| format!("rotation_mode.{key}: {e}")))
+                        .transpose()
+                };
+                Ok(Self::Euler {
+                    x: axis("x_rot")?,
+                    y: axis("y_rot")?,
+                    z: axis("z_rot")?,
+                })
+            }
+            Some(other) => Err(format!("rotation_mode: {other} is not a string or object")),
+        }
+    }
+}
+
 /// A custom particle type.
 pub struct CustomParticle {
     pub kind: ParticleKind,
@@ -249,7 +283,10 @@ pub struct CustomParticle {
     /// No spawn this close to another particle of the type.
     pub exclusion_radius: f64,
     pub light_level: u8,
-    pub rotation_mode: String,
+    pub rotation_mode: RotationMode,
+    /// World-space render offset (`offset: [x, y, z]`), applied when drawing without moving the
+    /// particle's physics position or collision box.
+    pub offset: [f32; 3],
     /// Fields kept as JSON for the renderer: `offset`, `colormap`, `model`, a GPU particle's
     /// `texture`, `shader` and `uniforms`.
     pub render: Map<String, Json>,
@@ -439,7 +476,18 @@ impl CustomParticle {
                 .and_then(Json::as_f64)
                 .unwrap_or(0.0),
             light_level: count("light_level").map_or(0, |l| l.min(15) as u8),
-            rotation_mode: text("rotation_mode").unwrap_or("look_at_xyz").to_owned(),
+            rotation_mode: RotationMode::parse(o.get("rotation_mode"))?,
+            offset: o
+                .get("offset")
+                .and_then(Json::as_array)
+                .filter(|a| a.len() == 3)
+                .and_then(|a| {
+                    let x = a[0].as_f64().filter(|v| v.is_finite())? as f32;
+                    let y = a[1].as_f64().filter(|v| v.is_finite())? as f32;
+                    let z = a[2].as_f64().filter(|v| v.is_finite())? as f32;
+                    (x.is_finite() && y.is_finite() && z.is_finite()).then_some([x, y, z])
+                })
+                .unwrap_or([0.0; 3]),
             render,
             gpu,
         })
@@ -563,11 +611,51 @@ mod tests {
         assert!(p.has_physics && p.kill_when_still && !p.kill_on_contact && !p.sticky);
         let sticky = CustomParticle::parse(&json!({"sticky": true})).unwrap();
         assert!(sticky.sticky);
+        assert_eq!(p.offset, [0.0; 3]);
+        let lifted = CustomParticle::parse(&json!({"offset": [0, 0.42, -1.5]})).unwrap();
+        assert_eq!(lifted.offset, [0.0, 0.42, -1.5]);
+        let bad_offset = CustomParticle::parse(&json!({"offset": [1.0, 2.0]})).unwrap();
+        assert_eq!(bad_offset.offset, [0.0; 3]);
         let keys: Vec<&str> = p.initializer.keys().map(String::as_str).collect();
         assert_eq!(keys, ["lifetime", "size"]);
         // Named variables are case insensitive.
         assert!(p.initializer_customs.contains_key("phase"));
         assert!(p.ticker.contains_key("remove_condition"));
+        assert!(matches!(p.rotation_mode, RotationMode::Named(ref s) if s == "look_at_xyz"));
+    }
+
+    #[test]
+    fn object_rotation_mode_compiles_euler_axis_expressions() {
+        let p = CustomParticle::parse(&json!({
+            "rotation_mode": {
+                "x_rot": "PI / 2",
+                "y_rot": 0.5,
+                "z_rot": "o.roll()"
+            }
+        }))
+        .unwrap();
+        assert!(matches!(
+            p.rotation_mode,
+            RotationMode::Euler {
+                x: Some(_),
+                y: Some(_),
+                z: Some(_)
+            }
+        ));
+        let partial = CustomParticle::parse(&json!({
+            "rotation_mode": {"z_rot": "o.roll()"}
+        }))
+        .unwrap();
+        assert!(matches!(
+            partial.rotation_mode,
+            RotationMode::Euler {
+                x: None,
+                y: None,
+                z: Some(_)
+            }
+        ));
+        assert!(CustomParticle::parse(&json!({"rotation_mode": 42})).is_err());
+        assert!(CustomParticle::parse(&json!({"rotation_mode": {"x_rot": "1 +"}})).is_err());
     }
 
     #[test]

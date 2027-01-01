@@ -56,7 +56,7 @@ pub struct Rider {
     pub pitch: f32,
     /// `playerJumpPendingScale` from the jump bar.
     pub jump: f32,
-    /// Holding the mount's steering stick (pigs, striders).
+    /// Holds the steering stick (pig or strider) or has a valid llama saddle.
     pub steer: bool,
     /// Sprinting (camels run faster).
     pub sprint: bool,
@@ -169,7 +169,7 @@ pub fn immobile(m: &Mob) -> bool {
     if super::llama::is_llama(m.species()) {
         return m.extra.flag;
     }
-    can_rear(m.species()) && (m.extra.flag || m.extra.counter > 0)
+    grazes(m.species()) && (m.extra.flag || m.extra.counter > 0)
 }
 /// `AbstractHorse.onElasticLeashPull`: a lead pulled taut ends the horse's
 /// grazing, and `Camel.onElasticLeashPull` stands a sitting camel up.
@@ -409,24 +409,28 @@ pub fn controlled(m: &Mob) -> bool {
         return false;
     };
     match m.species() {
-        // Pig/Strider.getControllingPassenger: saddled, the rider holding the stick.
-        Species::Pig | Species::Strider => m.extra.saddled() && r.steer,
         Species::HappyGhast => super::happy_ghast::controlled(m),
         Species::Nautilus | Species::ZombieNautilus => super::nautilus::controlled(m),
-        // AbstractHorse.getControllingPassenger: saddled with a player on it. A
-        // tamed skeleton horse (SkeletonTrapGoal only tames it) needs the saddle too.
-        s if is_equine(s) => m.extra.saddled(),
-        // Mob.getControllingPassenger: only a mob passenger steers any other mob,
-        // a player never does, whatever a (mod) mob keeps as its saddle (#13973).
-        _ => false,
+        _ => rider_steers(m, r.steer),
     }
 }
-/// Saddled equines (not llamas), pigs and striders: the controlling player
+/// `AbstractHorse.getControllingPassenger` and the pig and strider overrides.
+/// The caller checks the steering stick or the llama saddle's restrictions.
+pub fn rider_steers(m: &Mob, steer: bool) -> bool {
+    m.extra.saddled()
+        && match m.species() {
+            Species::Pig | Species::Strider | Species::Llama | Species::TraderLlama => steer,
+            // Even a tamed skeleton horse needs the saddle. Other mobs
+            // never give a player control by wearing one (#13973).
+            s => is_equine(s),
+        }
+}
+/// Saddled equines, pigs and striders: the controlling player
 /// moves the mount on their own client
 /// (`Entity.isLocalInstanceAuthoritative`, `LivingEntity.travelRidden`) and
 /// sends the moves (`ServerboundMoveVehiclePacket`).
 pub fn moved_by_rider(s: Species) -> bool {
-    matches!(s, Species::Pig | Species::Strider) || (is_equine(s) && !super::llama::is_llama(s))
+    matches!(s, Species::Pig | Species::Strider) || is_equine(s)
 }
 /// A server's mount that its rider's client moves: `travelRidden` without
 /// `canSimulateMovement` turns it (`tickRidden`) and stops it there. A player
@@ -1099,8 +1103,9 @@ pub fn tail_tick(m: &mut Mob) {
 /// eating/standing/mouth animations.
 pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
     if super::camel::is_camel(m.species()) {
-        // Camel.aiStep runs AbstractHorse.aiStep first, and its followMommy is
-        // the last thing that does.
+        // Neither Camel nor CamelHusk overrides aiStep: AbstractHorse's runs,
+        // its followMommy last, and then Camel.tick's own part.
+        heal_and_graze(m, w);
         follow_mommy(m, w);
         return super::camel::ai_step(m, events);
     }
@@ -1108,13 +1113,22 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
         follow_mommy(m, w);
         return super::llama::ai_step(m, w);
     }
+    heal_and_graze(m, w);
+    stand_tick(m);
+    animate(m);
+    follow_mommy(m, w);
+}
+
+/// `AbstractHorse.aiStep` between `super.aiStep` and `followMommy`: one health
+/// back in 900 ticks, and the grazing of the species that `grazes`.
+fn heal_and_graze(m: &mut Mob, w: &MobWorld) {
     if m.alive() && m.random.next_int_bound(900).unwrap_or(1) == 0 && m.death_time == 0 {
         m.heal(w.loop_context, 1.0);
     }
-    // Grazing (canEatGrass: horses and donkeys alike):
+    // Grazing (canEatGrass: every AbstractHorse but the llamas):
     // `level.getBlockState(blockPosition().below())`, the block under the
     // feet block -- `floor(y) - 1`, not the block at `y - 0.5`.
-    if m.alive() && m.rider.is_none() {
+    if m.alive() && !is_vehicle(m) {
         let below = w.facts.get(w.world.block(
             m.position.x.floor() as i32,
             m.position.y.floor() as i32 - 1,
@@ -1135,9 +1149,6 @@ pub fn ai_step(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>) {
             m.extra.flag = false;
         }
     }
-    stand_tick(m);
-    animate(m);
-    follow_mommy(m, w);
 }
 
 /// `AbstractHorse.aiStep`'s last call, `followMommy`: a bred foal that is not
@@ -1229,10 +1240,10 @@ pub fn set_flags(m: &mut Mob, flags: u8) {
         m.extra.counter = CLIENT_STANDING;
     }
 }
-/// Whether `ai_step` above runs this species' grazing and rearing, so that
-/// the server's flags 16 and 32 mean eating and standing.
+/// `canEatGrass`: whether `ai_step` above runs this species' grazing, so that
+/// the server's flags 16 and 32 mean eating and standing (a camel never rears).
 pub fn grazes(s: Species) -> bool {
-    is_equine(s) && !super::camel::is_camel(s) && !super::llama::is_llama(s)
+    is_equine(s) && !super::llama::is_llama(s)
 }
 /// Body texture and the markings overlay.
 pub fn texture(m: &Mob) -> &'static str {
@@ -1461,6 +1472,9 @@ mod tests;
 
 #[cfg(test)]
 mod follow_mommy_tests;
+
+#[cfg(test)]
+mod camel_graze_tests;
 
 #[cfg(test)]
 #[path = "bolt_pos_tests.rs"]

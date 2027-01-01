@@ -211,7 +211,7 @@ exit {diff_exit}
             with patched_environment({"MOD_IMPACT_DIR": str(dest)}):
                 code, _, _ = self.run_report(diff_exit=1, gate_on=True)
             self.assertEqual(code, 1)
-            for name in ("base.json", "head.json"):
+            for name in ("base.json", "head.json", "base-calls.json", "head-calls.json"):
                 self.assertEqual((dest / name).read_text().strip(), "{}")
 
     def test_a_stub_path_with_shell_metacharacters_runs_without_cmd_splitting(self):
@@ -662,6 +662,30 @@ class MainTests(unittest.TestCase):
                 (source / f"{name}.rs").write_text(line.replace("3", "4").replace("= 4;", "= 5;").replace("one", "two"))
                 commit()
                 self.assertEqual(surface_report.notes_and_growth(base, git), (False, name != "other", True), name)
+
+    def test_a_published_sdk_is_exported_from_its_own_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            origin, work = Path(directory) / "origin", Path(directory) / "work"
+            work.mkdir()
+            for name in ("Cargo.toml", "Cargo.lock", "crates/a", "docs/a", "tools/layering/a"):
+                (origin / name).parent.mkdir(parents=True, exist_ok=True)
+                (origin / name).write_text("published")
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                      cwd=origin, check=True, capture_output=True, text=True).stdout
+
+            git("init", "-q", "-b", "main")
+            git("add", "-A")
+            git("commit", "-q", "--no-verify", "-m", "x")
+            sha = git("rev-parse", "HEAD").strip()
+            (origin / "crates/a").write_text("newer")
+            # Stands in for horizon-stage: `surface SOURCE SURFACE --calls CALLS`, copying one file of the source.
+            tool = [sys.executable, "-c", "import shutil, sys; a = sys.argv; shutil.copy(a[2] + '/crates/a', a[3]); "
+                                          "shutil.copy(a[2] + '/tools/layering/a', a[5])"]
+            with mock.patch.object(surface_report, "ROOT", origin):
+                surface, calls = surface_report.historical_surface(tool, sha, work)
+            self.assertEqual((surface.read_text(), calls.read_text()), ("published", "published"))
 
     def test_a_grown_type_is_compared_with_the_last_sdk_in_a_full_clone(self):
         with tempfile.TemporaryDirectory() as directory:

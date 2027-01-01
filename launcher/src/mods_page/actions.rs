@@ -227,6 +227,9 @@ impl Launcher {
         if self.mods.reload_pending {
             self.reload_installed_async(cx);
         }
+        if std::mem::take(&mut self.mods.update_pending) {
+            self.mods_check_updates();
+        }
         changed
     }
 
@@ -448,13 +451,14 @@ impl Launcher {
         };
         if self.mods.java.is_some() {
             let on = !java_instance::is_on(&home, e);
-            self.mods.message = Some(java_instance::set_on(&home, e, on).map(|()| {
-                format!(
+            self.mods.switch_java(&home, e, on);
+            self.mods.message.get_or_insert_with(|| {
+                Ok(format!(
                     "{} is {}. The game reads this when it starts.",
                     e.title,
                     if on { "on" } else { "off" }
-                )
-            }));
+                ))
+            });
             return;
         }
         let Some(id) = horizon::mod_id(e) else {
@@ -560,13 +564,7 @@ impl Launcher {
                 if this.mods.home() != home || this.mods.reload_gen != gen {
                     return;
                 }
-                match list {
-                    Ok(list) => this.mods.installed = list.entries,
-                    Err(e) => {
-                        this.mods.installed.clear();
-                        this.mods.message = Some(Err(e));
-                    }
-                }
+                this.mods.apply_installed(list);
                 this.mods.chosen = chosen;
                 cx.notify();
             });
@@ -594,8 +592,7 @@ impl Launcher {
             self.mods.palette_offers.clear();
         }
         if self.mods.loaded && !target_changed && self.mods.java.is_none() && build_changed {
-            self.mods.updates.clear();
-            self.mods_check_updates();
+            self.mods.request_update_check();
         }
         if !self.mods.loaded || target_changed {
             // Never wait on the draw's thread: hold a try-lock through the
@@ -607,10 +604,9 @@ impl Launcher {
                 self.mods.reload_pending = true;
             }
             self.mods.installed_list.reset();
-            self.mods.updates.clear();
+            self.mods.request_update_check();
             self.mods.confirm_remove = None;
             self.mods.read_worlds();
-            self.mods_check_updates();
             self.mods_taken_down();
             self.mods.loaded = true;
         }

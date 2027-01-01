@@ -563,6 +563,29 @@ fn a_pack_disabled_in_level_dat_lists_as_off_and_forget_clears_it() {
     fs::remove_dir_all(&root).unwrap();
 }
 
+/// The selection is read from, and written back to, the level file the world list shows.
+#[test]
+fn a_world_with_another_level_file_keeps_its_selection_there() {
+    for level in ["level.dat_old", "level.horizon.dat"] {
+        let root = scratch(level);
+        let world = root.join("world");
+        fs::create_dir_all(world.join("datapacks/off")).unwrap();
+        fs::write(
+            world.join("datapacks/off/pack.mcmeta"),
+            r#"{"pack":{"pack_format":84,"description":"Off"}}"#,
+        )
+        .unwrap();
+        let ids = Tag::List(vec![Tag::String("file/off".into())]);
+        let data = Tag::compound([("DataPacks", Tag::compound([("Disabled", ids)]))]);
+        worlds::write_level_dat(&world.join(level), Tag::compound([("Data", data)])).unwrap();
+        assert!(!list(&world)[0].enabled, "{level}");
+        forget(&world, "off", worlds::try_lock_world(&world).unwrap()).unwrap();
+        assert!(list(&world)[0].enabled, "{level}");
+        assert!(!world.join("level.dat").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 #[test]
 fn coverage_says_what_runs() {
     let root = scratch("coverage");
@@ -587,6 +610,21 @@ fn coverage_says_what_runs() {
         c.summary(),
         "Runs its 1 function, 1 item tag, 1 item modifier, 2 loot tables, 1 predicate, 1 \
          worldgen. Not read yet: 1 worldgen world preset."
+    );
+    // A pack for 1.20 or older: its folders are plural already.
+    let old = Coverage {
+        read: Vec::new(),
+        unread: vec![
+            ("functions".into(), 3),
+            ("loot_tables".into(), 1),
+            ("blocks tag".into(), 1),
+            ("status".into(), 1),
+        ],
+    };
+    assert_eq!(
+        old.summary(),
+        "Nothing in it runs in Horizon yet. Not read yet: 3 functions, 1 loot table, 1 \
+         block tag, 1 status."
     );
     let many = Coverage {
         read: Vec::new(),

@@ -293,14 +293,14 @@ page `servers.json` (the list), `servers/<name>/` (the servers created there) an
 - **Wasm compile budget** (game runtime, not a launcher preference):
   `wasm.compile_timeout_secs:120` in the client's `options.txt` (the resolved
   `--player-dir` when supplied, otherwise the selected instance) allows 120 seconds
-  per uncached module on the Unix child-compiler path. Remove the line for the
+  per uncached module in the compiler child. Remove the line for the
   `5 + 300 / available_threads` seconds default. Invalid values publish a refusal
   and exclude the wasm package's code and content rather than silently defaulting.
   An unavailable/untrusted Unix cache or failed compiler refuses compilation instead
   of dropping the deadline. Dedicated servers use
   `"wasm.compile_timeout_secs" = "120"` under `server.toml`'s `[properties]`.
-  Restart the game/server after editing. Windows currently compiles in process
-  without this child deadline; see the [runtime reference](../docs/modding/src/how-to/wasm-mods.md#compilation-time-setting).
+  Restart the game/server after editing. On Windows, a module past the limit compiles
+  in the game process instead; see the [runtime reference](../docs/modding/src/how-to/wasm-mods.md#compilation-time-setting).
 - **Proxy**: when the internet here needs one (a school's, an office's, a country where a host is
   unreachable), Settings' Proxy takes the `http://host:port` or `socks5://host:port` address your
   proxy app listens on, and
@@ -442,6 +442,8 @@ and PowerShell don't wait for a windowed program: they show the prompt again bef
 and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code use
 `start /wait horizon-launcher …` or `Start-Process -Wait`, or read its output through a pipe.
 
+The following is a quick overview, not a complete command list. For every CLI command and option, see the [full CLI and MCP reference](../docs/launcher-commands.md).
+
     horizon-launcher versions [--installed]       releases on GitHub, or what is installed (* = selected)
     horizon-launcher install <tag|latest>
     horizon-launcher remove <tag>
@@ -469,7 +471,8 @@ and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code 
     horizon-launcher worlds [list] [--instance <name>]        an instance's worlds
     horizon-launcher worlds backup|copy|delete <world> [--instance <name>]   delete moves it to the trash
     horizon-launcher packs [list] [--kind resource|shader] [--instance <name>]   resource and shader packs, on or off
-    horizon-launcher packs add <file> | on|off|remove <pack> [--kind shader]
+    horizon-launcher packs add <file> [--instance <name>]
+    horizon-launcher packs on|off|remove <pack> [--kind resource|shader] [--instance <name>]
     horizon-launcher screenshots [list] [--instance <name>]   an instance's screenshots, the newest first
     horizon-launcher screenshots delete <name> [--instance <name>]   moves it to the trash
     horizon-launcher java [list]          Java runtimes: Mojang's (downloaded by Horizon) and installed ones
@@ -501,7 +504,10 @@ and don't set `%ERRORLEVEL%` / `$LASTEXITCODE`. Scripts that need the exit code 
     horizon-launcher data benchmark <report.json>   upload a benchmark report, printed first
 
 `--json` prints JSON where there is something to report (`versions`, `install`, `notes`,
-`next`, `links`, `game-args`, `update --check`, `logs`, `account`, `benchmark`, `data`, `modpack`). Errors go to stderr with exit code 1. `server` runs in the terminal,
+`next`, `links`, `game-args`, `update --check`, `logs`, `account`, `benchmark`, `data`, `modpack`,
+and what `instance`, `mods`, `packs`, `screenshots`, `multiplayer` and `worlds` list or change;
+`mods update`, `mods add-github` and `mods update-github` print text).
+Errors go to stderr with exit code 1. `server` runs in the terminal,
 so lines you type reach its console. `HORIZON_LAUNCHER_HOME` replaces the data folder (for
 scripts and tests). Test runs also set `HORIZON_LAUNCHER_TRASH=<folder>` and
 `HORIZON_LAUNCHER_CLIPBOARD=<file>` inside their scratch folders: what Delete would move to the

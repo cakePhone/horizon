@@ -25,8 +25,11 @@ SRC = ROOT / "docs/modding/src"
 # The book quotes tested Rust examples. Keep these paths literal so replacing
 # an example with a symlink cannot authorize its destination.
 EXCERPTS = {
+    ROOT / "docs/modding/examples/blood-moon/src/lib.rs",
     ROOT / "docs/modding/examples/src/biome_regions.rs",
+    ROOT / "docs/modding/examples/src/carrier_mass.rs",
     ROOT / "docs/modding/examples/src/greeter.rs",
+    ROOT / "docs/modding/examples/src/kinetic.rs",
     ROOT / "docs/modding/examples/src/lib.rs",
     ROOT / "docs/modding/examples/src/multiblocks.rs",
     ROOT / "docs/modding/examples/src/reload_recipes.rs",

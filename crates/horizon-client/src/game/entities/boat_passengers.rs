@@ -8,7 +8,7 @@ use super::{
     Game,
     boats::{self, Boat},
     lan_mobs::guest_bounds,
-    minecarts::{self, CartIndex, Minecart},
+    minecarts::{self, Minecart},
 };
 use horizon_client::mobs::riders::RidingQuery;
 use horizon_client::{
@@ -45,10 +45,9 @@ const WALKS_BEFORE_GRID: u32 = 8;
 /// A list of boats or minecarts this short is walked: asking its grid costs about as much.
 const WALKED_VEHICLES: usize = 32;
 
-/// The slots, ascending, of the vehicles whose box may meet `area`: those the list's cell grid
-/// has near it, or every slot of a short list, of an area too big for the grid, and with native
-/// mods (whose `entity_size` answers can make a box any size). `size` is the `[width, height]`
-/// every box has otherwise.
+/// The slots, ascending, of vehicles whose box may meet `area`. The list's grid tracks
+/// writes even from mod callbacks. Only `entity_size` can extend a box beyond the vanilla
+/// reach, and its answer can outlive the listener being switched off.
 fn vehicle_slots<T: Joined>(
     list: &JoinList<T, false>,
     area: Aabb,
@@ -58,7 +57,10 @@ fn vehicle_slots<T: Joined>(
     // The room for rounding is what the queries for items and TNT leave.
     let reach = (width / 2.0).max(height) + 0.02;
     Some(list)
-        .filter(|list| list.len() > WALKED_VEHICLES && CartIndex::usable())
+        .filter(|list| {
+            list.len() > WALKED_VEHICLES
+                && !mod_api::__private::listened(mod_api::HookId::EntitySize)
+        })
         .and_then(|list| list.grid_indices([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z], reach))
         .unwrap_or_else(|| (0..list.len()).collect())
 }
@@ -67,6 +69,8 @@ fn vehicle_slots<T: Joined>(
 /// mobs near it and not every mob of the level ([`Game::mobs_meeting`]).
 #[derive(Default)]
 pub(in crate::game) struct VehicleMobs {
+    /// A stretch of vehicle ticks runs ([`Game::vehicles_ticking`]).
+    stretch: Cell<bool>,
     /// The mobs' [`BoxReach`] with the mob count it was worked out for; None outside a stretch.
     reach: Cell<Option<(usize, BoxReach)>>,
     grid: RefCell<MobGrid>,
@@ -138,6 +142,7 @@ impl Game<'_> {
     /// The first query that needs one works it out (the reach's count is one no list has), so
     /// a level without boats or carts never walks its mobs for them.
     pub(super) fn vehicles_ticking(&self, on: bool) {
+        self.vehicle_mobs.stretch.set(on);
         let reach = (on && mod_api::__private::mods().is_empty())
             .then(|| (usize::MAX, BoxReach::default()));
         self.vehicle_mobs.reach.set(reach);
@@ -170,9 +175,10 @@ impl Game<'_> {
     /// The slots, ascending, of the mobs whose vehicle is `id`, whatever their state. While
     /// vehicles tick, one walk over the mobs answers for every vehicle until the mob list is
     /// next written: each boat asks for its passengers and each cart on rails whether it is
-    /// ridden, and each one walked every mob of the level.
+    /// ridden, and each one walked every mob of the level. Native mods keep the index: a mount
+    /// is a field of a mob, and nothing sets one without writing the list.
     fn vehicle_riders(&self, id: u32, mut visit: impl FnMut(usize)) {
-        if !self.vehicle_mobs_indexed() {
+        if !self.vehicle_mobs.stretch.get() {
             for j in self.mobs.passenger_slots(id) {
                 visit(j);
             }
@@ -197,6 +203,17 @@ impl Game<'_> {
                 visit(j);
             }
         }
+    }
+
+    /// The slots, ascending, of the resident mobs aboard vehicle `id` that are not removed.
+    pub(super) fn resident_riders(&self, id: u32) -> Vec<usize> {
+        let mut slots = Vec::new();
+        self.vehicle_riders(id, |j| {
+            if !self.mobs[j].removed {
+                slots.push(j);
+            }
+        });
+        slots
     }
 
     /// `Entity.isVehicle` for mob links, including retained objects. A
@@ -623,7 +640,7 @@ impl Game<'_> {
                 let boards = pick_up
                     && count < max
                     && m.extra.mount.is_none()
-                    && m.width() < super::boats::WIDTH as f32
+                    && m.width() < self.boats[i].width()
                     && !self.entity_type_is("minecraft:cannot_be_pushed_onto_boats", &m.kind.id);
                 if boards {
                     // startRiding fails quietly (no push) while the mob's
@@ -643,13 +660,14 @@ impl Game<'_> {
                         if !allowed || count >= max {
                             continue;
                         }
-                        let Some(m) = self
+                        let Some(j) = self
                             .mobs
-                            .iter_mut()
-                            .find(|m| m.id == mob && !m.removed && m.extra.mount.is_none())
+                            .iter()
+                            .position(|m| m.id == mob && !m.removed && m.extra.mount.is_none())
                         else {
                             continue;
                         };
+                        let m = &mut self.mobs[j];
                         horizon_client::mobs::shulker::on_start_riding(m);
                         m.extra.mount = Some(id);
                         m.extra.passenger = true;
@@ -791,6 +809,10 @@ impl Game<'_> {
             let full = count == b.max_passengers();
             let delta = b.delta_rotation;
             let boat_box = b.bounds();
+            // The boat's getBbWidth; a client's copy keeps its answer apart from the boat.
+            let width = self
+                .client_copy_answer(id, b.vanilla_dims())
+                .map_or(b.width(), |size| size[0]);
             let ridden = horizon_client::motion::RiddenBoat {
                 under_water: b.under_water(),
                 max_y: boat_box.max_position().y,
@@ -802,8 +824,7 @@ impl Game<'_> {
                     let m = &self.mobs[j];
                     let animal = is_animal(m.species());
                     // Another player's too, on a server's client.
-                    // AbstractBoat's box is 1.375 wide.
-                    let offset = riders::vehicle_attachment(m, 1.375);
+                    let offset = riders::vehicle_attachment(m, width);
                     let index = listed
                         .iter()
                         .position(|&p| p == m.id)

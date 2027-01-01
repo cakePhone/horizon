@@ -75,6 +75,22 @@ impl ModRow {
         self.native.as_ref().is_none_or(|n| n.switch)
     }
 
+    /// Whether the row says how its mod fits the game.
+    /// Not while it is off: the route kept for it is for when it returns.
+    pub(super) fn shows_route(&self) -> bool {
+        self.on && self.has_switch()
+    }
+
+    /// The native mod the Blocks row's route chip is about, if it has one.
+    fn route_chip_id(&self) -> Option<&str> {
+        self.kind
+            .as_ref()
+            .filter(|(kind, _)| *kind == ModKind::Native)
+            // Its menu can turn the mod off: not from a row that may not switch that id.
+            .filter(|_| self.shows_route())
+            .map(|(_, id)| id.as_str())
+    }
+
     /// Its file on disk: a turned-off Java jar is stored with `.disabled`.
     pub(super) fn actual_file(&self) -> String {
         if !self.on && self.file.ends_with(".jar") {
@@ -482,6 +498,13 @@ fn read_reporting(
     Ok(rows)
 }
 
+fn holders(rows: &[ModRow]) -> impl Iterator<Item = &installed::Entry> {
+    rows.iter()
+        .filter(|r| r.on)
+        .filter_map(|r| r.entry.as_ref())
+        .filter(|e| !e.pinned_deps.is_empty())
+}
+
 /// What a Java instance's rows depend on: its manifest and its jars. The
 /// Horizon fingerprint names the manifest but not a Java instance's jars,
 /// whose folder a hand install changes without any launcher action.
@@ -699,6 +722,11 @@ impl Launcher {
             let _ = this.update(cx, |this, cx| {
                 match list {
                     Ok(list) => {
+                        // A rename outside the launcher leaves mod-browser.json unchanged.
+                        let old = &this.instance_mods;
+                        if java_instance && old.read_once && holders(&old.list).ne(holders(&list)) {
+                            this.mods.request_update_check();
+                        }
                         this.instance_mods
                             .complete_read(&home, &read_fingerprint, list);
                         let ids = this
@@ -903,6 +931,14 @@ impl Launcher {
         }
     }
 
+    /// Says how a switch went, done or failed, over the page: on it, the line would push the
+    /// list down.
+    pub(super) fn say_switch(&mut self) {
+        if let Some(Ok(said) | Err(said)) = self.mods.message.take() {
+            crate::glass_toast::say(said);
+        }
+    }
+
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
         // A row kept up while the folder is read again may be stale: a registry mod's switch
         // flips what is on disk, which could be the other way from what the row shows. It
@@ -920,9 +956,12 @@ impl Launcher {
                 // install holds across its download: never block the click
                 // handler on it. Try once, like Forget missing does.
                 match horizon_launcher::browser::try_lock_home(&home) {
-                    Some(_lock) => {
-                        self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err);
-                    }
+                    Some(_lock) => match &row.entry {
+                        Some(e) => self.mods.switch_java(&home, e, !row.on),
+                        None => {
+                            self.mods.message = switch_jar(&home, &row.file, !row.on).err().map(Err)
+                        }
+                    },
                     None => {
                         self.mods.message =
                             Some(Err(tr("Wait for the current operation to finish.").into()));
@@ -930,7 +969,9 @@ impl Launcher {
                 }
             }
         }
+        // A failed switch leaves the row as it was: read the message before saying it.
         self.mark_switched(!row.on, |r| r.file == row.file);
+        self.say_switch();
         self.instance_mods.invalidate();
     }
 
@@ -1121,12 +1162,8 @@ impl Launcher {
             night::RADIUS_CONTROL,
         );
         let chip = row
-            .kind
-            .as_ref()
-            .filter(|(kind, _)| *kind == ModKind::Native)
-            // Its menu can turn the mod off: not from a row that may not switch that id.
-            .filter(|_| row.has_switch())
-            .and_then(|(_, id)| native_snapshot.and_then(|snap| self.route_chip_in(id, snap, cx)));
+            .route_chip_id()
+            .and_then(|id| native_snapshot.and_then(|snap| self.route_chip_in(id, snap, cx)));
         let controls = if row.missing {
             // A missing file has nothing to switch: its one action is Remove.
             let doomed = row.clone();
@@ -1176,9 +1213,11 @@ impl Launcher {
                 ),
             }
         };
+        let held = row.entry.as_ref().and_then(|e| self.mods.held_label(e));
+        let version = held.unwrap_or(row.version);
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let offer = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.update_offer(&key)?;
             let (source, id): (SourceId, String) = key;
             let chip = div()
                 .id(SharedString::from(format!("mod-update-{id}")))
@@ -1234,7 +1273,7 @@ impl Launcher {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(row.name.clone()),
                             )
-                            .child(shell::text(night::CAPTION, c(n.muted)).child(row.version)),
+                            .child(shell::text(night::CAPTION, c(n.muted)).child(version)),
                     )
                     .child(
                         shell::text(

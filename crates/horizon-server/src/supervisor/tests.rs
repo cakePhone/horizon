@@ -27,20 +27,57 @@ fn only_a_second_signal_forces_shutdown_while_saving() {
     assert!(!force_stop_requested(false, 2));
 }
 
+/// While the supervisor waits to restart a crashed game, `stop` typed at the console ends the
+/// server at once instead of reaching the next game.
+#[test]
+fn a_stop_typed_while_a_crashed_game_waits_to_restart_ends_the_server() {
+    let shared = Shared::with_install(&std::env::temp_dir(), None);
+    let force_stop = AtomicBool::new(false);
+    let (tx, console) = mpsc::channel();
+    tx.send("say hello".to_owned()).unwrap();
+    assert!(wait_restart(
+        &shared,
+        &console,
+        &force_stop,
+        Duration::from_millis(1)
+    ));
+    tx.send("/stop".to_owned()).unwrap();
+    let asked = Instant::now();
+    assert!(!wait_restart(&shared, &console, &force_stop, MAX_BACKOFF));
+    assert!(asked.elapsed() < Duration::from_secs(10));
+    // One that comes just as the wait is over counts too.
+    tx.send("stop".to_owned()).unwrap();
+    assert!(!wait_restart(
+        &shared,
+        &console,
+        &force_stop,
+        Duration::ZERO
+    ));
+}
+
 /// A backup refused during a restart is tried at the next tick, not after
 /// another whole interval; an ordinary failure waits the interval out.
 #[test]
 fn a_restart_refusal_retries_the_automatic_backup_at_the_next_tick() {
     let now = Instant::now();
     let every = Duration::from_secs(6 * 60 * 60);
-    assert!(!backup_due(
-        now,
-        every,
-        false,
-        now + Duration::from_secs(30)
-    ));
-    assert!(backup_due(now, every, false, now + every));
-    assert!(backup_due(now, every, true, now + Duration::from_secs(30)));
+    let tick = now + Duration::from_secs(30);
+    let last = (now, Duration::ZERO);
+    assert!(!backup_due(last, every, false, tick));
+    assert!(backup_due(last, every, false, now + every));
+    assert!(backup_due(last, every, true, tick));
+}
+
+/// The interval runs across restarts of the server: what counts is the age of the newest
+/// automatic backup, and a server without one gets it at the first tick.
+#[test]
+fn the_backup_interval_goes_on_after_the_server_was_ended() {
+    let now = Instant::now();
+    let every = Duration::from_secs(6 * 60 * 60);
+    let hours = |n: u64| Duration::from_secs(n * 60 * 60);
+    assert!(!backup_due((now, hours(2)), every, false, now + hours(3)));
+    assert!(backup_due((now, hours(2)), every, false, now + hours(4)));
+    assert!(backup_due((now, Duration::MAX), every, false, now));
 }
 
 /// A restore asked for while the game is stopped is done before the next start (the loop's

@@ -43,11 +43,10 @@ fn json_disabled(world: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// level.dat's root tag, as `worlds::level_dat` reads it.
-fn level_dat(world: &Path) -> Option<Tag> {
-    let bytes =
-        crate::instances::read_capped(&world.join("level.dat"), crate::instances::MAX_LEVEL_DAT)
-            .ok()?;
+/// The root tag of the level file the world list reads (`worlds::level_file`), and that file.
+fn level_dat(world: &Path) -> Option<(PathBuf, Tag)> {
+    let (file, _) = worlds::level_file(world)?;
+    let bytes = crate::instances::read_capped(&file, crate::instances::MAX_LEVEL_DAT).ok()?;
     let mut raw = Vec::new();
     let raw = match flate2::read::GzDecoder::new(&bytes[..])
         .take(64 << 20)
@@ -56,7 +55,7 @@ fn level_dat(world: &Path) -> Option<Tag> {
         Ok(_) => raw,
         Err(_) => bytes,
     };
-    Some(nbt::read_named(&raw, Limits::default()).ok()?.0.tag)
+    Some((file, nbt::read_named(&raw, Limits::default()).ok()?.0.tag))
 }
 
 fn pack_ids(tag: Option<&Tag>) -> Vec<String> {
@@ -80,7 +79,7 @@ fn off_list(world: &Path) -> Vec<String> {
         let root = level_dat(world);
         pack_ids(
             root.as_ref()
-                .and_then(|r| r.get("Data"))
+                .and_then(|(_, r)| r.get("Data"))
                 .and_then(|d| d.get("DataPacks"))
                 .and_then(|p| p.get("Disabled")),
         )
@@ -248,7 +247,7 @@ fn forget(world: &Path, file: &str, lock: Option<WorldLock>) -> Result<(), Strin
 /// Drops `id` from level.dat's `DataPacks` lists; a level.dat that can't be
 /// read (or has no such lists) is left as it is, as `worlds::rename_level` does.
 fn forget_in_level_dat(world: &Path, id: &str) -> Result<(), String> {
-    let Some(mut root) = level_dat(world) else {
+    let Some((file, mut root)) = level_dat(world) else {
         return Ok(());
     };
     let Some(packs) = root.get_mut("Data").and_then(|d| d.get_mut("DataPacks")) else {
@@ -265,7 +264,7 @@ fn forget_in_level_dat(world: &Path, id: &str) -> Result<(), String> {
     if !changed {
         return Ok(());
     }
-    worlds::write_level_dat(&world.join("level.dat"), root).map_err(|e| format!("level.dat: {e}"))
+    worlds::write_level_dat(&file, root).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// The data pack a command names: its file name, with or without `.zip`.
@@ -376,13 +375,38 @@ impl Coverage {
     }
 }
 
+/// The folders of a data pack, `tags/` included, that had a plural name before 1.21.
+const PLURAL: [&str; 12] = [
+    "advancements",
+    "blocks",
+    "entity_types",
+    "fluids",
+    "functions",
+    "game_events",
+    "item_modifiers",
+    "items",
+    "loot_tables",
+    "predicates",
+    "recipes",
+    "structures",
+];
+
 fn counts(list: &[(String, usize)]) -> String {
     list.iter()
         .map(|(k, n)| {
-            let k = k.replace('_', " ");
-            match *n == 1 || k == "worldgen" {
-                true => format!("{n} {k}"),
-                false => format!("{n} {k}s"),
+            // Packs for 1.20 and older name these folders in the plural.
+            let (folder, tag) = match k.strip_suffix(" tag") {
+                Some(folder) => (folder, " tag"),
+                None => (k.as_str(), ""),
+            };
+            let folder = match PLURAL.contains(&folder) {
+                true => &folder[..folder.len() - 1],
+                false => folder,
+            };
+            let one = format!("{folder}{tag}").replace('_', " ");
+            match *n == 1 || one == "worldgen" {
+                true => format!("{n} {one}"),
+                false => format!("{n} {one}s"),
             }
         })
         .collect::<Vec<_>>()

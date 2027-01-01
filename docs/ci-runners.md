@@ -74,10 +74,12 @@ once code of the commit has run in its job, on main or on a `dry-run/recordings-
   These two jobs run beside Linux `verify-lint`, skip documentation-only pull requests and run no tests or
   release builds. A pull request gets the macOS one only when it changes a Rust file that names a platform, a module only macOS builds, or what every
   crate is built with (`needs_macos_lint` in `tools/ci/rust_changes.py`). Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
-  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read (between 04:00 and 05:00 UTC only: #30207), which
-  Blacksmith's runners keep in Blacksmith's cache. Windows Clippy and the Android check include workspace
+  skipped job passes. Main and manual runs also lint. Only main pushes can publish the native Clippy and Android
+  caches that pull requests read. Each platform's first successful build of the UTC day can save its cache, even
+  on days without a merge during the old 04 UTC window. A small daily marker limits repeated saves (#30207).
+  Windows Clippy and the Android check include workspace
   products and the corresponding source dates in the same archive. The dates follow the same object and
-  checkout conversion checks as the Linux disks. Only main pushes in the 04 UTC save window can publish.
+  checkout conversion checks as the Linux disks.
   Above 3 GiB of target output the writer removes workspace products after checking and keeps the dependencies.
   The Android image can preinstall the version in `tools/ci/rust-version` with the Android ARM64 target. The runners are disposable, so untrusted builds stay away from the
   Mac mini's game files and signing setup; their tokens are read-only.
@@ -101,6 +103,7 @@ per part, side by side, each on a size that fits it:
 | `verify (server build lint)` (`verify-server`), when `verify-scope` finds a Rust change | 4 vCPU: its clippy keeps about two cores busy | no |
 | `verify (staged native mod SDK)` (`verify-sdk`) runs `python3 tools/prebuilt_game.py check-staged` for crate sources, manifests, generator inputs and toolchain changes. It checks both staged client libraries with the SDK's warning policy. | 16 vCPU | yes, same selection |
 | `verify (launcher)` (`verify-launcher`), when `verify-scope` (`rust_changes.py --launcher`) says the change reaches it | 4 vCPU: it kept 29% of 8 busy | yes, its tests |
+| `verify (launcher Windows x64)` (`verify-launcher-windows`), selected alongside the Linux launcher job. Runs the locked test suite in a scratch home with the test profile and no debug info or shared cache. | Blacksmith's `blacksmith-16vcpu-windows-2025` | no |
 | `verify (Rust tests)` (`verify-test`), when `verify-scope` finds a Rust change | 16 vCPU: a cold build folder compiles the workspace | yes |
 | `verify (mod API)` (`verify-mod-api`), when `verify-scope` says the change can reach the mod API: the comparison and the surface report run on pull requests only; elsewhere it builds the generator to warm its disk | 4 vCPU: the comparison uses one core; the compiles and the generator (about 10 s) use them all | yes |
 | `verify (native and wasm mods)` (`verify-extension-pair`), runs a wasm mod beside a native one (`tools/ci/extension_pair.sh`) on main's pushes and try runs. Pull requests use the separate `extension_pair` selector in `rust_changes.py` for the mod crates, `cargo horizon-mod`, guest stack, selected core files and build inputs. A client hook can select `mod_api` alone. | 8 vCPU | no |
@@ -173,8 +176,8 @@ start one; a fork can't. Prefer it to a local build.
 
 ```sh
 git push origin HEAD:try/<name>                               # any branch here works; try/ starts nothing by itself
-gh workflow run checks --ref try/<name>                       # Linux: verify's parts
-gh workflow run checks --ref try/<name> -f windows=true       # and the game for Windows x64, the launcher's tests there
+gh workflow run checks --ref try/<name>                       # verify's parts, including Windows x64 launcher tests
+gh workflow run checks --ref try/<name> -f windows=true       # also the Windows x64 game and release-profile launcher tests
 gh run list --workflow checks --branch try/<name> --limit 1   # its id; then gh run watch <id>
 gh run download <id> -n horizon-windows-x64                   # the Windows game, for 3 days
 git push origin --delete try/<name>                           # when done

@@ -131,6 +131,7 @@ fn shared() -> &'static Shared {
                     Tag::compound([("age", Tag::String("0".into()))]),
                 ),
             ]),
+            Tag::compound([("id", Tag::String("minecraft:grass_block".into()))]),
         ];
         let defaults = Tag::compound([
             ("minecraft:air", Tag::Int(0)),
@@ -140,6 +141,7 @@ fn shared() -> &'static Shared {
             ("minecraft:composter", Tag::Int(4)),
             ("minecraft:farmland", Tag::Int(5)),
             ("minecraft:wheat", Tag::Int(6)),
+            ("minecraft:grass_block", Tag::Int(7)),
         ]);
         let registry: &'static BlockRegistry = Box::leak(Box::new(
             BlockRegistry::from_nbt(&Tag::compound([
@@ -154,10 +156,15 @@ fn shared() -> &'static Shared {
                 state_facts("minecraft:air", false, &[]),
                 state_facts("minecraft:stone", true, &[]),
                 state_facts("minecraft:lectern", true, &[]),
-                state_facts("minecraft:red_bed", false, &[]),
+                state_facts(
+                    "minecraft:red_bed",
+                    false,
+                    &["BedBlock", "AbstractBedBlock"],
+                ),
                 state_facts("minecraft:composter", true, &[]),
                 state_facts("minecraft:farmland", true, &["FarmlandBlock"]),
                 state_facts("minecraft:wheat", false, &["CropBlock"]),
+                state_facts("minecraft:grass_block", true, &[]),
             ]
             .into(),
             air: BlockStateId(0),
@@ -175,7 +182,7 @@ fn shared() -> &'static Shared {
                         ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
                         ("states", Tag::List(states.clone())),
                         ("shapes", Tag::List(vec![empty_shape, full_shape])),
-                        ("cached_shapes", Tag::IntArray(vec![0, 1, 1, 0, 1, 1, 0])),
+                        ("cached_shapes", Tag::IntArray(vec![0, 1, 1, 0, 1, 1, 0, 1])),
                     ]),
                     registry,
                 )
@@ -221,6 +228,7 @@ fn shared() -> &'static Shared {
                         ("minecraft:composter", block_props()),
                         ("minecraft:farmland", block_props()),
                         ("minecraft:wheat", block_props()),
+                        ("minecraft:grass_block", block_props()),
                     ]),
                 ),
             ]),
@@ -280,6 +288,13 @@ fn shared() -> &'static Shared {
                         shelf_mushroom_bounce: false,
                     },
                 ),
+                (
+                    "minecraft:grass_block".to_owned(),
+                    LandingDefinition {
+                        fall: FallDefinition::Default,
+                        shelf_mushroom_bounce: false,
+                    },
+                ),
             ]),
         )
         .unwrap();
@@ -315,7 +330,17 @@ fn shared() -> &'static Shared {
             landing,
             data,
             biomes,
-            block_tags: HashMap::new(),
+            block_tags: [
+                "minecraft:villagers_can_sleep_on_bed",
+                "minecraft:villager_babies_can_jump_on_bed",
+            ]
+            .map(|tag| {
+                (
+                    tag.to_owned(),
+                    HashSet::from(["minecraft:red_bed".to_owned()]),
+                )
+            })
+            .into(),
             climbing,
             lid_openers: HashMap::new(),
             items,
@@ -355,6 +380,22 @@ impl Fixture {
     pub fn set(&mut self, x: i32, y: i32, z: i32, block: &str) {
         let state = self.shared.registry.default_state(block).unwrap();
         self.world.set(x, y, z, state).unwrap();
+    }
+
+    /// The fixture's block facts with `block` as a mod's: its id `name` and its block classes.
+    pub fn facts_as(&self, block: &str, name: &str, classes: &[&str]) -> crate::blocks::BlockFacts {
+        let state = self.shared.registry.default_state(block).unwrap();
+        let mut states = self.shared.facts.states.iter().cloned().collect::<Vec<_>>();
+        states[state.0 as usize].name = name.into();
+        states[state.0 as usize].classes = classes.iter().map(|c| Arc::from(*c)).collect();
+        crate::blocks::BlockFacts {
+            states: states.into(),
+            air: self.shared.facts.air,
+            woods: Default::default(),
+            sign_texts: Default::default(),
+            experience: Default::default(),
+            contacts: Default::default(),
+        }
     }
 
     pub fn build_cell(&mut self, cx: i32, cz: i32) {
@@ -839,4 +880,40 @@ fn sensor_timer_carries_overshoot_only_when_delta_exceeds_one() {
         "140 ticks at 20-tick sensor rate must fire 7 times"
     );
     assert_eq!(brain_mut(&mut v).sensors[0], SENSOR_RATES[0]);
+}
+
+/// `SleepInBed` asks `#villagers_can_sleep_on_bed`, whatever the bed's id says.
+#[test]
+fn a_villager_goes_to_sleep_in_a_bed_by_its_tag_not_its_id() {
+    let mut fx = Fixture::new();
+    fx.set(0, 64, 0, "minecraft:red_bed");
+    for (name, tagged) in [("demo:cot", true), ("minecraft:straw_bed", false)] {
+        let facts = fx.facts_as("minecraft:red_bed", name, &["AbstractBedBlock"]);
+        let beds = tagged.then(|| name.to_owned());
+        let tags = HashMap::from([(
+            "minecraft:villagers_can_sleep_on_bed".to_owned(),
+            HashSet::from_iter(beds),
+        )]);
+        let mut w = fx.mob_world(&[], 1_000, 13_000);
+        w.facts = &facts;
+        w.block_tags = &tags;
+        let mut m = villager(1, Vec3::new(0.5, 64.0, 0.5));
+        mem(&mut m).home.set([0, 64, 0]);
+        let mut test_level = crate::health::TestLevel::new(11);
+        let mut events = Vec::new();
+        let mut cx = Bx {
+            w: &w,
+            level: &mut test_level.level(),
+            events: &mut events,
+            now: 1_000,
+            delta: 1,
+            refresh: false,
+        };
+        let mut sleep = B::SleepInBed {
+            t: timed(60, 60),
+            next_ok: 0,
+        };
+        assert_eq!(sleep.try_start(&mut m, &mut cx), tagged, "{name}");
+        assert_eq!(crate::mobs::villager::sleeping(&m), tagged, "{name}");
+    }
 }

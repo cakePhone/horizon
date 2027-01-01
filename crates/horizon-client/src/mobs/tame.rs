@@ -104,6 +104,7 @@ pub fn register(m: &mut Mob) {
                 Species::Skeleton,
                 Species::Stray,
                 Species::Bogged,
+                Species::Parched,
                 Species::WitherSkeleton,
             ],
             false,
@@ -281,7 +282,7 @@ impl PetTeleport {
     /// `TamableAnimal.canTeleportTo`: walkable, not on leaves unless flying, no collision.
     fn can_teleport_to(&self, w: &MobWorld, p: [i32; 3]) -> bool {
         let below = w.facts.get(w.world.block(p[0], p[1] - 1, p[2]));
-        if !below.full_collision || (!self.flies && below.name.ends_with("_leaves")) {
+        if !below.full_collision || (!self.flies && below.has_class("LeavesBlock")) {
             return false;
         }
         let here = w.facts.get(w.world.block(p[0], p[1], p[2]));
@@ -303,10 +304,27 @@ impl PetTeleport {
 fn owner_distance_sqr(m: &Mob, w: &MobWorld) -> Option<f64> {
     owner(m, w).map(|(at, _, _)| m.distance_sqr(at))
 }
+/// `getOwner() == null || owner.level() != level()`: no saved owner, or one
+/// who is offline, in another level or dead (`tickDeath` removes the body).
+/// An owner the tick has no view of can still be here, loading in or held by
+/// another region.
+fn owner_away(m: &Mob, w: &MobWorld) -> bool {
+    match owner_view(m, w) {
+        Some(p) => !p.alive,
+        None => !m.extra.owner.is_some_and(|owner| {
+            w.who_lookup
+                .is_some_and(|lookup| lookup.player_in_level(owner))
+        }),
+    }
+}
 
 include!("tame/goals.rs");
 include!("tame/wolf.rs");
 include!("tame/feline.rs");
+
+#[cfg(test)]
+#[path = "tame/leaves_tests.rs"]
+mod leaves_tests;
 
 #[cfg(test)]
 #[path = "tame/tests.rs"]
@@ -329,6 +347,10 @@ mod tamable_panic_tests;
 mod non_tame_tests;
 
 #[cfg(test)]
+#[path = "pet_owner_away_tests.rs"]
+mod pet_owner_away_tests;
+
+#[cfg(test)]
 #[path = "pet_pose_tests.rs"]
 mod pet_pose_tests;
 
@@ -339,6 +361,10 @@ mod goal_timing_tests;
 #[cfg(test)]
 #[path = "tame/texture_table_tests.rs"]
 mod texture_table_tests;
+
+#[cfg(test)]
+#[path = "wolf_skeleton_target_tests.rs"]
+mod wolf_skeleton_target_tests;
 
 #[cfg(test)]
 #[path = "wolf_whine_tests.rs"]

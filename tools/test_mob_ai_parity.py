@@ -503,6 +503,11 @@ def scenarios():
                                 'mob minecraft:cow 12.5 -60 0.5 0 196 persistent noai'], 'difficulty=0')
     add('parrot_tree', 400, TREE + ['mob minecraft:parrot 0.5 -60 0.5 0 183 persistent'], 'difficulty=0')
     add('parrot_falling', 100, ['mob minecraft:parrot 0.5 -50 0.5 0 184 persistent'], 'difficulty=0')
+    # Wolf.registerGoals targets AbstractSkeleton.class, Parched included (#32043), wild or tamed.
+    for i, owned in enumerate(['', ' owned']):
+        add(f'wolf{owned[1:] and "_owned"}_parched', 100, [
+            'player 5.5 -60 0.5', f'mob minecraft:wolf 0.5 -60 0.5 0 {382 + i} persistent{owned}',
+            f'mob minecraft:parched 0.5 -60 6.5 0 {384 + i} persistent noai'], 'time=18000')
     # A wolf the player hits (#3185, #2820): any wolf with a target is angry (the angry texture):
     # NeutralMob.updatePersistentAnger in Wolf.aiStep restarts the 20-39 s timer, one random draw,
     # every tick it has one, not once when hurt.
@@ -512,6 +517,14 @@ def scenarios():
     # isn't called either.
     add('wolf_owner_hurt', 120, ['player 5.5 -60 0.5', 'mob minecraft:wolf 0.5 -60 0.5 0 185 persistent owned',
                                  'mob minecraft:wolf 0.5 -60 3.5 0 186 persistent owned', 'hurt 20 0'])
+    # SitWhenOrderedToGoal.canUse (#32045): a pet whose owner is not on the server sits without an order.
+    for i, species in enumerate(['wolf', 'cat', 'parrot']):
+        add(f'{species}_owner_away', 60, [f'mob minecraft:{species} 0.5 -60 0.5 0 {386 + i} persistent ownergone'])
+        # It gets up when they are back; the saved order (`sit`'s second value) never changes.
+        add(f'{species}_owner_leaves_and_returns', 50, [
+            'player 3.5 -60 0.5', f'mob minecraft:{species} 0.5 -60 0.5 0 {389 + i} persistent ownergone',
+            'owner 20 0 here', 'owner 30 0 gone', 'owner 42 0 here'],
+            'difficulty=0' if species == 'parrot' else '')
     # A wet wolf (#2885): Wolf.aiStep starts the shake of a wet wolf standing still on the ground,
     # Wolf.tick plays its sound (two draws) the same tick and cancels it again in water or rain.
     add('wolf_shake', 200, ['fill 0 -61 0 0 -61 0 minecraft:water', 'mob minecraft:wolf 0.5 -61 0.5 0 183 persistent'])

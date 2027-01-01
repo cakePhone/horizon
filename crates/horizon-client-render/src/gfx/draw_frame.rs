@@ -1993,6 +1993,16 @@ impl Renderer {
                 &self.entity_batch.combined[..((entity_quads * 4 - posed) as usize)],
             );
         }
+        if let Some(models) = self.core_models.as_mut() {
+            let first = base_quads - translucent_item_quads;
+            let vertices = if pack_entities || pack_skin || frame.title {
+                &[]
+            } else {
+                &self.entity_batch.combined
+                    [(first * 4 - posed) as usize..(base_quads * 4 - posed) as usize]
+            };
+            models.prepare_translucent(first, vertices);
+        }
         if !self.block_instances.is_empty() && self.block_draws.get().is_none() {
             let _ = self.ensure_block_draws();
         }
@@ -2803,7 +2813,7 @@ impl Renderer {
         }
         // The hand draws right after the world, into its targets and over a reset depth, when
         // nothing runs between them (a scaled world's post pass, HDR's world copy, a native
-        // mod's `world_drawn`, a pack's outline chain). `HAND_DEPTH_CLEARS_IN_A_PASS` says how the
+        // mod's `world_drawn`, a pack's outline chain). `hand_depth_clears_in_a_pass` says how the
         // depth is reset.
         let hand_in_world = (frame.hand.len() / 4) > 0
             && !pack_draws_hand

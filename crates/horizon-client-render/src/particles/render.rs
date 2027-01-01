@@ -197,9 +197,15 @@ impl ParticleEngine {
                 && let Some(&(_, rgb, reach)) = shining.iter().find(|&&(ty, ..)| ty == p.ty)
             {
                 let at = [
-                    p.previous[0] + (p.position[0] - p.previous[0]) * f,
-                    p.previous[1] + (p.position[1] - p.previous[1]) * f,
-                    p.previous[2] + (p.position[2] - p.previous[2]) * f,
+                    p.previous[0]
+                        + (p.position[0] - p.previous[0]) * f
+                        + f64::from(p.render_offset[0]),
+                    p.previous[1]
+                        + (p.position[1] - p.previous[1]) * f
+                        + f64::from(p.render_offset[1]),
+                    p.previous[2]
+                        + (p.position[2] - p.previous[2]) * f
+                        + f64::from(p.render_offset[2]),
                 ];
                 out.push((at, rgb, reach, p.rgba[3].clamp(0.0, 1.0)));
             }
@@ -336,9 +342,15 @@ impl ParticleEngine {
                 _ => {}
             }
             let culled_geometry = if CULL {
-                let wx = p.previous[0] + (p.position[0] - p.previous[0]) * partial_f64;
-                let wy = p.previous[1] + (p.position[1] - p.previous[1]) * partial_f64;
-                let wz = p.previous[2] + (p.position[2] - p.previous[2]) * partial_f64;
+                let wx = p.previous[0]
+                    + (p.position[0] - p.previous[0]) * partial_f64
+                    + f64::from(p.render_offset[0]);
+                let wy = p.previous[1]
+                    + (p.position[1] - p.previous[1]) * partial_f64
+                    + f64::from(p.render_offset[1]);
+                let wz = p.previous[2]
+                    + (p.position[2] - p.previous[2]) * partial_f64
+                    + f64::from(p.render_offset[2]);
                 let center = FVec3::new(
                     (wx - camera.x) as f32,
                     (wy - camera.y) as f32,
@@ -415,9 +427,15 @@ impl ParticleEngine {
                 }
             };
             let (center, size) = culled_geometry.unwrap_or_else(|| {
-                let wx = p.previous[0] + (p.position[0] - p.previous[0]) * partial_f64;
-                let wy = p.previous[1] + (p.position[1] - p.previous[1]) * partial_f64;
-                let wz = p.previous[2] + (p.position[2] - p.previous[2]) * partial_f64;
+                let wx = p.previous[0]
+                    + (p.position[0] - p.previous[0]) * partial_f64
+                    + f64::from(p.render_offset[0]);
+                let wy = p.previous[1]
+                    + (p.position[1] - p.previous[1]) * partial_f64
+                    + f64::from(p.render_offset[1]);
+                let wz = p.previous[2]
+                    + (p.position[2] - p.previous[2]) * partial_f64
+                    + f64::from(p.render_offset[2]);
                 (
                     FVec3::new(
                         (wx - camera.x) as f32,
@@ -790,7 +808,12 @@ impl BillboardBasis {
 
 #[inline]
 fn particle_rotation(p: &Particle, center: FVec3, partial: f32, base: Quat) -> Quat {
-    if p.orientation != polytone_gpu::Orientation::Camera {
+    if p.orientation == polytone_gpu::Orientation::Euler {
+        let x = p.o_euler_rot[0] + (p.euler_rot[0] - p.o_euler_rot[0]) * partial;
+        let y = p.o_euler_rot[1] + (p.euler_rot[1] - p.o_euler_rot[1]) * partial;
+        let z = p.o_euler_rot[2] + (p.euler_rot[2] - p.o_euler_rot[2]) * partial;
+        Quat::from_rotation_x(x) * Quat::from_rotation_y(y) * Quat::from_rotation_z(z)
+    } else if p.orientation != polytone_gpu::Orientation::Camera {
         // A custom particle's `movement_aligned` quad has its texture's top against
         // its motion (measured in Java: a light ray rising toward the noon sun hangs
         // below the leaves it starts at); a GPU particle's has it along its motion.

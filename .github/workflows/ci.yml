@@ -392,16 +392,25 @@ jobs:
         with:
           toolchain: stable
           components: clippy
-      # Main saves this cache in one hour of the day: a copy for every dependency change filled the repository's cache
-      # and pushed the parity build and the release caches out (#30207). Other runs restore the newest copy.
+      # Some days have no merge in the old 04 UTC save window. Let the first successful main build each day
+      # try to save, without publishing a large archive per dependency change (#30207). actions/cache
+      # writes the tiny marker on success only. Never unpack it over the checkout.
+      - id: day
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: echo "utc=$(date -u +%F)" >> "$GITHUB_OUTPUT"
       - id: daily
-        run: echo "save=$([ "$(date -u +%H)" = 04 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: check-writer-native-clippy-${{ runner.os }}-${{ steps.day.outputs.utc }}
+          path: tools/ci/rust-version
+          lookup-only: true
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # A new layout needs a new Windows key; an exact old hit cannot be saved again.
           shared-key: ${{ runner.os == 'Windows' && 'native-clippy-workspace-v1' || 'native-clippy' }}
           cache-workspace-crates: ${{ runner.os == 'Windows' }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true' }}
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.cache-hit != 'true' }}
       - name: Restore unchanged Windows sources alongside their build
         if: runner.os == 'Windows'
         run: python tools/ci/platform_cache.py restore
@@ -411,7 +420,7 @@ jobs:
           -p horizon-client -p horizon-threads -p horizon-perf-format
           -p horizon-perf-share -p horizon-server -- -D warnings
       - name: Limit the Windows build before the daily cache save
-        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.save == 'true'
+        if: runner.os == 'Windows' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.daily.outputs.cache-hit != 'true'
         run: python tools/ci/platform_cache.py bound
       - name: Test SDK module lookup on a case-insensitive filesystem
         if: runner.os == 'macOS'
@@ -564,6 +573,52 @@ jobs:
         if: always()
         continue-on-error: true
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
+  verify-launcher-windows:
+    name: verify (launcher Windows x64)
+    needs: verify-scope
+    if: github.event_name != 'merge_group' && needs.verify-scope.outputs.launcher != 'false'
+    runs-on: blacksmith-16vcpu-windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+      - name: Test every launcher target in a scratch home
+        working-directory: launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch=$(python3 - <<'PY'
+          import os
+          import tempfile
+          base = os.path.realpath(tempfile.gettempdir())
+          if os.name == "nt" and (not base.isascii() or " " in base):
+              public = os.environ.get("ProgramData", "")
+              base = public if os.path.isabs(public) and public.isascii() and " " not in public else r"C:\ProgramData"
+          print(tempfile.mkdtemp(prefix="horizon-launcher-tests-", dir=base).replace("\\", "/"))
+          PY
+          )
+          trap 'rm -rf "$scratch"' EXIT
+          export HORIZON_LAUNCHER_HOME="$scratch/launcher"
+          export HORIZON_HOME="$scratch/game"
+          export HORIZON_LAUNCHER_LOCATION_FILE="$scratch/location.json"
+          export XDG_DATA_HOME="$scratch/data"
+          export XDG_CONFIG_HOME="$scratch/config"
+          export HORIZON_LAUNCHER_TRASH="$scratch/trash"
+          export HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
+          export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
+          export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
+          # Four at a time, as tools/pr_ready.py: the download tests time their retries, and a dozen at once made them late.
+          cargo test --locked -- --test-threads=4
   verify-test:
     name: verify (Rust tests)
     env:
@@ -877,6 +932,54 @@ jobs:
             echo '::warning::Published mod impact could not be determined.'
             echo '**Warning** Published mod impact could not be determined.' >> "$GITHUB_STEP_SUMMARY"
           fi
+      # Only main's Nightly report saves this cache. Restore public comparison
+      # data on demand, even if the required surface check found a break.
+      - name: Did the exported API or catalog comparison change?
+        id: catalog-scope
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: |
+          work="$RUNNER_TEMP/mod-impact-${{ github.run_id }}-${{ github.run_attempt }}"
+          if ! python3 -m tools.ci.pr_mod_compat "$work" --scope >> "$GITHUB_OUTPUT"; then
+            echo '**Published mod comparison unavailable**. Could not read both SDK exports.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Restore Nightly comparison data
+        if: ${{ !cancelled() && steps.catalog-scope.outputs.compare == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/mod-compat/cache
+          key: mod-catalog-v3-pr-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mod-catalog-v3-
+      - name: Compare the same published packages on both SDKs
+        id: catalog-pr
+        if: ${{ !cancelled() && steps.catalog-scope.outputs.compare == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          cache="$RUNNER_TEMP/mod-compat/cache"
+          work="$RUNNER_TEMP/mod-impact-${{ github.run_id }}-${{ github.run_attempt }}"
+          if [[ ! -s "$cache/index.json" ]]; then
+            echo '**Published mod comparison unavailable**. No saved Nightly snapshot. The native reference scan runs separately.' >> "$GITHUB_STEP_SUMMARY"
+          elif timeout -k 5 150 cargo build --locked --quiet -p horizon-stage --example catalog_fit &&
+            timeout -k 5 90 python3 -m tools.ci.pr_mod_compat "$work" --cache "$cache" \
+              --tool "${CARGO_TARGET_DIR:-$PWD/target}/debug/examples/catalog_fit" > "$work/report.md"; then
+            cat "$work/report.md" >> "$GITHUB_STEP_SUMMARY"
+            echo 'report=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '**Published mod comparison unavailable**. The static check did not finish.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Keep per-package results
+        if: ${{ !cancelled() && steps.catalog-pr.outputs.report == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-mod-compat
+          path: ${{ runner.temp }}/mod-impact-${{ github.run_id }}-${{ github.run_attempt }}/pr-mod-compat.json
+          overwrite: true
+          retention-days: 7
       - name: Load probe
         if: always()
         continue-on-error: true
@@ -1023,7 +1126,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/android-arm64.yml
   verify:
-    needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-sdk, verify-launcher, verify-test, verify-queue-test, verify-mod-api, verify-extension-pair, verify-windows-wasm-cache, verify-linux-arm64, verify-android, native-clippy]
+    needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-sdk, verify-launcher, verify-test, verify-queue-test, verify-mod-api, verify-extension-pair, verify-launcher-windows, verify-windows-wasm-cache, verify-linux-arm64, verify-android, native-clippy]
     if: always()
     # PRs read the base policy and GitHub metadata. The queue also needs Git history.
     runs-on: ${{ github.event_name == 'pull_request' && vars.VERIFY_BLACKSMITH != 'true' && 'ubuntu-slim' || 'blacksmith-2vcpu-ubuntu-2404' }}
@@ -1044,6 +1147,7 @@ jobs:
           SDK: ${{ needs.verify-sdk.result }}
           SDK_ANSWER: ${{ needs.verify-scope.outputs.sdk }}
           LAUNCHER: ${{ needs.verify-launcher.result }}
+          WINDOWS_LAUNCHER: ${{ needs.verify-launcher-windows.result }}
           TEST: ${{ github.event_name == 'merge_group' && needs.verify-queue-test.result || needs.verify-test.result }}
           INACTIVE_TEST: ${{ github.event_name == 'merge_group' && needs.verify-test.result || needs.verify-queue-test.result }}
           WGPU_HAL: ${{ needs.verify-test.outputs.wgpu_hal }}
@@ -1063,11 +1167,11 @@ jobs:
           ANDROID_ANSWER: ${{ needs.verify-scope.outputs.android }}
         # A skipped part passes only where its own `if` left it out: verify-scope's answer for it exactly `false`
         # (compared with case, as `if` doesn't), or, for the parts the merge queue leaves out (native clippy,
-        # server build, native and wasm mods, and Linux ARM64), the merge queue. The lint part is left out there only
+        # server build, Windows launcher, native and wasm mods, and Linux ARM64), the merge queue. The lint part is left out there only
         # by QUEUE_LINT=off. The Windows cache and Android parts have their own event checks. If verify-scope failed or the
         # run was cancelled first, the gate fails.
         run: |
-          echo "which parts run: $SCOPE, tree and Python tests: $TREE, format and lint: $LINT, native clippy: $NATIVE, server build: $SERVER, staged SDK: $SDK, launcher: $LAUNCHER, Rust tests: $TEST, mod API: $MODAPI, native and wasm mods: $EXTENSION_PAIR, Windows Wasm cache and chunk store: $WINDOWS_WASM_CACHE, Linux ARM64 check: $ARM64, Android ARM64 check: $ANDROID"
+          echo "which parts run: $SCOPE, tree and Python tests: $TREE, format and lint: $LINT, native clippy: $NATIVE, server build: $SERVER, staged SDK: $SDK, launcher: $LAUNCHER, Windows launcher: $WINDOWS_LAUNCHER, Rust tests: $TEST, mod API: $MODAPI, native and wasm mods: $EXTENSION_PAIR, Windows Wasm cache and chunk store: $WINDOWS_WASM_CACHE, Linux ARM64 check: $ARM64, Android ARM64 check: $ANDROID"
           [ "$SCOPE" = success ] || exit 1
           [ "$TREE" = success ] || [ "$TREE" = skipped ] || exit 1
           left_out() { [ "$EVENT" = merge_group ] || [ "$1" = false ]; }
@@ -1077,6 +1181,7 @@ jobs:
           [ "$SERVER" = success ] || { [ "$SERVER" = skipped ] && left_out "$RUST_ANSWER"; } || exit 1
           [ "$SDK" = success ] || { [ "$SDK" = skipped ] && [ "$SDK_ANSWER" = false ]; } || exit 1
           [ "$LAUNCHER" = success ] || { [ "$LAUNCHER" = skipped ] && [ "$LAUNCHER_ANSWER" = false ]; } || exit 1
+          [ "$WINDOWS_LAUNCHER" = success ] || { [ "$WINDOWS_LAUNCHER" = skipped ] && left_out "$LAUNCHER_ANSWER"; } || exit 1
           [ "$INACTIVE_TEST" = skipped ] || exit 1
           [ "$TEST" = success ] || { [ "$EVENT" != merge_group ] && [ "$TEST" = skipped ] && [ "$RUST_ANSWER" = false ]; } || exit 1
           # A skipped verify-test has no step outputs. Only a selected pull request needs this one.

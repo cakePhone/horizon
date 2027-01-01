@@ -170,6 +170,14 @@ impl Stop<'_> {
         self.downloads().load(Ordering::Acquire)
     }
 
+    pub(super) fn pause(&self) -> Result<(), String> {
+        std::thread::sleep(POLL);
+        if self.requested() {
+            return Err(cancelled());
+        }
+        Ok(())
+    }
+
     fn interrupt_code(&self) -> Option<i32> {
         match self {
             Self::Window(_) | Self::Pending(_) => None,
@@ -229,7 +237,7 @@ fn run(
     }
     #[cfg(not(target_os = "android"))]
     {
-        let (cmd, minecraft) = super::preparer(tag, minecraft, from, log, stop)?;
+        let (cmd, minecraft, sounds) = super::preparer(tag, minecraft, from, log, stop)?;
         if stop.requested() {
             return Err(cancelled());
         }
@@ -253,11 +261,9 @@ fn run(
         let say = |line: &str| log(line.to_string());
         let id = getrandom::u64().map_err(|e| e.to_string())?;
         super::prepare::before_prepare(&resources, id, &say)?;
-        if output.is_some() {
-            super::sounds(tag, &minecraft, log, stop);
-        } else {
-            super::sounds(tag, &minecraft, &|line| println!("{line}"), stop);
-        }
+        let stdout = |line: String| println!("{line}");
+        let sound_log = if output.is_some() { log } else { &stdout };
+        super::sounds(tag, &minecraft, sounds, sound_log, stop);
         if stop.requested() {
             return Err(cancelled());
         }

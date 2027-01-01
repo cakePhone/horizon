@@ -409,12 +409,20 @@ pub(super) fn start_game<'a>(
         game.run_display_motion_fixture(std::path::Path::new(&directory))?;
         return Ok(None);
     }
+    if let Some(directory) = std::env::var_os("HORIZON_MANNEQUIN_TURN_FIXTURE") {
+        game.run_mannequin_turn_fixture(std::path::Path::new(&directory))?;
+        return Ok(None);
+    }
     if let Some(directory) = std::env::var_os("HORIZON_BOAT_AUTHORITY_FIXTURE") {
         game.run_boat_authority_fixture(std::path::Path::new(&directory))?;
         return Ok(None);
     }
     if let Some(directory) = std::env::var_os("HORIZON_ENTITY_GLOWING_TAG_FIXTURE") {
         game.run_glowing_tag_fixture(std::path::Path::new(&directory))?;
+        return Ok(None);
+    }
+    if let Some(directory) = std::env::var_os("HORIZON_TEXT_DISPLAY_ORDER_FIXTURE") {
+        game.run_text_display_order_fixture(std::path::Path::new(&directory))?;
         return Ok(None);
     }
     if let Ok(spec) = std::env::var("HORIZON_SCREEN_BUILD_FIXTURE") {

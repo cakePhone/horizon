@@ -379,6 +379,7 @@ impl Game<'_> {
         self.world = Game::world_for_mods(self.res.facts().air, 0);
         self.level_shapes = Default::default();
         self.player = None;
+        self.score.clear_sidebar_cache();
         // A standalone replay leaves this way, past `hud_disconnected`.
         self.end_chat_peek();
         self.native_camera_frame = None;
@@ -390,7 +391,7 @@ impl Game<'_> {
         self.player_beds.clear();
         self.clear_entities();
         self.set_screen(Screen::Playing);
-        self.clear_lod();
+        self.release_lod();
         self.lod_first_load = false;
         self.pending_uploads.clear();
         if let Some(r) = self.renderer.as_mut() {

@@ -631,10 +631,7 @@ impl Game<'_> {
             && self.player.is_some()
             && self.pack_reload.is_none()
             && self.shader_reload_overlay.is_none()
-            && self
-                .renderer
-                .as_ref()
-                .is_some_and(|r| r.shader_pack_loading())
+            && self.shader_overlay_needed()
         {
             // Building `pack_inputs` above can kick off a shader-pack compile mid-frame.
             // Show the covered opaque fallback immediately so no unshaded frame flashes,
@@ -1061,7 +1058,10 @@ impl Game<'_> {
     pub(super) fn cover_with_shader_loading(&mut self, size: [u32; 2], hud: &mut HudBatch) {
         let spec = self.reload_transition_spec().for_shader_compile();
         let mut overlay = horizon_client::level_loading::ReloadOverlay::with_spec(spec);
-        let frame = overlay.frame(Instant::now(), 0.0, self.frame_ticks);
+        let (actual, line) = game_render_frame::shader_compile_status(
+            self.renderer.as_ref().and_then(Renderer::shader_job_counts),
+        );
+        let frame = overlay.frame(Instant::now(), actual, self.frame_ticks);
         let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
         let (style, _) = Self::native_loading_overlay_brand(
             self.settings.file.bool("darkMojangStudiosBackground"),
@@ -1072,12 +1072,12 @@ impl Game<'_> {
         );
         let v2_state = mod_api::ReloadOverlayState::new(
             mod_api::ReloadOverlayCause::ShaderCompile,
-            0.0,
+            actual,
             style,
         )
         .with_timing(frame.progress, 0.0, self.frame_ticks * 50.0, None);
         self.shader_reload_overlay = Some(overlay);
-        if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, "") {
+        if let Some((mut batch, rep)) = self.try_reload_overlay_v2(size, v2_state, &line) {
             let was_blocked = self.reload_overlay_shown();
             self.reload_overlay_v2_policy = Some(rep);
             if !was_blocked && rep.block_input {
@@ -1094,8 +1094,8 @@ impl Game<'_> {
             Self::draw_native_loading_overlay(
                 hud,
                 &self.gui.atlas,
-                "",
-                0.0,
+                &line,
+                frame.progress,
                 self.settings.file.bool("darkMojangStudiosBackground"),
                 mod_api::LoadingOverlayPhase::Startup,
             );
