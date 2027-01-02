@@ -2,7 +2,7 @@
 //! on the GPU. OIT needs CPU sector ranges and shader packs need entity vertices;
 //! those draws still use the CPU builder, as do devices without compute or indirect.
 use super::{CloudMask, Input, MaskSource, MeshKey, Uniform, WALL_CELLS, frame_targets};
-use crate::gfx::{pack_timing::PassTiming, upload::Uploads};
+use crate::gfx::{Frustum, pack_timing::PassTiming, upload::Uploads};
 use wgpu::BufferUsages as Usage;
 
 const LANES: u32 = 128;
@@ -98,7 +98,7 @@ impl Pipelines {
 pub(crate) struct Draw {
     pub instances: wgpu::Buffer,
     pub command: wgpu::Buffer,
-    pub radius: f32,
+    pub tiles: u32,
 }
 
 impl Draw {
@@ -106,6 +106,28 @@ impl Draw {
         pass.set_vertex_buffer(0, self.instances.slice(..));
         pass.draw_indexed_indirect(&self.command, 0);
     }
+}
+
+/// Four bands per axis, with smaller central tiles where the frustum narrows.
+/// Test the actual cell edges, including the camera cell shift applied by emit.
+/// A view change needs another scan only when the set of visible tiles changes.
+fn visible_tiles(view: &Frustum, key: MeshKey, uniform: &Uniform, split: i32) -> u32 {
+    let [x, y, z] = uniform.offset();
+    let x = x + (key.sub_x * 12) as f32;
+    let z = z + (key.sub_z * 12) as f32;
+    let top = if key.fast { y } else { y + 4.0 };
+    let edges = [-key.radius, -split, 0, split, key.radius + 1].map(|v| (v * 12) as f32);
+    let mut mask = 0;
+    for (row, dz) in edges.windows(2).enumerate() {
+        for (col, dx) in edges.windows(2).enumerate() {
+            let min = glam::Vec3::new(x + dx[0] - 0.5, y - 0.5, z + dz[0] - 0.5);
+            let max = glam::Vec3::new(x + dx[1] + 0.5, top + 0.5, z + dz[1] + 0.5);
+            if view.intersects(min, max) {
+                mask |= 1 << (row * 4 + col);
+            }
+        }
+    }
+    mask
 }
 
 struct Work {
@@ -152,7 +174,6 @@ impl Work {
                     mapped_at_creation: false,
                 })
             };
-            // `Params` is 40 bytes; OpenGL (std140) rounds the block up to 48.
             let params = buffer("Cloud key", 48, Usage::UNIFORM | Usage::COPY_DST);
             let cells = buffer("Cloud face masks and offsets", scratch, Usage::STORAGE);
             let draw = Draw {
@@ -166,7 +187,7 @@ impl Work {
                     instances,
                     Usage::STORAGE | Usage::VERTEX | super::READBACK,
                 ),
-                radius: radius as f32 * 12.0,
+                tiles: 0,
             };
             let buffers = [&params, mask, &cells, &draw.command, &draw.instances];
             let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -225,6 +246,7 @@ impl Builder {
         uploads: &mut Uploads,
         timing: Option<&mut PassTiming>,
         input: &Input<'_>,
+        view: &Frustum,
     ) -> Option<(Uniform, Draw)> {
         // Keep short loops on the CPU. The upper bound is the Cloud Distance slider's.
         if !(64..=128).contains(&input.range) {
@@ -258,8 +280,11 @@ impl Builder {
             self.work = None;
         }
         let (mask, buffer) = self.mask.as_ref()?;
+        let split = key.radius / 3;
+        let tiles = visible_tiles(view, key, &uniform, split);
         if let Some(work) = &self.work
             && work.key == key
+            && work.draw.tiles == tiles
         {
             return Some((uniform, work.draw.clone()));
         }
@@ -286,6 +311,8 @@ impl Builder {
             u32::from(key.top) | (u32::from(key.bottom) << 1),
             first as u32,
             last as u32,
+            tiles,
+            split as u32,
         ];
         uploads.buffer(encoder, &work.params, 0, bytemuck::bytes_of(&params));
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -298,6 +325,7 @@ impl Builder {
             pass.dispatch_workgroups(groups, 1, 1);
         }
         work.key = key;
+        work.draw.tiles = tiles;
         Some((uniform, work.draw.clone()))
     }
 }

@@ -9,6 +9,8 @@ struct Params {
     planes: u32,
     // `MeshKey::wall_cells`.
     walls: vec2<i32>,
+    tiles: u32,
+    split: i32,
 }
 struct Command {
     // DrawIndexedIndirectArgs, followed by one total (then exclusive offset) per group.
@@ -41,6 +43,10 @@ fn cell(index: u32) -> vec2<i32> {
 // Bits in Quad::packed face order, including both windings for a flat cloud.
 fn faces(pos: vec2<i32>) -> u32 {
     if pos.x * pos.x + pos.y * pos.y > params.radius * params.radius { return 0u; }
+    // Reject whole tiles before the prefix sum so surviving quads keep ring order.
+    let tile = vec2<u32>(pos >= vec2(-params.split)) + vec2<u32>(pos >= vec2(0i))
+             + vec2<u32>(pos >= vec2(params.split));
+    if (params.tiles & (1u << (tile.y * 4u + tile.x))) == 0u { return 0u; }
     let texel = (params.start + vec2<u32>(pos + vec2(params.radius))) % params.size;
     let at = texel.y * params.size.x + texel.x;
     let bits = (mask[at >> 2u] >> (8u * (at & 3u))) & 255u;

@@ -40,6 +40,7 @@ impl Renderer {
                             &mut self.uploads,
                             self.own_timing.as_mut(),
                             input,
+                            view,
                         )
                     {
                         return Some((0, uniform, Some(draw)));
@@ -81,16 +82,8 @@ impl Renderer {
                     bytemuck::bytes_of(&uniform),
                 );
                 if let Some(draw) = indirect {
-                    // Classic blending draws the entire disc in ring order. Only reject
-                    // a wholly invisible slab, with the same padding as the CPU tiles.
-                    let origin = Vec3::from_array(uniform.offset());
-                    let radius = draw.radius;
-                    let top = if input.fast { 0.0 } else { 4.0 };
-                    let pad = Vec3::splat(0.5);
-                    let min = origin + Vec3::new(-radius, 0.0, -radius) - pad;
-                    let max = origin + Vec3::new(radius + 12.0, top, radius + 12.0) + pad;
                     return Some(PreparedClouds {
-                        indirect: view.intersects(min, max).then_some(draw),
+                        indirect: (draw.tiles != 0).then_some(draw),
                         ..Default::default()
                     });
                 }

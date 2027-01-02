@@ -23,6 +23,15 @@ enum Stream<'a> {
     Indirect(&'a crate::clouds::gpu::Draw),
 }
 
+fn whole_view() -> Frustum {
+    Frustum::boxed(Vec3::splat(-4096.), Vec3::splat(4096.))
+}
+
+fn projection(look: Vec3) -> Mat4 {
+    Mat4::perspective_infinite_reverse_rh(1.4, 1., 0.05)
+        * Mat4::look_to_rh(Vec3::ZERO, look.normalize(), Vec3::Y)
+}
+
 impl Scene {
     fn new(device: &wgpu::Device) -> Self {
         Self::with_reference(device, false)
@@ -153,9 +162,7 @@ impl Scene {
         fog_end: f32,
     ) {
         let mut globals = Globals::zeroed();
-        globals.view_proj = (Mat4::perspective_infinite_reverse_rh(1.4, 1., 0.05)
-            * Mat4::look_to_rh(Vec3::ZERO, look.normalize(), Vec3::Y))
-        .to_cols_array_2d();
+        globals.view_proj = projection(look).to_cols_array_2d();
         globals.fog_ends[1] = fog_end;
         uploads.buffer(encoder, &self.globals, 0, bytemuck::bytes_of(&globals));
     }
@@ -365,7 +372,14 @@ fn clouds_from_outside_the_layer_look_like_vanillas_for_the_cameras_cell() {
                 let (count, uniform, draw) = if gpu {
                     let (uniform, draw) = computed
                         .gpu
-                        .prepare(&device, &mut encoder, &mut uploads, None, &camera)
+                        .prepare(
+                            &device,
+                            &mut encoder,
+                            &mut uploads,
+                            None,
+                            &camera,
+                            &whole_view(),
+                        )
                         .expect("GPU build");
                     (0, uniform, Some(draw))
                 } else {
@@ -516,7 +530,14 @@ fn indirect_clouds_match_submitted_rings_and_pixels() {
             let mut lost = device.create_command_encoder(&Default::default());
             computed_mesh
                 .gpu
-                .prepare(&device, &mut lost, &mut uploads, None, &input)
+                .prepare(
+                    &device,
+                    &mut lost,
+                    &mut uploads,
+                    None,
+                    &input,
+                    &whole_view(),
+                )
                 .unwrap();
             uploads.finish(&lost);
             drop(lost);
@@ -525,7 +546,14 @@ fn indirect_clouds_match_submitted_rings_and_pixels() {
         let mut encoder = device.create_command_encoder(&Default::default());
         let (computed, draw) = computed_mesh
             .gpu
-            .prepare(&device, &mut encoder, &mut uploads, None, &input)
+            .prepare(
+                &device,
+                &mut encoder,
+                &mut uploads,
+                None,
+                &input,
+                &whole_view(),
+            )
             .expect("GPU build");
         assert_eq!(bytemuck::bytes_of(&direct), bytemuck::bytes_of(&computed));
         let look = Vec3::new(0.35, ((193. - y) as f32 * 0.02).clamp(-0.7, 0.7), -1.);
@@ -572,6 +600,53 @@ fn indirect_clouds_match_submitted_rings_and_pixels() {
         let (expected, actual) = pixels.split_at(PIXELS as usize);
         assert_eq!(expected.iter().any(|&v| v != 0), count != 0);
         assert!(expected == actual, "pixels differ at {x},{y}, fast={fast}");
+
+        // Turn without moving the camera. The mesh key stays the same, but
+        // each view must get its own ordered subset of the full stream.
+        drop(data);
+        result.unmap();
+        for direction in [look, Vec3::new(-look.x, look.y, -look.z)] {
+            let view = Frustum::new(frustum(projection(direction)));
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let (_, filtered) = computed_mesh
+                .gpu
+                .prepare(&device, &mut encoder, &mut uploads, None, &input, &view)
+                .unwrap();
+            scene.view(&mut uploads, &mut encoder, direction, (16 * range) as f32);
+            scene.draw(&mut encoder, Stream::Direct(&instances, count), &result, 0);
+            scene.draw(&mut encoder, Stream::Indirect(&filtered), &result, PIXELS);
+            encoder.copy_buffer_to_buffer(&filtered.command, 0, &result, 2 * PIXELS, 20);
+            if count > 0 {
+                encoder.copy_buffer_to_buffer(&filtered.instances, 0, &result, base + bytes, bytes);
+            }
+            uploads.finish(&encoder);
+            queue.submit([encoder.finish()]);
+            result
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            let data = result.slice(..).get_mapped_range().unwrap();
+            let (pixels, rest) = data.split_at(2 * PIXELS as usize);
+            let (args, streams) = rest.split_at(20);
+            let kept = bytemuck::cast_slice::<u8, u32>(args)[1];
+            eprintln!(
+                "{} range={range} fast={fast} full={count} submitted={kept}",
+                adapter.get_info().name
+            );
+            assert!(kept < count || count == 0);
+            let (all, visible) = streams.split_at(bytes as usize);
+            let mut rings = all.chunks_exact(4);
+            for quad in visible.chunks_exact(4).take(kept as usize) {
+                assert!(rings.any(|q| q == quad), "culled stream out of order");
+            }
+            let (expected, actual) = pixels.split_at(PIXELS as usize);
+            assert!(
+                expected == actual,
+                "culling changed pixels at {x},{y}, {direction:?}"
+            );
+            drop(data);
+            result.unmap();
+        }
     }
 }
 
@@ -651,7 +726,14 @@ fn translucent_clouds_follow_the_camera_ring_inside_and_near_the_layer() {
             let (count, mut uniform, draw) = if gpu {
                 let (uniform, draw) = computed
                     .gpu
-                    .prepare(&device, &mut encoder, &mut uploads, None, &camera)
+                    .prepare(
+                        &device,
+                        &mut encoder,
+                        &mut uploads,
+                        None,
+                        &camera,
+                        &whole_view(),
+                    )
                     .expect("GPU build");
                 (0, uniform, Some(draw))
             } else {

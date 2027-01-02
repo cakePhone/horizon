@@ -1648,9 +1648,8 @@ impl Renderer {
                 // The classic pass blends in submission order over a
                 // depth-writing target, so it keeps the mesh's original
                 // quad order (the sector ranges would reorder overlapping
-                // faces). Sector culling applies under OIT, where every
-                // stage blends commutatively; here off-screen sectors are
-                // clipped by the rasterizer instead.
+                // faces). The GPU builder drops hidden tiles before its
+                // prefix sum. Only OIT can draw the reordered sector ranges.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
                 self.cloud_rebuild.near.draw(&mut pass);
                 if let Some(draw) = &cloud_draw {
