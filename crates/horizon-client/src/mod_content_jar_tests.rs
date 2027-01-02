@@ -910,3 +910,32 @@ fn modify_biome_with_an_invalid_effect_is_skipped_with_a_warning() {
     );
     fs::remove_dir_all(scratch).unwrap();
 }
+
+#[test]
+fn locate_suggests_jar_structures_from_a_flat_structure_export() {
+    let f = Fixture::new("structure-ids");
+    f.write("base/worldgen/structures.json", "{}");
+    f.write(
+        "base/command-registries.json",
+        r#"{"structures":["minecraft:fortress"],"by_registry":{}}"#,
+    );
+    let jar = f.jar(
+        "ruins",
+        'a',
+        &[("data/ruins/worldgen/structure/tower.json", "{}")],
+    );
+    let root = f.0.join("root");
+    let mods = [f.content("loader", &[], vec![jar])];
+    build_fixture(&f.0.join("base"), &f.0.join("jars"), &mods, &root).unwrap();
+    let export: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("command-registries.json")).unwrap()).unwrap();
+    let mut reg = crate::command::Registries::from_export(&export);
+    reg.permission = 2;
+    let tree = crate::command::vanilla::dispatcher();
+    let input = "locate structure ";
+    let parsed = tree.parse(input, &reg);
+    let (_, suggestions) = tree.client_suggestions(&parsed, input.len(), &reg);
+    let ids: Vec<_> = suggestions.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(ids, ["minecraft:fortress", "ruins:tower"]);
+    assert_eq!(export["structures"], serde_json::json!(ids));
+}

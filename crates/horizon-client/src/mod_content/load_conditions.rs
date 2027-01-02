@@ -573,6 +573,32 @@ pub fn build_with_conditions(
     });
     let registries = out_path(&overlay, "command-registries.json");
     if has_worldgen_commands && let Ok(mut doc) = read_json(&registries) {
+        // A flat-only export needs its base structures in the keyed list
+        // too. Once that list has ids it takes precedence for /locate.
+        const STRUCTURE: &str = "minecraft:worldgen/structure";
+        let keyed = doc
+            .get("by_registry")
+            .and_then(|r| r.get(STRUCTURE))
+            .and_then(|r| r.get("ids"));
+        if !matches!(keyed, Some(J::Arr(ids)) if !ids.is_empty())
+            && worldgen
+                .get("worldgen/structures.json")
+                .is_some_and(|ids| !ids.is_empty())
+            && let Some(J::Arr(ids)) = doc.get("structures")
+        {
+            let ids = J::Arr(ids.clone());
+            let mut entry = &mut doc;
+            for key in ["by_registry", STRUCTURE] {
+                if entry.get(key).is_none() {
+                    entry.set(key, J::Obj(Vec::new()));
+                }
+                let Some(child) = entry.get_mut(key) else {
+                    return Err(format!("invalid command registry at {key}").into());
+                };
+                entry = child;
+            }
+            entry.set("ids", ids);
+        }
         // Registry names hold `/`, so each key is looked up by itself.
         let mut add = |keys: &[&str], new: &[J]| {
             let found = keys.iter().try_fold(&mut doc, |j, k| j.get_mut(k));
@@ -592,6 +618,9 @@ pub fn build_with_conditions(
                 .map(|(id, _)| J::Str(id.clone()))
                 .collect();
             add(&["by_registry", registry, "ids"], &new);
+            if registry == STRUCTURE {
+                add(&["structures"], &new);
+            }
         }
         overlay.write("command-registries.json", &serde_json::to_vec(&doc)?)?;
     }
