@@ -3,6 +3,7 @@ use crate::{Manifest, Package, icon::Icon, manifest::Rules, mod_list::NATIVE_DIR
 use std::{
     fmt,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// A schema-validated native package, not evidence that its code is compiled into a program.
@@ -48,7 +49,8 @@ pub fn adjacent_manifests(executable: &Path) -> Result<Vec<AdjacentManifest>, Re
         .into_iter()
         .filter(|path| path.is_dir())
         .collect();
-    let read = |path: &PathBuf| read_as(path, Rules::Built, dirs.len());
+    let file_readers = Mutex::new(());
+    let read = |path: &PathBuf| read_as(path, Rules::Built, &file_readers);
     if dirs.len() < 2 {
         return dirs.iter().map(read).collect();
     }
@@ -61,15 +63,20 @@ pub fn adjacent_manifests(executable: &Path) -> Result<Vec<AdjacentManifest>, Re
 
 /// The same package boundary for a known canonical path. The caller owns compiled-identity checks.
 pub fn read_native(path: &Path) -> Result<AdjacentManifest, ReadError> {
-    read_as(path, Rules::Current, 1)
+    read_as(path, Rules::Current, &Mutex::new(()))
 }
 
-fn read_as(path: &Path, rules: Rules, packages: usize) -> Result<AdjacentManifest, ReadError> {
-    let package =
-        Package::read_path(path, rules, false, packages).map_err(|reason| ReadError::Package {
+fn read_as(
+    path: &Path,
+    rules: Rules,
+    file_readers: &Mutex<()>,
+) -> Result<AdjacentManifest, ReadError> {
+    let package = Package::read_path(path, rules, false, file_readers).map_err(|reason| {
+        ReadError::Package {
             path: path.to_owned(),
             reason,
-        })?;
+        }
+    })?;
     if !package.is_native() {
         return Err(ReadError::NotNative {
             path: path.to_owned(),

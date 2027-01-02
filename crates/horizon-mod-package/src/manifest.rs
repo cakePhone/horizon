@@ -23,6 +23,7 @@ use std::{
     fmt,
     io::Read,
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 /// The manifest's file name in a `.hmod` or a mod folder.
@@ -965,7 +966,7 @@ impl Package {
 
     /// [`Self::read`] under `rules`.
     pub fn read_with(path: &Path, rules: Rules) -> Result<Self, String> {
-        Self::read_path(path, rules, false, 1)
+        Self::read_path(path, rules, false, &Mutex::new(()))
     }
 
     /// The project folder of a wasm mod that isn't built yet, and its files: a crate with neither
@@ -974,7 +975,7 @@ impl Package {
     pub fn read_unbuilt(
         root: &Path,
     ) -> Result<(Self, std::collections::BTreeMap<String, Vec<u8>>), String> {
-        let package = Self::read_path(root, Rules::Current, true, 1)?;
+        let package = Self::read_path(root, Rules::Current, true, &Mutex::new(()))?;
         let files = package.files_in(root, true)?;
         Ok((package, files))
     }
@@ -983,7 +984,7 @@ impl Package {
         path: &Path,
         rules: Rules,
         unbuilt: bool,
-        packages: usize,
+        file_readers: &Mutex<()>,
     ) -> Result<Self, String> {
         let metadata = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
         let mut icon = None;
@@ -1026,7 +1027,7 @@ impl Package {
             }
             check_folder_file(path, MANIFEST)?;
             has_wasm = std::fs::symlink_metadata(path.join(WASM)).is_ok();
-            check_folder_contents(path, &crate::content::folder_files(path)?, packages)?;
+            check_folder_contents(path, &crate::content::folder_files(path)?, file_readers)?;
             read_manifest_text(
                 std::fs::File::open(path.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))?,
             )?
@@ -1556,7 +1557,7 @@ pub(crate) fn check_file<R: Read>(
 fn check_folder_contents(
     root: &Path,
     files: &[(String, u64)],
-    packages: usize,
+    file_readers: &Mutex<()>,
 ) -> Result<(), String> {
     // Opening thousands of freshly staged files serially can dominate Play on Windows.
     if !cfg!(windows) || files.len() < 256 {
@@ -1564,10 +1565,12 @@ fn check_folder_contents(
             .iter()
             .try_for_each(|(name, _)| check_folder_file(root, name));
     }
+    // Share one group of file readers per scan. Small packages and directory
+    // walks can proceed alongside it, and a lone large folder gets every reader
+    // even when many other packages were discovered.
+    let _guard = file_readers.lock().unwrap_or_else(|e| e.into_inner());
     let workers = std::thread::available_parallelism().map_or(1, usize::from);
-    // Divide the Windows file readers among simultaneous package reads.
-    let readers = workers.min(16) / packages.clamp(1, MAX_PACKAGE_READERS);
-    check_folder_parallel(root, files, readers.max(1).min(files.len() / 128))
+    check_folder_parallel(root, files, workers.min(16).min(files.len() / 128))
 }
 
 fn check_folder_parallel(
@@ -1621,17 +1624,16 @@ pub fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
     check_file(name, mode, || std::fs::File::open(&path)).map_err(|e| e.to_string())
 }
 
-// Each reader holds a whole module, up to `MAX_WASM`.
-const MAX_PACKAGE_READERS: usize = 8;
-
 /// What `run` returns for each of `items`, in their order, several at a time: checking a
 /// `mod.wasm` takes a core about 0.15 s, and a launch reads every installed package.
 pub fn run_together<T: Sync, R: Send>(items: &[T], run: impl Fn(&T) -> R + Sync) -> Vec<R> {
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+    // Each reader holds a whole module, up to `MAX_WASM`.
+    const MOST: usize = 8;
     let readers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(MAX_PACKAGE_READERS)
+        .min(MOST)
         .min(items.len());
     let next = AtomicUsize::new(0);
     let work = || {
