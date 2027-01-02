@@ -1,0 +1,35 @@
+name: Native folder timing
+on:
+  push:
+    branches: [try/native-scan-81973c11]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc -V
+          echo "Logical processors $env:NUMBER_OF_PROCESSORS"
+      - shell: bash
+        run: |
+          set -eu
+          export CARGO_PROFILE_DEV_DEBUG=0
+          for rev in 56ce05883 b0fc22b66eb 81973c11cba; do
+            git restore --source="$rev" -- crates/horizon-mod-package/src/{manifest,packages}.rs
+            cargo build --locked -p horizon-mod-package --example measure_adjacent
+            cp target/debug/examples/measure_adjacent.exe "$rev.exe"
+          done
+          python tools/native_scan_fixture.py
+          for rev in 56ce05883 b0fc22b66eb 81973c11cba 81973c11cba b0fc22b66eb 56ce05883; do
+            echo "Timing $rev"
+            "./$rev.exe" 8-32768/engine
+          done
