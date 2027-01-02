@@ -635,8 +635,8 @@ fn indirect_clouds_match_submitted_rings_and_pixels() {
             );
             assert!(kept < count || count == 0);
             let (all, visible) = streams.split_at(bytes as usize);
-            let mut rings = all.chunks_exact(4);
-            for quad in visible.chunks_exact(4).take(kept as usize) {
+            let mut rings = all.as_chunks::<4>().0.iter();
+            for quad in &visible.as_chunks::<4>().0[..kept as usize] {
                 assert!(rings.any(|q| q == quad), "culled stream out of order");
             }
             let (expected, actual) = pixels.split_at(PIXELS as usize);
